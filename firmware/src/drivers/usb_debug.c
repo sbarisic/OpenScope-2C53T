@@ -3471,29 +3471,26 @@ static void cmd_fpga_scope_timebase(const char *args)
                      lbl);
 }
 
-/* `fpga scope graticule [auto|true|toggle]` — the M3 seam. Choose whether the
- * live trace is drawn at TRUE volts/div (one grid division == the volts/div the
- * status bar prints, on calibrated ranges) or AUTOFIT (scaled to fill the band,
- * so the grid is a position reference only). Autofit at boot; this flips it on
- * the bench without a rebuild. True scale needs a centred baseline, so it also
- * prints which ranges will honour it and the reminder to center first. */
 static void cmd_fpga_scope_graticule(const char *args)
 {
     while (*args == ' ') args++;
     scope_state_t *ss = scope_state_get();
 
-    if (strncmp(args, "true", 4) == 0)        ss->true_scale = true;
-    else if (strncmp(args, "auto", 4) == 0)   ss->true_scale = false;
-    else if (strncmp(args, "toggle", 6) == 0) ss->true_scale = !ss->true_scale;
+    if (!strcmp(args, "true")) ss->graticule = GRATICULE_TRUE;
+    else if (!strcmp(args, "centered")) ss->graticule = GRATICULE_CENTERED;
+    else if (!strcmp(args, "auto")) ss->graticule = GRATICULE_AUTO;
+    else if (!strcmp(args, "toggle"))
+        ss->graticule = ss->graticule == GRATICULE_AUTO ? GRATICULE_TRUE : GRATICULE_AUTO;
     else if (*args) {
-        usb_send_str("usage: fpga scope graticule [auto|true|toggle]\r\n");
+        usb_send_str("usage: fpga scope graticule [auto|true|centered|toggle]\r\n");
         return;
     }
 
     usb_debug_printf("graticule: %s\r\n",
-                     ss->true_scale ? "TRUE SCALE (grid == volts/div)"
-                                    : "autofit (grid == position only)");
-    if (ss->true_scale) {
+                     ss->graticule == GRATICULE_CENTERED ? "centered (fixed volts/div, floating midpoint)" :
+                     ss->graticule == GRATICULE_TRUE ? "TRUE SCALE (grid == volts/div)" :
+                     "autofit (grid == position only)");
+    if (ss->graticule != GRATICULE_AUTO) {
         char l1[12], l2[12];
         scope_cal_range_label(1u, ss->ch1.vdiv_idx, l1, sizeof(l1));
         scope_cal_range_label(2u, ss->ch2.vdiv_idx, l2, sizeof(l2));
@@ -3505,7 +3502,8 @@ static void cmd_fpga_scope_graticule(const char *args)
                          (unsigned)ss->ch2.vdiv_idx, l2,
                          scope_cal_true_scale_ok(2u, ss->ch2.vdiv_idx)
                              ? "" : "(no cal -> autofit)");
-        usb_send_str("  center the baseline first: `fpga scope center`\r\n");
+        if (ss->graticule == GRATICULE_TRUE)
+            usb_send_str("  center the baseline first: `fpga scope center`\r\n");
     }
 }
 
@@ -4595,10 +4593,10 @@ static void cmd_mode(const char *args)
             usb_debug_printf("startup=%s\r\n", startup_mode_name(startup_mode));
         } else if (strcmp(value, "scope") == 0) {
             startup_mode_set(STARTUP_SCOPE);
-            usb_send_str("startup=Scope\r\n");
+            usb_send_str(startup_mode == STARTUP_SCOPE ? "startup=Scope\r\n" : "ERR: startup save failed\r\n");
         } else if (strcmp(value, "meter") == 0) {
             startup_mode_set(STARTUP_METER);
-            usb_send_str("startup=Meter\r\n");
+            usb_send_str(startup_mode == STARTUP_METER ? "startup=Meter\r\n" : "ERR: startup save failed\r\n");
         } else {
             usb_send_str("Usage: mode startup [scope|meter]\r\n");
         }
@@ -8599,7 +8597,7 @@ static const shell_cmd_t shell_cmds[] = {
     CMD_A("fpga scope freq", cmd_fpga_scope_freq, 0,
           "fpga scope freq [n]             Run the shipped frequency estimator n times, with diagnostics\r\n"),
     CMD_A("fpga scope graticule", cmd_fpga_scope_graticule, 0,
-          "fpga scope graticule [auto|true|toggle]  Trace at true volts/div vs autofit-to-band\r\n"),
+          "fpga scope graticule [auto|true|centered|toggle]  Vertical plot scale\r\n"),
     CMD_A("fpga scope softtrig", cmd_fpga_scope_softtrig, 0,
           "fpga scope softtrig [on|off|toggle]      Lock trace to trigger crossing vs free-run\r\n"),
     CMD_V("settings", cmd_settings, SC_EXACT,

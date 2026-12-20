@@ -1,10 +1,10 @@
 /*
- * Linker script for OpenScope 2C53T Application Firmware
- * (when used with USB HID bootloader)
+ * Linker script for OpenScope 2C53T guest firmware under the factory IAP
  *
  * Flash layout:
- *   0x08000000 - 0x08003FFF  Bootloader (16KB, not touched by app)
- *   0x08004000 - 0x080FFFFF  Application (1008KB)
+ *   0x08000000 - 0x08006FFF  Factory IAP, calibration and update flag
+ *   0x08007000 - 0x080FF7FF  Guest application (CDC installer caps at 0x080C0000)
+ *   0x080FF800 - 0x080FFFFF  Startup on Boot (2 KiB)
  *
  * RAM: 224KB with EOPB0=0xFE
  * Note: 0x20037FF0 is reserved for bootloader magic word
@@ -19,7 +19,7 @@ _Min_Stack_Size = 0x400;
 
 MEMORY
 {
-  FLASH (rx)      : ORIGIN = 0x08007000, LENGTH = 996K
+  FLASH (rx)      : ORIGIN = 0x08007000, LENGTH = 994K
   RAM (xrw)       : ORIGIN = 0x20000000, LENGTH = 224K
   /* SPIM is UNREACHABLE on 2C53T hardware — do not place anything here.
    * 0x08400000 is the AT32 XIP window for an external SPI NOR chip, but the

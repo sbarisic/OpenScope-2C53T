@@ -66,12 +66,13 @@ volatile device_mode_t current_mode = MODE_OSCILLOSCOPE;
 #else
 volatile device_mode_t current_mode = MODE_MULTIMETER;
 #endif
-/* Startup on Boot when no record is saved (a new or erased unit). The release
- * image (guest-coldtrace) defaults to the scope: its meter cannot select a
- * function and only DC V works (EXP-23), and the scope is what people flash it
- * for. Builds with the complete meter keep the Meter default. A saved choice
- * always wins. */
-#if FPGA_WARM_HANDOFF_TEST && !FPGA_METER_SUBMODES
+#if defined(CH1_STREAM) && !FPGA_METER_SUBMODES
+#error "guest-stream needs meter function selection and scope frontend restoration"
+#endif
+
+/* Preserve scope startup for streaming and for guest-coldtrace (EXP-23).
+ * A saved choice still takes precedence. */
+#if defined(CH1_STREAM) || (FPGA_WARM_HANDOFF_TEST && !FPGA_METER_SUBMODES)
 #define STARTUP_MODE_DEFAULT  STARTUP_SCOPE
 #else
 #define STARTUP_MODE_DEFAULT  STARTUP_METER
@@ -113,53 +114,58 @@ volatile bool          persist_enabled = false;
 #define STARTUP_SETTINGS_MAGIC    0x3243534Fu  /* "OSC2", little-endian */
 #define STARTUP_SETTINGS_VERSION  1u
 
-typedef struct {
-    uint32_t magic;
-    uint32_t version;
-    uint32_t mode;
-    uint32_t checksum;
-} startup_settings_record_t;
+#ifndef EMULATOR_BUILD
+/* OpenScope v1 record, fixed little-endian words in the final 2 KiB page
+ * (docs/design/resource_planning.md). The AT32F403A HAL places this page
+ * in bank 2. Neither the calibration page nor the W25Q is involved. */
+#define STARTUP_PAGE_WORDS  (2048u / sizeof(uint32_t))
+static const volatile uint32_t *const startup_page =
+    (const volatile uint32_t *)STARTUP_SETTINGS_ADDR;
 
 static uint32_t startup_settings_checksum(uint32_t mode)
 {
     return STARTUP_SETTINGS_MAGIC ^ STARTUP_SETTINGS_VERSION ^ mode ^ 0x5A5AA5A5u;
 }
 
+static bool startup_record_valid(void)
+{
+    return startup_page[0] == STARTUP_SETTINGS_MAGIC &&
+           startup_page[1] == STARTUP_SETTINGS_VERSION &&
+           startup_page[2] < STARTUP_COUNT &&
+           startup_page[3] == startup_settings_checksum(startup_page[2]);
+}
+
+static bool startup_mode_save(startup_mode_t mode)
+{
+    const uint32_t words[] = { STARTUP_SETTINGS_MAGIC, STARTUP_SETTINGS_VERSION,
+                               (uint32_t)mode, startup_settings_checksum(mode) };
+    /* Never erase unrecognized data. Skip erasure entirely on first use.
+     * A partial v1 write may be retried if it stopped between words. */
+    unsigned used = 0;
+    while (used < 4 && startup_page[used] != UINT32_MAX) ++used;
+    for (unsigned i = used; i < STARTUP_PAGE_WORDS; ++i)
+        if (startup_page[i] != UINT32_MAX) return false;
+    if ((used >= 1 && startup_page[0] != STARTUP_SETTINGS_MAGIC) ||
+        (used >= 2 && startup_page[1] != STARTUP_SETTINGS_VERSION) ||
+        (used >= 3 && startup_page[2] >= STARTUP_COUNT) ||
+        (used == 4 && !startup_record_valid())) return false;
+
+    /* Program the checksum last so startup_mode_load ignores a torn record.
+     * Lock bank 2 on every exit and verify through volatile reads. */
+    flash_bank2_unlock();
+    bool ok = used == 0 || flash_sector_erase(STARTUP_SETTINGS_ADDR) == FLASH_OPERATE_DONE;
+    for (unsigned i = 0; ok && i < 4; ++i)
+        ok = flash_word_program(STARTUP_SETTINGS_ADDR + 4u * i, words[i]) == FLASH_OPERATE_DONE;
+    flash_bank2_lock();
+    return ok && startup_record_valid() && startup_page[2] == (uint32_t)mode;
+}
+#endif
+
 static void startup_mode_load(void)
 {
 #ifndef EMULATOR_BUILD
-    const startup_settings_record_t *rec =
-        (const startup_settings_record_t *)STARTUP_SETTINGS_ADDR;
-
-    if (rec->magic == STARTUP_SETTINGS_MAGIC &&
-        rec->version == STARTUP_SETTINGS_VERSION &&
-        rec->mode < STARTUP_COUNT &&
-        rec->checksum == startup_settings_checksum(rec->mode)) {
-        startup_mode = (startup_mode_t)rec->mode;
-    }
-#endif
-}
-
-static void startup_mode_save(void)
-{
-#if !defined(EMULATOR_BUILD) && !defined(CH1_STREAM)
-    startup_settings_record_t rec;
-    rec.magic = STARTUP_SETTINGS_MAGIC;
-    rec.version = STARTUP_SETTINGS_VERSION;
-    rec.mode = (uint32_t)startup_mode;
-    rec.checksum = startup_settings_checksum(rec.mode);
-
-    flash_unlock();
-    if (flash_sector_erase(STARTUP_SETTINGS_ADDR) == FLASH_OPERATE_DONE) {
-        const uint32_t *words = (const uint32_t *)&rec;
-        uint32_t addr = STARTUP_SETTINGS_ADDR;
-        for (uint32_t i = 0; i < sizeof(rec) / sizeof(uint32_t); i++, addr += 4) {
-            if (flash_word_program(addr, words[i]) != FLASH_OPERATE_DONE) {
-                break;
-            }
-        }
-    }
-    flash_lock();
+    if (startup_record_valid())
+        startup_mode = (startup_mode_t)startup_page[2];
 #endif
 }
 
@@ -174,9 +180,16 @@ const char *startup_mode_name(startup_mode_t mode)
 
 void startup_mode_set(startup_mode_t mode)
 {
-    if (mode >= STARTUP_COUNT || startup_mode == mode) return;
+    if ((unsigned)mode >= STARTUP_COUNT || startup_mode == mode) return;
+#ifdef EMULATOR_BUILD
     startup_mode = mode;
-    startup_mode_save();
+#else
+    /* Both the Settings menu and the USB shell can request a change. */
+    vTaskSuspendAll();
+    if (startup_mode != mode && startup_mode_save(mode))
+        startup_mode = mode;
+    (void)xTaskResumeAll();
+#endif
 }
 
 void startup_mode_adjust(int dir)

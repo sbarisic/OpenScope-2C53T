@@ -84,9 +84,11 @@ void scope_state_init(scope_state_t *s)
     /* Running */
     s->running = true;
 
-    /* Graticule: autofit by default (see scope_state.h). True scale is opt-in
-     * from the shell because it needs a centred baseline first. */
-    s->true_scale = false;
+#ifdef CH1_STREAM
+    s->graticule = GRATICULE_CENTERED;
+#else
+    s->graticule = GRATICULE_AUTO;
+#endif
     s->soft_trigger = true;
     s->trig_x = 160;
 

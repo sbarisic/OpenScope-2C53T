@@ -392,7 +392,7 @@ _Static_assert(SCOPE_TIMEBASE_CODE_COUNT == TIMEBASE_COUNT,
                "timebase rate table length must match TIMEBASE_COUNT");
 
 /* The cursor readout converts a pixel delta into a sample delta with this,
- * and it is true only because draw_channel_autofit()/draw_channel_fixed()
+ * and it is true only because draw_channel_trace() and the compositor
  * plot buf[x] at column x. Decimating or interpolating the plot without
  * changing this would silently rescale every cursor dt. */
 _Static_assert(SCOPE_CURSOR_SAMPLES_PER_PIXEL == 1.0f,
@@ -647,41 +647,15 @@ void scope_popup_overlay_tick(void)
  * Demo waveform (sine + square)
  * ═══════════════════════════════════════════════════════════════════ */
 
-/* Render one channel's live ADC buffer into the vertical band [y_top, y_bot),
- * AUTO-FITTING the trace to that band from its own min/max (2026-08-14). This
- * makes any signal fill the screen centred, regardless of the frontend gain,
- * the DC offset (DAC1), or amplitude — no clipping, no manual centring. It is
- * a visualisation autoscale, NOT a volts reference; the Vpp/Vrms badges carry
- * the calibrated volts separately. Consecutive samples are connected with a
- * vertical span so the trace reads as a continuous line, not dots. */
-/*
- * THE vertical transform. Both renderers go through this.
- *
- * They did not, until 2026-08-19. The full path autoscaled from the buffer's
- * own min/max while the compositor used a fixed (v-128)/256 about mid-screen,
- * over a shorter band, with the channel position offset applied in one and
- * ignored in the other. Same samples, two different places on the glass — so
- * the trace JUMPED whenever the renderer changed, which on the bench looked
- * like "the trace goes back to the bottom after the popup". It hid for a week
- * because a popup or a cursor forced the full path and everything else was
- * the demo waveform.
- *
- * Two copies of a transform that are supposed to agree will not stay agreeing.
- * One copy, two callers.
- */
-typedef struct {
-    bool    on;
-    int16_t y_top, y_bot;
-    int     h, span, mn;      /* span and mn in 1/256 counts (dsp/avg_sample.h) */
-    const volatile int8_t *fr; /* the drawn samples' fractions, or NULL */
-} autofit_t;
-
-/* mask_ch: the channel this band draws (0/1), or -1. When a finished mask
+/* The full redraw, live compositor, masks, cursors and trigger marker
+ * all share the same vertical projection. A one-count noise step must
+ * have the same height when a popup forces a different rendering path. */
+/* mask_ch is the channel this band draws (0/1). When a finished mask
  * covers it, the fit also spans the mask's extent, so the bounds drawn over
  * the trace stay on the glass instead of clamping to the band edge. Every
  * caller passes the channel it draws -- trace, compositor, trigger marker --
  * so all three keep agreeing on the scale. */
-static void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
+static void trace_map_prep(trace_map_t *a, const volatile uint8_t *buf,
                          int16_t y_top, int16_t y_bot, int8_t mask_ch)
 {
     uint16_t n = (LCD_WIDTH < 512u) ? (uint16_t)LCD_WIDTH : 512u;
@@ -697,50 +671,15 @@ static void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
         if (elo * 256 < mn) mn = elo * 256;
         if (ehi * 256 > mx) mx = ehi * 256;
     }
-    /* Don't zoom pure noise to full band; averaging leaves far less of it. */
-    const int span_min = fr ? 2 * 256 : 8 * 256;
-    int span = mx - mn;
-    if (span < span_min) span = span_min;
-    int h = (int)(y_bot - y_top) - 3;       /* usable height, small margin */
-    if (h < 4) h = 4;
-
-    a->on    = true;
-    a->y_top = y_top;
-    a->y_bot = y_bot;
-    a->h     = h;
-    a->span  = span;
-    a->mn    = mn;
-    a->fr    = fr;
+    const scope_state_t *ss = scope_state_get();
+    const uint8_t range = mask_ch == 1 ? ss->ch2.vdiv_idx : ss->ch1.vdiv_idx;
+    scope_graticule_t mode = ss->graticule;
+    if (mode != GRATICULE_AUTO && !scope_cal_true_scale_ok(mask_ch + 1, range))
+        mode = GRATICULE_AUTO;
+    *a = trace_map_make(mode, y_top, y_bot, SCOPE_H, mn, mx, fr);
 }
 
-static inline int16_t autofit_y_fine(const autofit_t *a, int v)
-{
-    int yy = (int)(a->y_bot - 2) - ((v - a->mn) * a->h) / a->span;
-    if (yy < a->y_top) yy = a->y_top;
-    if (yy >= a->y_bot) yy = a->y_bot - 1;
-    return (int16_t)yy;
-}
-
-static inline int16_t autofit_y(const autofit_t *a, uint8_t v)
-{
-    return autofit_y_fine(a, (int)v * 256);
-}
-
-/*
- * What the renderer ACTUALLY did to the vertical axis, recorded per band for
- * the cursor readout.
- *
- * The cursor cannot assume the fixed 256/SCOPE_H transform, because the
- * DEFAULT path is autofit and autofit's pixels-per-count is a property of the
- * frame that was drawn — it rescales from the record's own min/max, every
- * frame. Reading the scale off the drawing rather than off an assumption is
- * the same "one copy, two callers" rule that autofit_prep() itself exists to
- * enforce; the two-copies version of that bug (full path vs compositor)
- * already cost this project a week.
- *
- * on == false means "nothing was plotted in this band", which the cursor
- * reports as pixels rather than converting.
- */
+/* Cursors use the scale of the band that was actually drawn. */
 typedef struct {
     bool    on;
     int16_t y_top, y_bot;
@@ -769,14 +708,6 @@ static void vband_note(uint8_t slot, uint8_t channel, uint8_t range_idx,
     g_vband[slot].range_idx        = range_idx;
 }
 
-/* autofit_y() maps counts to pixels with h/span, so its inverse — the number
- * of ADC counts one screen row is worth in THIS frame — is span/h. */
-static float autofit_counts_per_pixel(const autofit_t *a)
-{
-    if (!a->on || a->h <= 0) return 0.0f;
-    return (float)a->span / (256.0f * (float)a->h);
-}
-
 /*
  * Where the HARDWARE trigger fires, on the glass.
  *
@@ -784,31 +715,30 @@ static float autofit_counts_per_pixel(const autofit_t *a)
  * so the crossing that fires sits at (code - 28) in record units: measured on
  * ranges 5 and 7 at six levels (EXP-55/56, median 28) and the same constant
  * as stock's FPGA_ADC_OFFSET. That record code is mapped through the SAME
- * autofit the trigger-source trace is drawn with, so the line sits on the
+ * projection the trigger-source trace is drawn with, so the line sits on the
  * trace where NORMAL would fire. Outside the trace's span it clamps to the
- * band edge (autofit_y's clamp), which on screen reads as "level is above /
+ * band edge (trace_y's clamp), which on screen reads as "level is above /
  * below the signal" -- exactly the case where NORMAL holds.
  *
  * The code is the one fpga.c records as written (fpga_acq_trig_q4_get),
  * not recomputed from the UI level: report the wire, not the intent.
  *
- * Not covered: the opt-in true-scale view (the live compositor ignores it
- * too); a band with no data falls back to the old pixel convention.
+ * A band with no data falls back to the old pixel convention.
  */
 static uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
                                           const volatile uint8_t *src_buf);
 
-static int16_t trigger_marker_y(const scope_state_t *ss, const autofit_t *a)
+static int16_t trigger_marker_y(const scope_state_t *ss, const trace_map_t *a)
 {
     if (a == NULL || !a->on)
         return (int16_t)(SCOPE_MID_Y - ss->trigger.level * SCOPE_H / SCOPE_LEVEL_SPAN);
     int32_t rec = fpga_acq_trig_q4_get() * 16 + (int32_t)FPGA_ADC_OFFSET * 256;    /* 1/256 counts */
     if (rec < 0)         rec = 0;
     if (rec > 255 * 256) rec = 255 * 256;
-    return autofit_y_fine(a, (int)rec);
+    return trace_y_fine(a, (int)rec);
 }
 
-/* Full-path variant: rebuild the trigger source's autofit exactly as
+/* Full-path variant: rebuild the trigger source's projection exactly as
  * draw_demo_waveform() will (same soft-trigger offset, same band split). */
 static int16_t trigger_marker_y_full(const scope_state_t *ss)
 {
@@ -820,13 +750,13 @@ static int16_t trigger_marker_y_full(const scope_state_t *ss)
     const bool c1 = ss->ch1.enabled, c2 = ss->ch2.enabled;
     const volatile uint8_t *src = src2 ? b2 : b1;
     uint16_t toff = scope_soft_trigger_offset(ss, src);
-    autofit_t a = { false, 0, 0, 0, 8 * 256, 0, NULL };
+    trace_map_t a = {0};
     if (c1 && c2)
-        autofit_prep(&a, src + toff, src2 ? (int16_t)(SCOPE_MID_Y + 1) : (int16_t)SCOPE_TOP,
+        trace_map_prep(&a, src + toff, src2 ? (int16_t)(SCOPE_MID_Y + 1) : (int16_t)SCOPE_TOP,
                                      src2 ? (int16_t)SCOPE_BOT : (int16_t)(SCOPE_MID_Y - 1),
                      src2 ? 1 : 0);
     else if (src2 ? c2 : c1)
-        autofit_prep(&a, src + toff, SCOPE_TOP, SCOPE_BOT, src2 ? 1 : 0);
+        trace_map_prep(&a, src + toff, SCOPE_TOP, SCOPE_BOT, src2 ? 1 : 0);
     return trigger_marker_y(ss, &a);
 }
 
@@ -925,24 +855,24 @@ static void draw_mask_strip(const theme_t *th, uint16_t band_bot)
 
 /* Returns the ADC counts one screen row was worth in the frame it just drew,
  * for the cursor readout. */
-static float draw_channel_autofit(const volatile uint8_t *buf, uint16_t color,
+static float draw_channel_trace(const volatile uint8_t *buf, uint16_t color,
                                   int16_t y_top, int16_t y_bot, int8_t mask_ch)
 {
     uint16_t n = (LCD_WIDTH < 512u) ? (uint16_t)LCD_WIDTH : 512u;
-    autofit_t a;
-    autofit_prep(&a, buf, y_top, y_bot, mask_ch);
+    trace_map_t a;
+    trace_map_prep(&a, buf, y_top, y_bot, mask_ch);
 
     const uint16_t fail_c = theme_get()->warning;
     const uint16_t bnd_c  = theme_get()->text_secondary;
     int16_t prev_y = -1;
     for (uint16_t x = 0; x < n; x++) {
-        int16_t y = autofit_y_fine(&a, avg_fine(buf, a.fr, x));
+        int16_t y = trace_y_fine(&a, avg_fine(buf, a.fr, x));
         uint16_t cc = mask_px_fail(mask_ch, x) ? fail_c : color;
         uint8_t blo, bhi;
         if (g_mask_bounds_on && mask_ch >= 0 && MASK_BOUND_DOT(x) &&
             scope_mask_bound_at((uint8_t)mask_ch, x, g_trig_x_actual, &blo, &bhi)) {
-            lcd_set_pixel(x, (uint16_t)autofit_y(&a, blo), bnd_c);
-            lcd_set_pixel(x, (uint16_t)autofit_y(&a, bhi), bnd_c);
+            lcd_set_pixel(x, (uint16_t)trace_y(&a, blo), bnd_c);
+            lcd_set_pixel(x, (uint16_t)trace_y(&a, bhi), bnd_c);
         }
         if (prev_y >= 0) {                  /* connect prev..cur vertically */
             int16_t a = prev_y < y ? prev_y : y;
@@ -955,67 +885,7 @@ static float draw_channel_autofit(const volatile uint8_t *buf, uint16_t color,
         prev_y = y;
     }
 
-    return autofit_counts_per_pixel(&a);
-}
-
-/* Fixed-scale ("true volts/div") render — the graticule-honesty path (M3).
- *
- * Maps sample -> y at a CONSTANT 256/SCOPE_H counts per pixel, the exact
- * inverse of the geometry the grid and the status bar already assume:
- * SCOPE_CAL_COUNTS_PER_DIV counts per SCOPE_GRID_PX division (the _Static_assert below
- * ties the two together, so they cannot drift). Unlike autofit this does NOT
- * rescale to the band height, so one division on the glass is worth exactly the
- * volts/div scope_cal_volts_per_div() prints — that equality is the entire
- * point.
- *
- * The trace is positioned by the real ADC value about `center` (ADC mid-scale,
- * where `fpga scope center` parks a centred baseline). An uncentred DC offset
- * therefore shifts the whole trace and can push it past the band; that is the
- * honest behaviour of a real scope at a fixed volts/div, and it is why this
- * path is opt-in (scope_state.true_scale, default off) rather than the default.
- * In split (both-channel) mode the slope still uses the full SCOPE_H, so the
- * volts/div is identical to single-channel mode and a large signal clips at the
- * half-band edge exactly as it should. */
-static float draw_channel_fixed(const volatile uint8_t *buf, uint16_t color,
-                                int16_t y_top, int16_t y_bot, uint8_t center,
-                                int8_t mask_ch)
-{
-    uint16_t n = (LCD_WIDTH < 512u) ? (uint16_t)LCD_WIDTH : 512u;
-    int16_t  y_mid = (int16_t)((y_top + y_bot) / 2);
-    const uint16_t fail_c = theme_get()->warning;
-
-    int16_t prev_y = -1;
-    for (uint16_t x = 0; x < n; x++) {
-        int yy = (int)y_mid - ((int)buf[x] - (int)center) * SCOPE_H / 256;
-        if (yy < y_top)   yy = y_top;
-        if (yy >= y_bot)  yy = y_bot - 1;
-        int16_t y = (int16_t)yy;
-        uint16_t cc = mask_px_fail(mask_ch, x) ? fail_c : color;
-        uint8_t blo, bhi;
-        if (g_mask_bounds_on && mask_ch >= 0 && MASK_BOUND_DOT(x) &&
-            scope_mask_bound_at((uint8_t)mask_ch, x, g_trig_x_actual, &blo, &bhi)) {
-            for (int k = 0; k < 2; k++) {          /* same transform as the trace */
-                int by = (int)y_mid - ((int)(k ? bhi : blo) - (int)center) * SCOPE_H / 256;
-                if (by < y_top)  by = y_top;
-                if (by >= y_bot) by = y_bot - 1;
-                lcd_set_pixel(x, (uint16_t)by, theme_get()->text_secondary);
-            }
-        }
-        if (prev_y >= 0) {
-            int16_t a = prev_y < y ? prev_y : y;
-            int16_t b = prev_y < y ? y : prev_y;
-            for (int16_t v = a; v <= b; v++)
-                lcd_set_pixel(x, (uint16_t)v, cc);
-        } else {
-            lcd_set_pixel(x, (uint16_t)y, cc);
-        }
-        prev_y = y;
-    }
-
-    /* The inverse of the slope above, and the one the status bar's volts/div
-     * already assumes. Returned rather than recomputed at the call site so
-     * the cursor can never disagree with the plot. */
-    return 256.0f / (float)SCOPE_H;
+    return trace_counts_per_pixel(&a);
 }
 
 /* Software display trigger — the fix for the free-running "dancing" trace.
@@ -1227,7 +1097,7 @@ void draw_demo_waveform(uint32_t frame)
         /* Re-triggering DISABLED — see note in demo waveform fallback.
          * TODO: re-enable once SPI3 protocol is confirmed working. */
 
-        /* Auto-fit render. If both channels are live, split the scope area
+        /* Time-domain render. If both channels are live, split the scope area
          * into top (CH1) and bottom (CH2) bands so the traces don't overlap;
          * a single live channel gets the whole area. */
         bool c1 = ss->ch1.enabled && ch1_buf != NULL;
@@ -1244,30 +1114,19 @@ void draw_demo_waveform(uint32_t frame)
         const volatile uint8_t *b1 = (ch1_buf != NULL) ? ch1_buf + toff : NULL;
         const volatile uint8_t *b2 = (ch2_buf != NULL) ? ch2_buf + toff : NULL;
 
-        /* True-scale only where the range has a real volts/div; a NONE range
-         * always autofits (its grid has no volts meaning to honour). Default
-         * ss->true_scale == false keeps every build on autofit unless toggled
-         * from the shell. */
-        bool fx1 = ss->true_scale && scope_cal_true_scale_ok(1u, ss->ch1.vdiv_idx);
-        bool fx2 = ss->true_scale && scope_cal_true_scale_ok(2u, ss->ch2.vdiv_idx);
-
         /* Whatever transform each band ends up drawn with is recorded for the
          * cursor readout — see vband_note(). */
         if (c1 && c2) {
             vband_note(0u, 1u, ss->ch1.vdiv_idx, SCOPE_TOP, SCOPE_MID_Y - 1,
-                       fx1 ? draw_channel_fixed(b1, th->ch1, SCOPE_TOP, SCOPE_MID_Y - 1, 128u, 0)
-                           : draw_channel_autofit(b1, th->ch1, SCOPE_TOP, SCOPE_MID_Y - 1, 0));
+                       draw_channel_trace(b1, th->ch1, SCOPE_TOP, SCOPE_MID_Y - 1, 0));
             vband_note(1u, 2u, ss->ch2.vdiv_idx, SCOPE_MID_Y + 1, SCOPE_BOT,
-                       fx2 ? draw_channel_fixed(b2, th->ch2, SCOPE_MID_Y + 1, SCOPE_BOT, 128u, 1)
-                           : draw_channel_autofit(b2, th->ch2, SCOPE_MID_Y + 1, SCOPE_BOT, 1));
+                       draw_channel_trace(b2, th->ch2, SCOPE_MID_Y + 1, SCOPE_BOT, 1));
         } else if (c1) {
             vband_note(0u, 1u, ss->ch1.vdiv_idx, SCOPE_TOP, SCOPE_BOT,
-                       fx1 ? draw_channel_fixed(b1, th->ch1, SCOPE_TOP, SCOPE_BOT, 128u, 0)
-                           : draw_channel_autofit(b1, th->ch1, SCOPE_TOP, SCOPE_BOT, 0));
+                       draw_channel_trace(b1, th->ch1, SCOPE_TOP, SCOPE_BOT, 0));
         } else if (c2) {
             vband_note(0u, 2u, ss->ch2.vdiv_idx, SCOPE_TOP, SCOPE_BOT,
-                       fx2 ? draw_channel_fixed(b2, th->ch2, SCOPE_TOP, SCOPE_BOT, 128u, 1)
-                           : draw_channel_autofit(b2, th->ch2, SCOPE_TOP, SCOPE_BOT, 1));
+                       draw_channel_trace(b2, th->ch2, SCOPE_TOP, SCOPE_BOT, 1));
         }
         return;
     }
@@ -1428,7 +1287,7 @@ static void draw_cursors(void)
      *                samples.
      *   vertical   — pixels-per-count is whatever the renderer used for the
      *                band the cursors are in, recorded by vband_note() as it
-     *                draws. It is NOT a constant: autofit, the default path,
+     *                draws. In autofit mode this changes as the renderer
      *                rescales from each record's own min/max. Volts then need
      *                the range's gain; without one the readout stays in
      *                counts, and without even a transform it stays in pixels.
@@ -1474,7 +1333,7 @@ static void draw_cursors(void)
 
         /*
          * Only a band that contains BOTH cursors can convert this. In split
-         * (two-channel) mode each band has its own autofit scale, so a delta
+         * (two-channel) mode each band can have its own scale, so a delta
          * spanning the two is not a voltage in either channel — it falls back
          * to pixels rather than picking one scale and hoping.
          */
@@ -2306,7 +2165,7 @@ void draw_scope_live_frame(void)
     const uint16_t mid_y   = (uint16_t)SCOPE_MID_Y;
     const uint16_t grid_px = (uint16_t)SCOPE_GRID_PX;
 
-    /* Autofit exactly as the full path does, including its band split, so a
+    /* Project exactly as the full path does, including its band split, so a
      * change of renderer never moves the trace. The transform runs against
      * SCOPE_BOT even though this function only PAINTS down to band_bot: the
      * full path draws the trace over that strip and then paints the badges on
@@ -2314,24 +2173,24 @@ void draw_scope_live_frame(void)
      * extent.
      *
      * The channel position offset is deliberately NOT applied. The full path
-     * ignores it, and against an autoscaled trace it has no meaning — keeping
+     * ignores it, and against a centered trace it has no meaning — keeping
      * it here is what let the two paths disagree in the first place. */
     const bool en1 = ss->ch1.enabled;
     const bool en2 = ss->ch2.enabled;
 
-    autofit_t a1 = { false, 0, 0, 0, 8 * 256, 0, NULL };
-    autofit_t a2 = { false, 0, 0, 0, 8 * 256, 0, NULL };
+    trace_map_t a1 = {0};
+    trace_map_t a2 = {0};
     if (en1 && en2) {
-        autofit_prep(&a1, b1, SCOPE_TOP, SCOPE_MID_Y - 1, 0);
-        autofit_prep(&a2, b2, SCOPE_MID_Y + 1, SCOPE_BOT, 1);
+        trace_map_prep(&a1, b1, SCOPE_TOP, SCOPE_MID_Y - 1, 0);
+        trace_map_prep(&a2, b2, SCOPE_MID_Y + 1, SCOPE_BOT, 1);
     } else if (en1) {
-        autofit_prep(&a1, b1, SCOPE_TOP, SCOPE_BOT, 0);
+        trace_map_prep(&a1, b1, SCOPE_TOP, SCOPE_BOT, 0);
     } else if (en2) {
-        autofit_prep(&a2, b2, SCOPE_TOP, SCOPE_BOT, 1);
+        trace_map_prep(&a2, b2, SCOPE_TOP, SCOPE_BOT, 1);
     }
 
     /* Trigger dotted line, placed exactly as the full path places it: on the
-     * trigger source's autofit, at the record code where the hardware fires. */
+     * trigger source's projection, at the record code where the hardware fires. */
     int16_t trig_y = trigger_marker_y(ss, (ss->trigger.source == TRIG_SRC_CH2) ? &a2 : &a1);
     if (trig_y < SCOPE_TOP + 2) trig_y = SCOPE_TOP + 2;
     if (trig_y > SCOPE_BOT - 3) trig_y = SCOPE_BOT - 3;
@@ -2349,9 +2208,9 @@ void draw_scope_live_frame(void)
     if (hole_top >= hole_bot) hole = false;
 
     for (uint16_t x = 0; x < LCD_WIDTH; x++) {
-        /* One transform, shared with the full path — see autofit_prep. */
-        int16_t y1 = a1.on ? autofit_y_fine(&a1, avg_fine(b1, a1.fr, x)) : (int16_t)SCOPE_MID_Y;
-        int16_t y2 = a2.on ? autofit_y_fine(&a2, avg_fine(b2, a2.fr, x)) : (int16_t)SCOPE_MID_Y;
+        /* One transform, shared with the full path — see trace_map_prep. */
+        int16_t y1 = a1.on ? trace_y_fine(&a1, avg_fine(b1, a1.fr, x)) : (int16_t)SCOPE_MID_Y;
+        int16_t y2 = a2.on ? trace_y_fine(&a2, avg_fine(b2, a2.fr, x)) : (int16_t)SCOPE_MID_Y;
 
         /* 2-px dot plus a span to the previous sample, so steep edges draw
          * as connected verticals instead of the full path's dotted gaps. */
@@ -2372,15 +2231,15 @@ void draw_scope_live_frame(void)
         uint16_t tc1 = mask_px_fail(0, (int)x) ? th->warning : th->ch1;
         uint16_t tc2 = mask_px_fail(1, (int)x) ? th->warning : th->ch2;
         /* Mask bounds (dotted, every other column), through each band's own
-         * autofit -- the one transform, as everywhere else. -1 = none. */
+         * projection used for the trace. -1 = none. */
         int16_t bl1 = -1, bh1 = -1, bl2 = -1, bh2 = -1;
         if (g_mask_bounds_on && MASK_BOUND_DOT(x)) {
             uint8_t lo, hi;
             if (a1.on && scope_mask_bound_at(0, (int)x, g_trig_x_actual, &lo, &hi)) {
-                bl1 = autofit_y(&a1, lo); bh1 = autofit_y(&a1, hi);
+                bl1 = trace_y(&a1, lo); bh1 = trace_y(&a1, hi);
             }
             if (a2.on && scope_mask_bound_at(1, (int)x, g_trig_x_actual, &lo, &hi)) {
-                bl2 = autofit_y(&a2, lo); bh2 = autofit_y(&a2, hi);
+                bl2 = trace_y(&a2, lo); bh2 = trace_y(&a2, hi);
             }
         }
 

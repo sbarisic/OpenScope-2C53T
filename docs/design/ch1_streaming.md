@@ -4,8 +4,22 @@ This branch adds a **USB Streaming** entry at the end of Settings. It uses a sin
 FPGA image for normal acquisition and continuous CH1. **OK** stops streaming
 and returns to the scope. It requires the `guest-stream` build and the Windows
 receiver. It does not enumerate as a Windows audio input.
+The instrument still defaults to the scope. Entering Multimeter selects the
+requested function on the meter chip, as in `guest-coldtrace-meter`. Allow a
+few seconds for the reading to settle. Leaving restores the scope input ranges.
 This guest disables the signal generator because its DAC supplies the
 CH1 offset reference. Use an external signal source for analog checks.
+
+In the scope time view, each vertical division spans 32 ADC counts at the
+selected range. The trace centers on the midpoint of the visible extremes.
+Use the grid for **voltage differences**. The center line moves with the
+signal and does not establish zero volts. A split display keeps the same
+scale and can crop a large waveform. The clip warning still reports ADC
+saturation. No filtering is applied to the recordings by this display mode.
+
+The USB shell command `fpga scope graticule centered` restores this view.
+Use `fpga scope graticule auto` for the older fit-to-screen behavior or
+`fpga scope graticule true` to hold ADC code 128 at the center.
 
 The target is 250,000 unsigned 8-bit CH1 samples/s, with 100–200 ms of total
 wired playback delay. Short hardware runs reached the target rate. See the bench results below.
@@ -55,7 +69,7 @@ Install the normal [OpenScope dependencies](../../README.md) and follow the
 bash fpga/setup.sh
 bash fpga/build.sh
 make -C firmware guest-stream
-make -C firmware test-stream test-stream-slots test-fw-loader test-remote-proto test-usb-ept-flags
+make -C firmware test-scope-vertical test-stream test-stream-slots test-fw-loader test-remote-proto test-usb-ept-flags
 python3 scripts/test_ramfunc_isolated.py --check-bin firmware/build/firmware.bin
 python3 -m unittest scripts.test_ownfpga_rates
 ```
@@ -67,7 +81,9 @@ Do not install the bootloader, option-byte files or a DFU image. A unit that ran
 the stock FPGA design may need a full power cycle including removal of USB
 power. Switching via the menu after that does not reprogram the FPGA.
 
-The streaming build keeps settings in RAM. Its W25Q write policy allows
+**Startup on Boot** saves Scope or Meter in the dedicated 2 KiB internal
+flash page at `0x080FF800`. The selection changes only after readback succeeds.
+The streaming build keeps other settings in RAM. Its W25Q write policy allows
 only slot A (0xD00000–0xDFFFFF) and B (0xE00000–0xEFFFFF). Requests must
 fit in one slot. Both slots occupy space inside the stock user volume.
 Verify that this space is unallocated on a new unit or after returning to
