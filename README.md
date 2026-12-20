@@ -1,5 +1,9 @@
 # OpenScope 2C53T
 
+**Experimental CH1 streaming branch.** See the [build, receiver and bench guide](docs/design/ch1_streaming.md)
+for the integrated USB mode and Windows monitor. The regular release image
+does not include this feature. Hardware qualification is pending.
+
 **Open-source firmware for the FNIRSI 2C53T, a $76 handheld oscilloscope, multimeter and signal generator.**
 
 | Scope | Spectrum | Multimeter |

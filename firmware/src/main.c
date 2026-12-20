@@ -46,6 +46,7 @@ extern void system_clock_config(void);
 #include "settings_store.h"
 #include "cal_backup.h"
 #include "usb_debug.h"
+#include "stream.h"
 #include "rtt.h"
 #include "fault.h"
 #include "power.h"
@@ -141,7 +142,7 @@ static void startup_mode_load(void)
 
 static void startup_mode_save(void)
 {
-#ifndef EMULATOR_BUILD
+#if !defined(EMULATOR_BUILD) && !defined(CH1_STREAM)
     startup_settings_record_t rec;
     rec.magic = STARTUP_SETTINGS_MAGIC;
     rec.version = STARTUP_SETTINGS_VERSION;
@@ -908,6 +909,9 @@ static void vDisplayTask(void *pvParameters)
                 }
             }
         }
+#ifdef CH1_STREAM
+        if (stream_active() && frame%5==0) draw_settings_screen();
+#endif
         g_screen_painted = false;
 
         frame++;
@@ -959,6 +963,10 @@ static void vInputTask(void *pvParameters)
         }
 
         /* Auto power-off: countdown for the last 30 s, then off. */
+#ifdef CH1_STREAM
+        if (stream_active()) (void)input_auto_off_activity(xDisplayQueue);
+        else
+#endif
         input_auto_off_service(xDisplayQueue);
 
         /* Check in with health monitor */

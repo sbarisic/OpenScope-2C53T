@@ -210,9 +210,9 @@ module cap3_top #(parameter WBITS = 20, parameter HOLD = 4950000) (
     reg [9:0]  waddr, base3;
     initial base3 = 10'h3FD;
     // PLL counter results (osc domain, below), read quasi-statically
-    reg [5:0]  win;
-    reg [15:0] f_out, f_outp, f_outd, f_outd3, f_osc;
     reg        lock_s, lock_lost;
+    reg [5:0] win = 0;
+    reg [15:0] f_osc = 0;
     // osc-domain diagnostics, read quasi-statically in the 0x05 window
     reg [7:0] d_r, seen1, seen0, fills, d2_r, seen1b, seen0b;
     initial begin d_r = 8'h00; seen1 = 8'h00; seen0 = 8'h00; fills = 8'h00;
@@ -268,7 +268,31 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             else             rd_tog <= ~rd_tog;   // M65: handover ends after the 05
         end
     end
-    assign drdy_n = ~drdy;
+    // Streaming is opt-in. 30 01 selects CH1, 30 03 selects the test ramp,
+    // 30 00 returns both ports to the trigger recorder. SPI 31 reads a bank.
+    // The SPI clock can stop. Generate PC0 from osc-domain ownership, not
+    // from an SPI edge. Tags remain stable from publication through release.
+    reg stream = 0, pattern = 0, re = 0, re2 = 0, test_src = 0;
+    reg wr_bank = 0, rd_bank = 0, valid_bank = 0;
+    reg [1:0] published = 0, ps1 = 0, ps2 = 0, released = 0, rs1 = 0, rs2 = 0;
+    reg [15:0] tag0 = 0, tag1 = 0, block_no = 0;
+    wire [15:0] tag = rd_bank ? tag1 : tag0;
+    always @(posedge sclk) begin
+        ps1 <= published; ps2 <= ps1;
+        if (!csn && cnt == 7)
+            valid_bank <= ps2[rd_bank] != released[rd_bank];
+        if (!csn && cnt == 15 && op == 8'h30) begin
+            stream <= si;
+            pattern <= sr[0];
+            if (!si) begin released <= 0; rd_bank <= 0; end
+        end
+        // A truncated transaction does not free or advance the bank.
+        if (!csn && stream && op == 8'h31 && cnt == 4159 && valid_bank) begin
+            released[rd_bank] <= ~released[rd_bank];
+            rd_bank <= ~rd_bank;
+        end
+    end
+    assign drdy_n = re2 ? (published == rs2) : ~drdy;
 
     // Record read: rdata after edge e holds sample ((e + 2) >> 3) - 3, i.e.
     // the byte whose bits launch on edges 8k-1 .. 8k+6.
@@ -279,7 +303,8 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     wire [7:0]  rdata  = fast ? (op[4] ? 8'h00 : f_rd1) : op[4] ? rd1[7:0] : rd1[15:8];
     wire [15:0] c2    = cnt + 16'd2;
     wire [9:0]  raddr = c2[12:3] + base3;       // base3 = start - 3
-    always @(posedge sclk) rd1 <= mem[raddr];
+    wire [8:0] str_addr = c2[11:3] - 9'd8;
+    always @(posedge sclk) rd1 <= mem[stream ? {rd_bank,str_addr} : raddr];
     reg  [15:0] mem2 [0:1023];
     reg  [15:0] rd2;
     wire [7:0]  rdata2 = fast ? (op[4] ? 8'h00 : f_rd2) : op[4] ? rd2[7:0] : rd2[15:8];
@@ -304,14 +329,10 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
                  13'd11:  diag_q <= fills;
                  13'd12:  diag_q <= {iob7b, ior1b, 1'b0, reg0a[1:0], 3'd0};
                  13'd13:  diag_q <= {lock_s, lock_lost, win};
-                 13'd14:  diag_q <= f_out[15:8];
-                 13'd15:  diag_q <= f_out[7:0];
-                 13'd16:  diag_q <= f_outp[15:8];
-                 13'd17:  diag_q <= f_outp[7:0];
-                 13'd18:  diag_q <= f_outd[15:8];
-                 13'd19:  diag_q <= f_outd[7:0];
-                 13'd20:  diag_q <= f_outd3[15:8];
-                 13'd21:  diag_q <= f_outd3[7:0];
+                 // 14..21 used to report uncalibrated PLL counters.
+                 // Stream design marker; clock verification uses a known tone.
+                 13'd14:  diag_q <= 8'h53;
+                 13'd15:  diag_q <= 8'h01;
                  13'd22:  diag_q <= f_osc[15:8];
                  13'd23:  diag_q <= f_osc[7:0];
                  13'd24:  diag_q <= npost[15:8];
@@ -322,6 +343,15 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
                  13'd29:  diag_q <= {1'b1, f_armed, f_hit, f_full, fast, 1'b0, reg0f};
                  default: diag_q <= 8'h80;
     endcase
+    reg [7:0] str_q;
+    always @(posedge sclk) begin
+        case (c2[15:3])
+            3: str_q <= valid_bank && stream ? 8'hD3 : 8'h00;
+            4: str_q <= tag[7:0];
+            5: str_q <= tag[15:8];
+            default: str_q <= 0;
+        endcase
+    end
     always @* begin
         if (bidx == 13'd0)      bval = {1'b0, frames};
         else if (bidx == 13'd1) bval = 8'hC3;
@@ -330,6 +360,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             8'h04, 8'h14: bval = rdata;
             8'h05, 8'h15: bval = rdata2;
             8'h0E:   bval = diag_q;
+            8'h31:   bval = bidx < 8 ? str_q : rd1[15:8];
             default: case (bidx[1:0])
                          2'd3: bval = 8'h54;
                          2'd0: bval = 8'h50;
@@ -524,7 +555,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             ahi1 <= ahi1 + {11'd0, acy1}; acy1 <= 1'b0;
             ahi2 <= ahi2 + {11'd0, acy2}; acy2 <= 1'b0;
         end
-        if (tog3 != tog2 || fm1[0] != fm2[0] || fm1[2] != fm2[2] || tb1 != tb2 || pt3 != pt2) begin  // pair read: hold, then refill
+        if (re || re2 || tog3 != tog2 || fm1[0] != fm2[0] || fm1[2] != fm2[2] || tb1 != tb2 || pt3 != pt2) begin  // pair read: hold, then refill
             fl <= 1'b0; pfirst <= 1'b1;
             alo1 <= 8'd0; ahi1 <= 12'd0; acy1 <= 1'b0; shl <= nsh;
             alo2 <= 8'd0; ahi2 <= 12'd0; acy2 <= 1'b0;
@@ -596,7 +627,52 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             end
         end
     end
-    always @(posedge osc) if (we) mem[waddr] <= {wdata, wfr};
+    // CH1 uses IOR1B for bit 7 (see adc2 above). Average all 50
+    // readings per output. A restoring divide uses eight spare osc
+    // ticks instead of a large combinational divider on this small part.
+    reg [5:0] phase50 = 0;
+    reg [13:0] sum50 = 25, quotient = 0;
+    reg [3:0] steps = 0;
+    reg [8:0] column = 0;
+    reg skip = 0;
+    wire [13:0] total50 = sum50 + adc2;
+    wire [6:0] trial = quotient[13:7];
+    wire [6:0] diff50 = trial - 7'd50;
+    wire busy = published[wr_bank] != rs2[wr_bank];
+    wire discard = column == 0 ? busy : skip;
+    wire push = re2 && steps == 1 && !discard;
+    wire [7:0] sample8 = test_src ? column[7:0] ^ block_no[7:0] ^ {7'd0,column[8]} : quotient[7:0];
+    always @(posedge osc) begin
+        re <= stream; re2 <= re; test_src <= pattern;
+        rs1 <= released; rs2 <= rs1;
+        if (!re2) begin
+            phase50 <= 0; sum50 <= 25; steps <= 0;
+            column <= 0; wr_bank <= 0; published <= 0; block_no <= 0;
+        end else begin
+            if (s_en) begin
+                phase50 <= phase50 == 49 ? 0 : phase50 + 1'b1;
+                sum50 <= phase50 == 49 ? 14'd25 : total50;
+                if (phase50 == 49) begin quotient <= total50; steps <= 9; end
+            end
+            if (steps != 0) steps <= steps - 1'b1;
+            if (steps > 1)
+                quotient <= {trial < 50 ? trial[5:0] : diff50[5:0], quotient[6:0], trial >= 50};
+            if (steps == 1) begin
+                if (column == 0) skip <= busy;
+                column <= column + 1'b1;
+                if (&column) begin
+                    block_no <= block_no + 1'b1;
+                    if (!discard) begin
+                        if (wr_bank) tag1 <= block_no; else tag0 <= block_no;
+                        published[wr_bank] <= ~published[wr_bank];
+                        wr_bank <= ~wr_bank;
+                    end
+                end
+            end
+        end
+    end
+    always @(posedge osc) if (re2 ? push : we)
+        mem[re2 ? {wr_bank,column} : waddr] <= re2 ? {sample8,8'b0} : {wdata,wfr};
     always @(posedge osc) if (we) mem2[waddr] <= {wdata2, wfr2};
     assign full = fast ? f_full : full_r;
 
@@ -622,42 +698,30 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
         .CLKOUTD3(clkoutd3), .LOCK(lock)
     );
 
-    wire d_out, d_outp, d_outd, d_outd3, d_osc;
-    rdiv1024 u_r0 (.clk(clkout),   .msb(d_out));
-    rdiv1024 u_r1 (.clk(clkoutp),  .msb(d_outp));
-    rdiv1024 u_r2 (.clk(clkoutd),  .msb(d_outd));
-    rdiv1024 u_r3 (.clk(clkoutd3), .msb(d_outd3));
-    rdiv1024 u_r4 (.clk(osc),      .msb(d_osc));
-
-    // Count rising edges of each /1024 signal over 2^20 osc cycles (41.9 ms).
-    reg [WBITS-1:0] wcnt;
-    reg [2:0]  s0, s1, s2, s3, s4;
-    reg [15:0] c_out, c_outp, c_outd, c_outd3, c_osc;
-    reg [1:0]  lk;
-    initial begin
-        wcnt = {WBITS{1'b0}}; win = 6'd0; s0 = 3'd0; s1 = 3'd0; s2 = 3'd0; s3 = 3'd0; s4 = 3'd0;
-        c_out = 16'd0; c_outp = 16'd0; c_outd = 16'd0; c_outd3 = 16'd0; c_osc = 16'd0;
-        f_out = 16'd0; f_outp = 16'd0; f_outd = 16'd0; f_outd3 = 16'd0; f_osc = 16'd0;
-        lk = 2'd0; lock_s = 1'b0; lock_lost = 1'b0;
-    end
-    wire e0 = s0[1] & ~s0[2], e1 = s1[1] & ~s1[2], e2 = s2[1] & ~s2[2],
-         e3 = s3[1] & ~s3[2], e4 = s4[1] & ~s4[2];
+    // Keep the independent oscillator divider and window diagnostics used
+    // by the T4c SPI regression. The four unqualified PLL counters have
+    // been retired to make space for the streaming engine (0E bytes 14..21).
+    wire d_osc;
+    rdiv1024 u_r4 (.clk(osc), .msb(d_osc));
+    reg [WBITS-1:0] wcnt = 0;
+    reg [2:0] s4 = 0;
+    reg [15:0] c_osc = 0;
+    wire e4 = s4[1] & ~s4[2];
     always @(posedge osc) begin
-        s0 <= {s0[1:0], d_out};  s1 <= {s1[1:0], d_outp}; s2 <= {s2[1:0], d_outd};
-        s3 <= {s3[1:0], d_outd3}; s4 <= {s4[1:0], d_osc};
+        s4 <= {s4[1:0],d_osc};
+        wcnt <= wcnt + 1'b1;
+        if (&wcnt) begin
+            win <= win + 1'b1;
+            f_osc <= c_osc;
+            c_osc <= {15'd0,e4};
+        end else c_osc <= c_osc + e4;
+    end
+    reg [1:0] lk = 0;
+    initial begin lock_s = 0; lock_lost = 0; end
+    always @(posedge osc) begin
         lk <= {lk[0], lock};
         lock_s <= lk[1];
         if (lock_s && !lk[1]) lock_lost <= 1'b1;
-        wcnt <= wcnt + 1'b1;
-        if (&wcnt) begin
-            f_out <= c_out; f_outp <= c_outp; f_outd <= c_outd;
-            f_outd3 <= c_outd3; f_osc <= c_osc; win <= win + 6'd1;
-            c_out <= {15'd0, e0}; c_outp <= {15'd0, e1}; c_outd <= {15'd0, e2};
-            c_outd3 <= {15'd0, e3}; c_osc <= {15'd0, e4};
-        end else begin
-            c_out <= c_out + e0; c_outp <= c_outp + e1; c_outd <= c_outd + e2;
-            c_outd3 <= c_outd3 + e3; c_osc <= c_osc + e4;
-        end
     end
 endmodule
 

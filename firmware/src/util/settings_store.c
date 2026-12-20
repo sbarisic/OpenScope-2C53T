@@ -291,7 +291,13 @@ void settings_store_init(void)
      * therefore runs on defaults, with storage_bound false, and says so. */
     g_status.storage_bound = false;
 #else
+#ifdef CH1_STREAM
+    /* Keep experimental settings in RAM. Only firmware cache slots
+     * may be programmed by this build, even via raw diagnostics. */
+    g_status.storage_bound = false;
+#else
     g_status.storage_bound = (flash_regions_bind_w25q() == FLASH_REGION_OK);
+#endif
 #endif
     (void)settings_store_load_and_apply();
 }

@@ -22,6 +22,7 @@
  */
 
 #include "fpga.h"
+#include "stream.h"
 #include "acq_gate.h"
 #include "avg_sample.h"
 #include "fpga_cal_table.h"
@@ -3936,6 +3937,60 @@ static void fpga_scope_write_reg(uint8_t reg, uint8_t val)
     SPI3_CS_DEASSERT();
 }
 
+#ifdef CH1_STREAM
+/* cap3_top.v, slow ADC clock and SPI mode 3. Read the design marker
+ * before touching mode registers: the old trigger-only image cannot stream.
+ * The normal scope state remains in RAM, unchanged throughout this visit. */
+bool stream_hw_start(uint8_t range, uint8_t ac, bool pattern)
+{
+    uint8_t marker[16];
+    SPI3_CS_ASSERT();
+    for (unsigned i=0;i<16;i++) marker[i]=spi3_xfer(i?0xff:0x0e);
+    SPI3_CS_DEASSERT();
+    if (marker[14]!=0x53 || marker[15]!=1) return false;
+    fpga_scope_write_reg(0x30,0);
+    fpga_scope_write_reg(0x0d,0);
+    fpga_scope_write_reg(0x01,0x0c);
+    fpga_set_channel_mask(1);
+    if (!fpga_apply_vdiv(1,range) || !fpga_apply_coupling(0,ac)) {
+        stream_hw_stop();
+        return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));  /* verify relay settling on the bench */
+    fpga_scope_write_reg(0x30,pattern?3:1);
+    return true;
+}
+bool stream_hw_ready(void) { return !(GPIOC->idt & 1u); }
+
+bool stream_hw_read(uint16_t *tag,uint8_t *samples)
+{
+    /* See tb_stream.v. 8-byte preamble, 512 samples. An early CS
+     * release leaves this same bank pending. The 60 MHz polled read is
+     * bounded by spi3_xfer and must be measured against the 2.048 ms bank. */
+    uint8_t h[8];
+    uint32_t errors=fpga.spi3_hw_timeouts;
+    SPI3_CS_ASSERT();
+    for (unsigned i=0;i<8;i++) h[i]=spi3_xfer(i?0xff:0x31);
+    bool ok=h[1]==0xc3 && h[2]==0x31 && h[3]==0xd3;
+    if (ok) {
+        *tag=h[4] | ((uint16_t)h[5]<<8);
+        for (unsigned i=0;i<STREAM_N;i++) {
+            samples[i]=spi3_xfer(0xff);
+            if (errors!=fpga.spi3_hw_timeouts) { ok=false; break; }
+        }
+    }
+    SPI3_CS_DEASSERT();
+    return ok;
+}
+void stream_hw_stop(void)
+{
+    fpga_scope_write_reg(0x30,0);
+    fpga_reconcile_frontend_after_arm();
+    fpga_scope_write_reg(0x01,acq_rate_idx);
+    acq_reprime_req=true;
+}
+#endif
+
 bool fpga_apply_timebase(uint8_t code)
 {
     if (!fpga_acq_pause())
@@ -4041,11 +4096,19 @@ bool fpga_apply_vdiv(uint8_t ch, uint8_t idx)
 /* PC0 (FPGA data-ready, active LOW) falling-edge counter. A polled level
  * read cannot see a short deassert pulse, which is exactly what made every
  * prior PC0 observation regime-blind; EXINT0 catches edges of any width.
- * No FreeRTOS calls here, so any NVIC priority is safe. */
+ * The stream build uses a FreeRTOS ISR notification at priority 6. */
 void EXINT0_IRQHandler(void)
 {
     exint_flag_clear(EXINT_LINE_0);
     fpga.pc0_edges++;
+#ifdef CH1_STREAM
+    /* EXINT0 runs at priority 6, below the FreeRTOS syscall ceiling. */
+    if (stream_active() && acq_task_handle) {
+        BaseType_t higher=pdFALSE;
+        vTaskNotifyGiveFromISR(acq_task_handle,&higher);
+        portYIELD_FROM_ISR(higher);
+    }
+#endif
     fpga.pc0_last_tick = xTaskGetTickCountFromISR();
     fpga.pc0_last_cyc  = DWT->CYCCNT;
 }
@@ -4176,6 +4239,16 @@ static void fpga_warmtest_acq_task(void *pv)
             continue;
         }
 
+#ifdef CH1_STREAM
+        /* The normal producer owns SPI3 here, between complete records.
+         * Switching this task in place avoids an unprotected second master. */
+        if (stream_active()) {
+            stream_poll();
+            held=true;
+            capture_in_flight=false;
+            continue;
+        }
+#endif
         /* Mask pass/fail (docs/specs/scope/mask-pass-fail.md): apply posted
          * requests here, in the one task that mutates the mask; and while a
          * failed record is held (stop-on-fail) read nothing, so the failing
@@ -4283,7 +4356,18 @@ static void fpga_warmtest_acq_task(void *pv)
             if ((int32_t)(earliest - now) > 0) {
                 uint32_t d = earliest - now;
                 if (d > 5000u) d = 5000u;
+#ifdef CH1_STREAM
+                /* Long timebases can park here for seconds. Break at the
+                 * next transaction boundary when the menu requests USB. */
+                while (d && !stream_active()) {
+                    uint32_t slice=d>10 ? 10 : d;
+                    vTaskDelay(pdMS_TO_TICKS(slice));
+                    d-=slice;
+                }
+                if (stream_active()) continue;
+#else
                 vTaskDelay(pdMS_TO_TICKS(d));
+#endif
                 now = xTaskGetTickCount();
             }
             uint32_t next_poll = last_read_tick + acq_poll_gap_ms;
@@ -4581,6 +4665,9 @@ static void fpga_warmtest_acq_task(void *pv)
  * 'parked' was unprotected on the shared bus in default builds. */
 bool fpga_acq_pause(void)
 {
+#ifdef CH1_STREAM
+    if (stream_active()) return false;
+#endif
     if (acq_task_handle == NULL)
         return true;
     acq_pause_req = true;

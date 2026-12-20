@@ -1,0 +1,30 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+
+#define STREAM_N 512u
+#define STREAM_BYTES (STREAM_N + 33u)
+enum { STR_CAPS = 0x30, STR_START, STR_STOP, STR_STATUS, STR_SHELL,
+       STR_CAPS_R = 0xa0, STR_STATE, STR_DATA, STR_SHELL_R };
+enum { STR_OFF, STR_WAIT, STR_LIVE, STR_ERROR };
+
+typedef struct {
+    uint8_t mode, range, ac;
+    uint32_t session, drops, faults;
+    uint8_t source;
+} stream_view_t;
+
+bool stream_active(void);
+void stream_enter(void);
+void stream_exit(void);
+stream_view_t stream_view(void);
+void stream_request(uint8_t cmd, const uint8_t *p, uint16_t n);
+void stream_poll(void);    /* FPGA task only */
+void stream_usb_irq(void); /* after the vendor CDC handler */
+bool stream_usb_online(void);
+void stream_usb_stalled(void);
+bool stream_usb_push(uint8_t *p, uint16_t n);
+bool stream_hw_start(uint8_t range, uint8_t ac, bool pattern);
+void stream_hw_stop(void);
+bool stream_hw_ready(void);
+bool stream_hw_read(uint16_t *tag, uint8_t *samples);

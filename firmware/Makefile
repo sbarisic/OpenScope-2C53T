@@ -60,6 +60,7 @@ C_SOURCES += src/drivers/flash_fs.c
 C_SOURCES += src/drivers/flash_regions.c
 C_SOURCES += src/drivers/flash_regions_w25q.c
 C_SOURCES += src/drivers/esp_comm.c
+C_SOURCES += src/drivers/stream.c
 C_SOURCES += src/drivers/watchdog.c
 C_SOURCES += src/drivers/button_scan.c
 C_SOURCES += src/drivers/continuity_buzzer.c
@@ -586,7 +587,7 @@ test-scope-cal: $(BUILD_DIR)/test_scope_cal $(BUILD_DIR)/test_scope_cal_scaled
 	$(BUILD_DIR)/test_scope_cal
 	$(BUILD_DIR)/test_scope_cal_scaled
 
-$(BUILD_DIR)/test_fw_loader: tests/test_fw_loader.c src/drivers/fw_loader.c src/drivers/fw_loader.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_fw_loader: tests/test_fw_loader.c src/drivers/fw_loader.c src/drivers/fw_loader.h src/drivers/fw_slots.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -DFW_LOADER_HOST_TEST -Isrc/drivers $< src/drivers/fw_loader.c -o $@
 
 # CDC firmware loader: tests the gates between a byte stream and an erased
@@ -602,9 +603,19 @@ $(BUILD_DIR)/test_fw_loader: tests/test_fw_loader.c src/drivers/fw_loader.c src/
 test-fw-loader: $(BUILD_DIR)/test_fw_loader
 	$<
 
+.PHONY: test-stream-slots
+test-stream-slots: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DCH1_STREAM -Isrc/drivers tests/test_stream_slots.c src/drivers/flash_regions.c -o $(BUILD_DIR)/test_stream_slots
+	$(BUILD_DIR)/test_stream_slots
+
 # Endpoint flag-clear fix behind the CDC hangs (#39): models the register's
 # write semantics; the vendor macro is the negative control and must lose the
 # completion that lands mid-write.
+.PHONY: test-stream
+test-stream: | $(BUILD_DIR)
+	gcc -std=c11 -O2 -Wall -Wextra -Werror -DCH1_STREAM -DSTREAM_TEST -Isrc/drivers -Itests tests/test_stream.c src/drivers/stream.c -o $(BUILD_DIR)/test_stream
+	$(BUILD_DIR)/test_stream tests/fixtures/stream.hex
+
 .PHONY: test-usb-ept-flags
 $(BUILD_DIR)/test_usb_ept_flags: tests/test_usb_ept_flags.c src/drivers/usb_ept_flags.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror $< -o $@
@@ -1261,6 +1272,17 @@ guest-coldtrace: clean all
 # captures, so the poll starts one fill + 5 ms after a handover; peak detect is
 # the Acquire key in the CH1/CH2 menus. After a stock-bitstream boot the FPGA
 # needs a real power cycle first (docs/fpga_guide.md).
+# Experimental, stock-IAP guest only. Generate a separate header so
+# guest-ownfpga-coldtrace retains its original bitstream.
+.PHONY: guest-stream stream-header
+.NOTPARALLEL: guest-stream
+stream-header:
+	python3 ../scripts/fs2header.py ../fpga/out/scope.fs src/drivers/fpga_bitstream_stream.h --name openscope-stream
+
+guest-stream: CFLAGS += -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DCH1_STREAM=1
+guest-stream: LDSCRIPT = ld/at32f403a_guest.ld
+guest-stream: clean stream-header all
+
 guest-ownfpga-coldtrace: CFLAGS += -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_own.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5
 guest-ownfpga-coldtrace: LDSCRIPT = ld/at32f403a_guest.ld
 guest-ownfpga-coldtrace: clean all

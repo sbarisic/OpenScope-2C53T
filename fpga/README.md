@@ -119,6 +119,13 @@ Before this, the design knew only codes `0D` to `12` and ran every other one at
 
 ## Size
 
+The stream variant reuses CH1 capture RAM. Its routed resource report is
+1,728 LUTs, 1,064 flip-flops and four block RAMs. It retains the oscillator
+divider check, replacing the four experimental PLL frequency counters at
+diagnostic bytes 14–21 with a design marker and reserved bytes. See the
+[streaming contract](../docs/design/ch1_streaming.md).
+
+The original trigger-only design uses
 1658 of 2304 LUTs (72%), 1120 of 1728 flip-flops, and all 4 block RAMs.
 
 ## Open questions

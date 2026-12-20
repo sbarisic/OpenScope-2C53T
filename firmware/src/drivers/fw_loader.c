@@ -35,6 +35,7 @@
  */
 
 #include "fw_loader.h"
+#include "fw_slots.h"
 
 #include <string.h>
 
@@ -48,9 +49,6 @@ enum {
     FWL_PAGE_SIZE   = 2048u,
     FWL_MIN_IMAGE   = 8192u,
 
-    FWL_SLOT_SPAN   = 0x00100000u,
-    FWL_SLOT_A      = 0x00D00000u,
-    FWL_SLOT_B      = 0x00E00000u,
     FWL_SECTOR      = 4096u,
     FWL_DATA_OFF    = FWL_SECTOR,
     FWL_DATA_MAX    = FWL_APP_CEILING - FWL_APP_BASE,   /* 740 KB */

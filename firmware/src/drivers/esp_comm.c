@@ -6,6 +6,7 @@
  */
 
 #include "esp_comm.h"
+#include "stream.h"
 #include <string.h>
 
 #ifndef ESP_COMM_TRANSFER_STUBS
@@ -756,6 +757,32 @@ void esp_comm_process(const esp_packet_t *pkt)
         return;
     }
 
+#ifdef CH1_STREAM
+    /* A disconnected monitor leaves the unit on "Waiting for PC".
+     * Only the explicit updater handshake may dismiss that screen.
+     * Queue the ordinary OK path so the UI exits with acquisition.
+     * A repeat after the transition is the first positive reply. */
+    if (pkt->cmd == STR_SHELL && pkt->payload_len == 4 &&
+        memcmp(pkt->payload, "FWC1", 4) == 0) {
+        if (!stream_active()) {
+            esp_comm_send_response(STR_SHELL_R, pkt->payload, 4);
+        } else {
+            uint8_t mode = stream_view().mode;
+            if ((mode == STR_WAIT || mode == STR_ERROR) && button_injector)
+                (void)button_injector(ESP_BTN_OK);
+        }
+        return;
+    }
+    if (stream_active()) {
+        stream_request(pkt->cmd,pkt->payload,pkt->payload_len);
+        return;
+    }
+    if (pkt->cmd==STR_CAPS) {
+        const uint8_t idle[]={1,STR_OFF,1,3,0x90,0xd0,3,0,0,2,0xff,3};
+        esp_comm_send_response(STR_CAPS_R,idle,sizeof idle);
+        return;
+    }
+#endif
     switch (pkt->cmd) {
     case ESP_CMD_PING:              handle_ping(pkt); break;
     case ESP_CMD_STATUS:            handle_status(pkt); break;

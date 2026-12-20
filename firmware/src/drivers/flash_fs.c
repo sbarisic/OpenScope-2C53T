@@ -13,6 +13,7 @@
  */
 
 #include "flash_fs.h"
+#include "fw_slots.h"
 #include "at32f403a_407.h"
 #include "FreeRTOS.h"
 #include "semphr.h"
@@ -221,6 +222,10 @@ static bool raw_wait_busy(void)      /* FUN_0802f11c: poll RDSR until BUSY clear
 
 static bool raw_sector_erase_nolock(uint32_t addr)   /* FUN_0802ee9c */
 {
+#ifdef CH1_STREAM
+    if ((addr % W25Q_SECTOR_SIZE) || !fw_slot_contains(addr, W25Q_SECTOR_SIZE))
+        return false;
+#endif
     if (!raw_write_enable()) {
         return false;
     }
@@ -237,6 +242,10 @@ static bool raw_sector_erase_nolock(uint32_t addr)   /* FUN_0802ee9c */
 /* Program within a single 256B page (len ≤ 256, no page crossing). FUN_0802f36c. */
 static bool raw_page_program_nolock(uint32_t addr, const uint8_t *data, uint32_t len)
 {
+#ifdef CH1_STREAM
+    if (!fw_slot_contains(addr, len) || len > W25Q_PAGE_SIZE - (addr % W25Q_PAGE_SIZE))
+        return false;
+#endif
     if (!raw_write_enable()) {
         return false;
     }
@@ -549,6 +558,10 @@ flash_fs_error_t flash_fs_raw_read_bytes(uint32_t addr, void *buf, uint32_t len)
 
 flash_fs_error_t flash_fs_raw_sector_erase(uint32_t addr)
 {
+#ifdef CH1_STREAM
+    if ((addr % W25Q_SECTOR_SIZE) || !fw_slot_contains(addr, W25Q_SECTOR_SIZE))
+        return FLASH_FS_ERR_WRITE;
+#endif
     if (fs_mutex == NULL) {
         return FLASH_FS_ERR_MUTEX;
     }
@@ -576,6 +589,9 @@ flash_fs_error_t flash_fs_raw_sector_erase(uint32_t addr)
 
 flash_fs_error_t flash_fs_raw_program(uint32_t addr, const void *data, uint32_t len)
 {
+#ifdef CH1_STREAM
+    if (!fw_slot_contains(addr, len)) return FLASH_FS_ERR_WRITE;
+#endif
     if (data == NULL) {
         return FLASH_FS_ERR_WRITE;
     }
@@ -623,8 +639,11 @@ flash_fs_error_t flash_fs_raw_status_diag(uint8_t out[4])
         out[i] = flash_fs_raw_spi_xfer(0xFF);
         SPI_FLASH_CS_DEASSERT();
     }
-    /* WREN, then re-read SR1 — bit1 (WEL) must become 1 if write-enable latches. */
+#ifndef CH1_STREAM
+    /* A status probe has no target address. Only a checked erase/program
+     * may assert WREN on the streaming guest. */
     (void)raw_write_enable();
+#endif
     SPI_FLASH_CS_ASSERT();
     flash_fs_raw_spi_xfer(0x05);
     out[3] = flash_fs_raw_spi_xfer(0xFF);
@@ -636,6 +655,9 @@ flash_fs_error_t flash_fs_raw_status_diag(uint8_t out[4])
 
 flash_fs_error_t flash_fs_raw_write_block(uint32_t addr, const void *data, uint32_t len)
 {
+#ifdef CH1_STREAM
+    if (!fw_slot_contains(addr, len)) return FLASH_FS_ERR_WRITE;
+#endif
     if (data == NULL) {
         return FLASH_FS_ERR_WRITE;
     }

@@ -8,6 +8,7 @@
  */
 
 #include "ui.h"
+#include "stream.h"
 #include "lcd.h"
 #include "font.h"
 #include "theme.h"
@@ -34,6 +35,9 @@ static const char *settings_items[SETTINGS_ITEM_COUNT] = {
     "FPGA SPI Scanner",
     "Firmware Update",
     "Factory Reset",
+#ifdef CH1_STREAM
+    "USB Streaming",
+#endif
 };
 
 /* Math / Persistence sub-menu items */
@@ -257,6 +261,28 @@ static void draw_settings_about(void)
 
 void draw_settings_screen(void)
 {
+#ifdef CH1_STREAM
+    if (stream_active()) {
+        const theme_t *th=theme_get();
+        stream_view_t v=stream_view();
+        char line[48];
+        lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-32,th->background);
+        font_draw_string_center(160,28,"USB STREAMING",th->text_primary,th->background,&font_large);
+        const char *status=v.mode==STR_LIVE?"Connected":v.mode==STR_ERROR?"Stream error":"Waiting for PC";
+        font_draw_string_center(160,65,status,th->text_primary,th->background,&font_small);
+        if (v.mode==STR_LIVE) {
+            if (v.source)
+                snprintf(line,sizeof line,"%s TEST    %u kS/s",v.source==1?"FPGA":"MCU",v.source==3?300:250);
+            else
+                snprintf(line,sizeof line,"CH1   250 kS/s   Range %u   %s",v.range,v.ac?"AC":"DC");
+            font_draw_string_center(160,95,line,th->text_primary,th->background,&font_small);
+        }
+        snprintf(line,sizeof line,"Lost samples %lu   Faults %lu",(unsigned long)v.drops,(unsigned long)v.faults);
+        font_draw_string_center(160,130,line,th->text_primary,th->background,&font_small);
+        font_draw_string_center(160,190,"[ OK ]  Stop and return",th->text_primary,th->background,&font_small);
+        return;
+    }
+#endif
     switch (settings_depth) {
     case 1:  draw_settings_osc();              break;
     case 2:  draw_settings_about();            break;

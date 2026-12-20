@@ -51,7 +51,7 @@ gesture into a reset, and a hung or half-written slot has none.
 
 Usage:
   python3 scripts/cdc_flash.py <image.bin> [--port /dev/cu.usbmodemXXX]
-                               [--slot a|b] [--stage-only]
+                               [--slot a|b] [--stage-only] [--stream-serial SERIAL]
 """
 from __future__ import annotations
 
@@ -105,7 +105,40 @@ def enumerate_ports():
 
 
 def open_port(path: str):
-    return serial.Serial(path, 115200, timeout=0.1)
+    return serial.Serial(path, 115200, timeout=0.1, write_timeout=5)
+
+
+def stream_ports(serial_number: str) -> list[str]:
+    return [p.device for p in enumerate_ports()
+            if (p.vid, p.pid) == (CDC_VID, CDC_PID)
+            and (p.serial_number or "").upper() == serial_number.upper()]
+
+
+def shell_frame(cmd: int) -> bytes:
+    # CH1 updater handshake. Use the existing remote frame length and XOR.
+    body = bytes([cmd, 0, 4]) + b"FWC1"
+    checksum = 0
+    for byte in body:
+        checksum ^= byte
+    return b"\xaa" + body + bytes([checksum])
+
+
+def prepare_stream_shell(s) -> bool:
+    """Wait for a positive reply from the idle, cache-enabled guest.
+
+    On the waiting screen the first request enqueues OK. While a session
+    is running there is no reply and no install command may follow.
+    """
+    time.sleep(0.65)
+    s.reset_input_buffer()
+    buf = b""
+    for _ in range(6):
+        s.write(shell_frame(0x34))
+        for _ in range(3):
+            buf = (buf + s.read(4096))[-8192:]
+            if shell_frame(0xa3) in buf:
+                return True
+    return False
 
 
 # ── checks ──────────────────────────────────────────────────────────────────
@@ -282,10 +315,14 @@ def watch_apply(s, port: str, tracked: bool) -> str:
     return "hung"
 
 
-def wait_for_return(port: str, others: set[str]) -> str | None:
+def wait_for_return(port: str, others: set[str], serial_number=None) -> str | None:
     end = time.time() + RETURN_TIMEOUT_S
     while time.time() < end:
-        back = [p for p in scope_ports() if p not in others]
+        if serial_number:
+            found = stream_ports(serial_number)
+            back = found if len(found) == 1 else []
+        else:
+            back = [p for p in scope_ports() if p not in others]
         if back:
             return port if port in back else back[0]
         time.sleep(0.25)
@@ -338,14 +375,17 @@ def stage(s, args, data: bytes, crc: int) -> int | None:
         # STOP at the first ERROR verdict: pushing the rest of a binary
         # image into a shell that already gave up feeds it as garbage
         # command lines.
-        chunk = s.read(4096)
+        # A blocking read after each write adds an idle timeout. Drain only
+        # queued progress; the final blocking verdict is still mandatory.
+        n = min(4096, s.in_waiting) if args.stream_serial else 4096
+        chunk = s.read(n) if n else b""
         if chunk:
             echo(chunk)
-            if b"ERROR" in chunk:
+            seen = (seen + chunk)[-4096:]
+            if b"ERROR" in seen:
                 print("\ndevice reported an error mid-stream — aborted",
                       file=sys.stderr)
                 return 2
-            seen = (seen + chunk)[-4096:]
     rate = len(data) / max(time.time() - t0, 1e-3) / 1024
     print(f"\nstreamed in {time.time() - t0:.1f}s ({rate:.0f} KB/s)")
 
@@ -371,6 +411,7 @@ def run(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="Flash an image over the OpenScope CDC shell (fwload/fwapply).")
     ap.add_argument("image")
+    ap.add_argument("--stream-serial", help="Require this CH1 guest serial and release its idle streaming screen")
     ap.add_argument("--port", default=None,
                     help="CDC port (default: the one 2e3c:5740 device)")
     ap.add_argument("--slot", choices=["a", "b"], default="b",
@@ -394,7 +435,16 @@ def run(argv=None) -> int:
             print(f"  - {e}", file=sys.stderr)
         return 2
 
-    if args.port:
+    if args.stream_serial is not None:
+        if not re.fullmatch(r"[a-fA-F0-9]{12}", args.stream_serial):
+            print("Expected a 12-digit hex USB serial", file=sys.stderr)
+            return 1
+        matching = stream_ports(args.stream_serial)
+        if len(matching) != 1 or (args.port and args.port != matching[0]):
+            print("Expected exactly one matching streaming scope", file=sys.stderr)
+            return 1
+        port = matching[0]
+    elif args.port:
         # a /dev/serial/by-id/... link: track the node the OS lists
         port = os.path.realpath(args.port) if os.path.islink(args.port) else args.port
         if port not in scope_ports():
@@ -415,6 +465,9 @@ def run(argv=None) -> int:
         print(f"cannot open {port}: {e}", file=sys.stderr)
         return 1
     try:
+        if args.stream_serial and not prepare_stream_shell(s):
+            print("No idle CH1 updater reply. No upload started.", file=sys.stderr)
+            return 1
         rc = stage(s, args, data, crc)
         if rc is not None:
             return rc
@@ -425,6 +478,9 @@ def run(argv=None) -> int:
         others = set(scope_ports()) - {port} if tracked else set()
         s.write(b"fwapply\r\n")
         outcome = watch_apply(s, port, tracked)
+    except (serial.SerialException, OSError) as exc:
+        print(f"Transfer interrupted: {exc}. Check device state before retrying.", file=sys.stderr)
+        return 2
     finally:
         quiet_close(s)
 
@@ -439,7 +495,7 @@ def run(argv=None) -> int:
         return 2
 
     print("\nport dropped (system reset); waiting for it to come back …")
-    back = wait_for_return(port, others)
+    back = wait_for_return(port, others, args.stream_serial)
     if back is None:
         print(f"\nDID NOT COME BACK: port dropped but no "
               f"{CDC_VID:04x}:{CDC_PID:04x} port within {RETURN_TIMEOUT_S} s "

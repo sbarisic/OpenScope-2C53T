@@ -74,7 +74,7 @@ flash_fs_error_t flash_fs_raw_program(uint32_t addr, const void *data, uint32_t 
 flash_fs_error_t flash_fs_raw_write_block(uint32_t addr, const void *data, uint32_t len);
 
 /* Diagnostic: out[0..2] = status registers SR1/SR2/SR3; out[3] = SR1 after a WREN
- * (bit1 = WEL should read 1). Reveals block-protect bits + whether write-enable latches. */
+ * (bit1 = WEL should read 1). CH1_STREAM reads SR1 again without WREN. */
 flash_fs_error_t flash_fs_raw_status_diag(uint8_t out[4]);
 
 /* ═══════════════════════════════════════════════════════════════════

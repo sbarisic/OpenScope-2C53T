@@ -164,6 +164,7 @@ def compile_and_run(source_text: str, workdir: Path) -> subprocess.CompletedProc
     non-zero exit: a red run is the expected result for a mutation."""
     (workdir / "flash_regions.c").write_text(source_text)
     shutil.copy(HDR, workdir / "flash_regions.h")
+    shutil.copy(HDR.with_name("fw_slots.h"), workdir / "fw_slots.h")
     shutil.copy(TEST_C, workdir / "test_flash_regions.c")
 
     binary = workdir / "test_flash_regions"

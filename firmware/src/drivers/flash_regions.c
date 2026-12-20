@@ -10,6 +10,7 @@
  */
 
 #include "flash_regions.h"
+#include "fw_slots.h"
 
 #include <string.h>
 
@@ -77,7 +78,7 @@ const flash_region_t flash_region_table[FLASH_REGION_COUNT] = {
      * cached. The stock FAT in uservol nominally spans this range; the
      * volume is read-only here and its screenshot payloads live far
      * below, so the carve-out costs nothing in practice. */
-    [FLASH_REGION_FWCACHE]  = { "fwcache",  0xD00000u, 0x200000u, FLASH_REGION_KIND_RW       },
+    [FLASH_REGION_FWCACHE]  = { "fwcache", FWL_SLOT_A, 2u * FWL_SLOT_SPAN, FLASH_REGION_KIND_RW },
     [FLASH_REGION_USER_CAL] = { "usercal",  0xF00000u, 0x010000u, FLASH_REGION_KIND_APPEND   },
     [FLASH_REGION_SETTINGS] = { "settings", 0xF10000u, 0x010000u, FLASH_REGION_KIND_APPEND   },
     [FLASH_REGION_MODULES]  = { "modules",  0xF20000u, 0x080000u, FLASH_REGION_KIND_RW       },
@@ -132,6 +133,10 @@ const char *flash_region_strerror(flash_region_status_t st)
 
 static bool region_writable(const flash_region_t *r)
 {
+#ifdef CH1_STREAM
+    if (r->start != FWL_SLOT_A || r->length != 2u * FWL_SLOT_SPAN)
+        return false;
+#endif
     return r->kind == FLASH_REGION_KIND_RW || r->kind == FLASH_REGION_KIND_APPEND;
 }
 
@@ -272,6 +277,9 @@ flash_region_status_t flash_regions_check_abs(uint32_t addr, uint32_t len)
         return FLASH_REGION_ERR_BOUNDS;
     }
 
+#ifdef CH1_STREAM
+    if (!fw_slot_contains(addr, len)) return FLASH_REGION_ERR_READ_ONLY;
+#endif
     const uint32_t end = addr + len;   /* exclusive; range_fits ruled out wrap */
 
     /* 1. Does the range touch anything read-only? */
@@ -374,6 +382,9 @@ static flash_region_status_t program_verified(uint32_t addr, const uint8_t *data
 /* Shared body of the write paths. `addr` has already passed the policy check. */
 static flash_region_status_t write_checked(uint32_t addr, const uint8_t *data, uint32_t len)
 {
+#ifdef CH1_STREAM
+    if (!fw_slot_contains(addr, len)) return FLASH_REGION_ERR_READ_ONLY;
+#endif
     bool identical = false, bitcompat = false;
     flash_region_status_t st = inspect_range(addr, data, len, &identical, &bitcompat);
     if (st != FLASH_REGION_OK) {
@@ -453,6 +464,9 @@ flash_region_status_t flash_regions_write_abs(uint32_t addr, const void *data, u
  * with no benefit. */
 static flash_region_status_t erase_checked(uint32_t addr, uint32_t len, bool top_down)
 {
+#ifdef CH1_STREAM
+    if (!fw_slot_contains(addr, len)) return FLASH_REGION_ERR_READ_ONLY;
+#endif
     uint8_t buf[IO_CHUNK];
     const uint32_t n_sec = len / FLASH_REGION_SECTOR_SIZE;
 
@@ -699,6 +713,12 @@ flash_region_status_t flash_region_append(flash_region_id_t id, const void *data
         g_stats.writes_refused++;
         return FLASH_REGION_ERR_BAD_ARG;
     }
+#ifdef CH1_STREAM
+    if (!region_writable(r)) {
+        g_stats.writes_refused++;
+        return FLASH_REGION_ERR_READ_ONLY;
+    }
+#endif
     if (r->kind != FLASH_REGION_KIND_APPEND) {
         g_stats.writes_refused++;
         return (r->kind == FLASH_REGION_KIND_READONLY) ? FLASH_REGION_ERR_READ_ONLY

@@ -1,7 +1,13 @@
 # OpenScope Remote Protocol — design spec
 
+The experimental [continuous CH1 extension](ch1_streaming.md#usb-wire-contract)
+uses commands 0x30–0x33 and replies 0xA0–0xA2 on the streaming guest.
+The [USB updater](ch1_streaming.md#subsequent-usb-updates) uses 0x34/0xA3
+to request the shell when streaming is idle.
+The following describes the existing snapshot protocol.
+
 **Status:** §6 first task implemented, plus `BUTTON` (M4), `GET_METER` (M3 one-shot) and
-`GET_WAVEFORM` (M5 one-shot; no stream, no live view yet); see §9 for what changed from this
+`GET_WAVEFORM` (M5 one-shot); see §9 for what changed from this
 design and why. Written 2026-08-13 in answer to
 [issue #10](https://github.com/DavidClawson/OpenScope-2C53T/issues/10) (PC remote view/control).
 

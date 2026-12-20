@@ -14,6 +14,7 @@
 
 #include "../ui/scope_mask.h"
 #include "input_handler.h"
+#include "stream.h"
 #include "ui.h"
 #include "softkey.h"
 #include "scope_softkey.h"
@@ -150,6 +151,11 @@ void input_handle_settings_ok(void)
                 fpga_scanner_run();
             }
             break;
+#ifdef CH1_STREAM
+        case 12:
+            stream_enter();
+            break;
+#endif
         case 10: /* Firmware Update -- reboot into DFU bootloader */
             {
                 extern void dfu_request_reboot(void);
@@ -773,6 +779,20 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     uint8_t cmd = DCMD_REDRAW_ALL;
     char pb[24];
 
+#ifdef CH1_STREAM
+    if (stream_active() && button!=BTN_POWER) {
+        if (button==BTN_OK) {
+            stream_exit();
+            for (int i=0;i<60 && stream_active();i++) vTaskDelay(pdMS_TO_TICKS(10));
+            if (!stream_active()) {
+                current_mode=MODE_OSCILLOSCOPE;
+                scope_menu_reset();
+                send_cmd(dq,DCMD_REDRAW_ALL);
+            }
+        }
+        return DCMD_REDRAW_ALL;
+    }
+#endif
     /* Softkeys (docs/specs/platform/softkey-ui.md): in the meter, the four
      * buttons under the screen do what the bar above them says. Caught here,
      * before the per-button cases, so the meter never falls into another

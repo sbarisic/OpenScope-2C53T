@@ -22,6 +22,10 @@ sim() {   # name, vvp argument, iverilog arguments
     "$B/iverilog" -g2012 -DSIM_BEHAV "$@" -o "out/$n.vvp" tb/tb_cap3_top.v tb/sim_rpll.v rtl/cap3_top.v \
         && "$B/vvp" -n "out/$n.vvp" $a > "out/$n.log" && grep -q '^PASS' "out/$n.log"
 }
+# Check real stream framing, bank lifetime and loss accounting independently.
+"$B/iverilog" -g2012 -DSIM_BEHAV -s tb_stream -o out/stream.vvp tb/tb_stream.v tb/sim_rpll.v rtl/cap3_top.v
+"$B/vvp" -n out/stream.vvp +nofast > out/stream.log
+grep -q '^PASS stream' out/stream.log
 sim tb +nofast & T1=$!
 sim tb_hold "+holdonly +nofast" -Ptb.HOLD=4950000 & T2=$!      # the real 198 ms hold
 sim tb_fast +fastonly & T3=$!

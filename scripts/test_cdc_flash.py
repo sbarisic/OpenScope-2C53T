@@ -46,7 +46,7 @@ BUILD = b"Oct  1 2026 09:28:26"
 
 
 def scope_port(path: str = PORT):
-    return types.SimpleNamespace(device=path, vid=0x2E3C, pid=0x5740)
+    return types.SimpleNamespace(device=path, vid=0x2E3C, pid=0x5740, serial_number="0123456789AB")
 
 
 def version_reply(build: bytes = BUILD) -> bytes:
@@ -172,6 +172,10 @@ class FakeSerial:
     def reset_input_buffer(self) -> None:
         self.scope.out = b""
 
+    @property
+    def in_waiting(self):
+        return len(self.scope.out)
+
     def _alive(self) -> None:
         if self.scope.phase() != self.phase:
             raise serial.SerialException(
@@ -202,6 +206,39 @@ def run_flash(scope: FakeScope, image: bytes, *argv: str):
                 redirect_stdout(out), redirect_stderr(err):
             rc = cdc_flash.run([str(path), *argv])
     return rc, out.getvalue(), err.getvalue()
+
+
+class StreamGuestTests(unittest.TestCase):
+    def test_idle_screen_released_and_build_confirmed(self):
+        class Waiting(FakeScope):
+            requests = 0
+
+            def feed(self, data):
+                if data == bytes.fromhex("aa 34 00 04 46 57 43 31 53"):
+                    self.requests += 1
+                    if self.requests == 2:
+                        self.out += bytes.fromhex("aa a3 00 04 46 57 43 31 c4")
+                    return
+                super().feed(data)
+
+        scope = Waiting()
+        rc, out, err = run_flash(scope, guest_image(), "--stream-serial", "0123456789ab")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(scope.requests, 2)
+        self.assertIn(b"fwapply", scope.typed)
+
+    def test_wrong_serial_never_opened(self):
+        scope = FakeScope()
+        rc, _, _ = run_flash(scope, guest_image(), "--stream-serial", "123456789abc")
+        self.assertNotEqual(rc, 0)
+        self.assertFalse(scope.opened)
+
+    def test_busy_or_legacy_guest_never_staged(self):
+        scope = FakeScope()
+        rc, _, _ = run_flash(scope, guest_image(), "--stream-serial", "0123456789ab")
+        self.assertNotEqual(rc, 0)
+        self.assertNotIn(b"fwload", scope.typed)
+        self.assertNotIn(b"fwapply", scope.typed)
 
 
 class ImageCheckTests(unittest.TestCase):

@@ -10,6 +10,7 @@
  */
 
 #include "usb_debug.h"
+#include "stream.h"
 #include "at32f403a_407.h"
 #include "usbd_core.h"
 #include "usbd_int.h"
@@ -117,6 +118,11 @@ void usb_delay_us(uint32_t us)
 void USBFS_L_CAN1_RX0_IRQHandler(void)
 {
     usbd_irq_handler(&usb_core_dev);
+#ifdef CH1_STREAM
+    /* Pump after the vendor handler has acknowledged both directions
+     * of EPT1. Never clear TXTC/RXTC manually here (usb_ept_flags.h). */
+    stream_usb_irq();
+#endif
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -275,6 +281,28 @@ bool usb_debug_connected(void)
 #endif
 }
 
+#ifdef CH1_STREAM
+bool stream_usb_online(void)
+{
+    return usb_debug_connected() && s_usb.dtr && usb_core_dev.class_handler->pdata;
+}
+void stream_usb_stalled(void)
+{
+    /* In task context only. The existing recovery distinguishes a slow host
+     * (VALID) from a lost transfer completion (NAK). */
+    if (stream_usb_online()) usb_tx_stalled(usb_core_dev.class_handler->pdata);
+}
+bool stream_usb_push(uint8_t *p,uint16_t n)
+{
+    if (!stream_usb_online()) return false;
+    cdc_struct_type *cdc=usb_core_dev.class_handler->pdata;
+    if (!cdc->g_tx_completed || usb_vcp_send_data(&usb_core_dev,p,n)!=SUCCESS)
+        return false;
+    s_usb.consecutive=0;
+    return true;
+}
+#endif
+
 /* USB CDC half of the console output (also the remote protocol's writer). */
 static void cdc_send_bytes(const uint8_t *data, uint16_t len)
 {
@@ -282,6 +310,9 @@ static void cdc_send_bytes(const uint8_t *data, uint16_t len)
     (void)data; (void)len;
     return;
 #else
+#ifdef CH1_STREAM
+    if (stream_active()) return;
+#endif
     if (!usb_debug_connected()) return;
     if (s_usb.dtr_opened && !s_usb.dtr) {
         /* Host raised DTR earlier and has now dropped it: it closed the port,
@@ -2000,10 +2031,15 @@ static void cmd_flash_diag(void)
 {
     uint8_t sr[4] = {0};
     if (flash_fs_raw_status_diag(sr) != FLASH_FS_OK) { usb_send_str("ERR: status diag\r\n"); return; }
+#ifdef CH1_STREAM
+    usb_debug_printf("SR1=0x%02X SR2=0x%02X SR3=0x%02X (passive, no WREN)\r\n",
+                     sr[0], sr[1], sr[2]);
+#else
     usb_debug_printf("SR1=0x%02X SR2=0x%02X SR3=0x%02X | SR1-after-WREN=0x%02X\r\n",
                      sr[0], sr[1], sr[2], sr[3]);
     usb_debug_printf("  BP/protect bits (SR1&0x7C)=0x%02X  WEL-after-WREN=%d  BUSY=%d\r\n",
                      sr[0] & 0x7C, (sr[3] >> 1) & 1, sr[0] & 1);
+#endif
 }
 
 static void cmd_flash_wtest(const char *args)
@@ -8804,6 +8840,9 @@ static int  cmd_pos = 0;
 
 static void shell_feed(const uint8_t *bytes, uint16_t len, bool echo)
 {
+#ifdef CH1_STREAM
+    if (stream_active()) return;
+#endif
     for (uint16_t i = 0; i < len; i++) {
         char c = (char)bytes[i];
 
