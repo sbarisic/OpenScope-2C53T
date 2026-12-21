@@ -67,6 +67,7 @@ None new. Constraints:
 
 **Meter:**
 - **Big view** replaces "Full"; **Limits** (pass/fail) is new; Graph, Stats and Fuse stay, re-labelled.
+- **MOVE** opens the function picker except in Fuse view. The arrows move the highlight, OK applies a function and MOVE or MENU cancels. Outside the picker LEFT and RIGHT still cycle functions.
 - **OK = instant Hold**; **Relative** is reachable (F45).
 - **Function changes run in the meter poll task:** a press is handled in 0.21 s, where it took 1.4–4.5 s (F35).
 - **Continuity** defaults to Fast. The beep and green indicator follow the meter chip's BUZ signal. The Beep key cycles through 10/30/50/100 Ω and back to Fast. Numeric settings retain the resistance fallback and delayed mute (F12).

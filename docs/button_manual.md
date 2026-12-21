@@ -156,10 +156,18 @@ current value. Softkeys arrived with the softkey UI (2026-10-06; spec
 
 | Button | Big / Graph / Stats | Limits | Fuse |
 |--------|---------------------|--------|------|
-| **MOVE** | **Function**: next function | Function | **Cal leads**: hold the tips together and press, to take the lead offset off every reading. On the Types page: **Fuse type** |
+| **MOVE** | **Function**: open picker | Function | **Cal leads**: hold the tips together and press, to take the lead offset off every reading. On the Types page: **Fuse type** |
 | **SELECT** | **Reset**: min/max/avg, chart, histogram | **Low**: arrows move it; press again = set to the reading | **Rating** (next, wrapping; arrows step). In Scan: **Draw if >** presets 0.1 / 0.2 / 0.5 / 1 / 2 mV |
 | **TRIGGER** | **Relative** on/off (zeros at the current reading). In Continuity: **Beep** Fast / 10 / 30 / 50 / 100 Ohm | **High**, likewise | **Show**: Detail -> Table -> Scan -> Types |
 | **PRM** | **View**: Big -> Graph -> Stats -> Limits -> Fuse | View | View |
+
+### Choosing a meter function
+
+Press **MOVE** to see all 11 functions. The highlight starts on the active
+function. **UP / DOWN** move within a column and **LEFT / RIGHT** switch
+columns. The meter stays on the active function until you press **OK**.
+Press **MOVE** again or **MENU** to cancel. With the picker closed,
+**LEFT / RIGHT** still cycle directly. Fuse view keeps its own controls.
 
 ### Other buttons
 

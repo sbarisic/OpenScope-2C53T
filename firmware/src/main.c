@@ -588,6 +588,7 @@ static void vDisplayTask(void *pvParameters)
 #endif
             redraw_gate_invalidate(&scope_gate);
             redraw_gate_invalidate(&siggen_gate);
+            if (current_mode != MODE_MULTIMETER) meter_picker_cancel();
             meter_screen_invalidate();
             last_rendered_mode = current_mode;
         }
@@ -912,7 +913,7 @@ static void vDisplayTask(void *pvParameters)
             /* The dedicated BUZ line can change between resistance frames. */
             bool tone_changed = meter_submode == 7 && meter_continuity_fast() &&
                                 continuity_buzzer_pc3_active() != (meter_screen_last_continuity_flash != 0);
-            if (!auto_select_running &&
+            if (!auto_select_running && !meter_picker_active() &&
                 (tone_changed || submode_changed || ((uc != last_meter_update) && enough_time) ||
                  periodic_due)) {
                 draw_meter_screen();

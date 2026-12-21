@@ -4683,6 +4683,7 @@ static void cmd_mode(const char *args)
             return;
         }
 
+        meter_picker_cancel();
         current_mode = MODE_MULTIMETER;
         meter_submode = (uint8_t)submode;
         meter_layout = (uint8_t)layout;

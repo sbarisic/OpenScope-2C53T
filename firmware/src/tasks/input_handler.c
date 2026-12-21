@@ -804,8 +804,10 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
      * mode's meaning for MOVE/SELECT/TRIGGER/PRM. */
     if (current_mode == MODE_MULTIMETER) {
         int8_t sk = softkey_slot_for_button(button);
-        if (sk >= 0) {
-            (void)meter_softkey_press(sk);
+        bool picking = meter_picker_active() && button != BTN_POWER;
+        if (picking || sk >= 0) {
+            if (picking) meter_picker_key(button);
+            else (void)meter_softkey_press(sk);
             cmd = DCMD_DRAW_METER;
             send_cmd(dq, cmd);
             /* Same settings hook as the end of this function: a softkey

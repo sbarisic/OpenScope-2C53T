@@ -254,7 +254,10 @@ void meter_toggle_hold(void);
 void     meter_hold_toggle_now(void);     /* OK: freeze the shown reading / back to live */
 void     meter_hold_release(void);
 bool     meter_hold_is_on(void);
-void     meter_function_step(int8_t dir); /* next/previous function (MOVE, LEFT/RIGHT) */
+void     meter_function_step(int8_t dir); /* next/previous function (LEFT/RIGHT) */
+bool     meter_picker_active(void);
+void     meter_picker_cancel(void);
+void     meter_picker_key(button_id_t button);
 void     meter_limits_nudge(int8_t dir);  /* UP/DOWN in the Limits view */
 bool     meter_softkey_press(int8_t slot);
 void     meter_softkeys_draw(void);

@@ -125,6 +125,9 @@ volatile uint8_t  meter_screen_last_full_clear;
 volatile uint8_t  meter_screen_last_live;
 volatile uint8_t  meter_screen_last_continuity_flash;
 
+/* One-based so zero means closed. Only OK changes the live function. */
+static volatile uint8_t picker_choice;
+static uint8_t picker_drawn;
 static bool       meter_screen_retained_valid;
 static uint8_t    meter_screen_last_mode;
 static uint8_t    meter_screen_last_layout;
@@ -527,6 +530,7 @@ const char *meter_submode_name(uint8_t submode)
 
 void meter_screen_invalidate(void)
 {
+    picker_drawn = 0;
     meter_screen_retained_valid = false;
 }
 
@@ -1301,7 +1305,100 @@ static void skv_function(char *b, uint8_t n)
     uint8_t m = meter_submode < METER_SUBMODE_COUNT ? meter_submode : 0;
     snprintf(b, n, "%s", meter_short_names[m]);
 }
-static void skp_function(void) { meter_function_step(+1); }
+/* Six voltage/current choices at left, the remaining five at right. */
+#define PICK_ROWS ((METER_SUBMODE_COUNT + 1) / 2)
+#define PICK_TOP  (METER_TOP + 26)
+#define PICK_STEP ((METER_BOTTOM - PICK_TOP) / PICK_ROWS)
+
+bool meter_picker_active(void) { return picker_choice != 0; }
+void meter_picker_cancel(void) { picker_choice = 0; }
+
+static void skp_function(void)
+{
+    ui_popup_overlay_cancel();
+    picker_choice = (meter_submode < METER_SUBMODE_COUNT ? meter_submode : 0) + 1;
+}
+
+void meter_picker_key(button_id_t button)
+{
+    uint8_t choice = picker_choice;
+    if (!choice) return;
+    unsigned m = choice - 1;
+    unsigned first = m < PICK_ROWS ? 0 : PICK_ROWS;
+    unsigned last = first ? METER_SUBMODE_COUNT - 1 : PICK_ROWS - 1;
+    switch (button) {
+    case BTN_UP:   m = m == first ? last : m - 1; break;
+    case BTN_DOWN: m = m == last ? first : m + 1; break;
+    case BTN_LEFT:
+    case BTN_RIGHT:
+        m = first ? m - PICK_ROWS : m + PICK_ROWS;
+        if (m >= METER_SUBMODE_COUNT) m = METER_SUBMODE_COUNT - 1;
+        break;
+    case BTN_OK:
+        if (meter_autoselect_is_running()) return; /* AUTO is restoring the previous mode */
+        if (m != meter_submode) meter_function_set((uint8_t)m);
+        meter_picker_cancel();
+        return;
+    case BTN_MENU:
+    case BTN_MOVE:
+        meter_picker_cancel();
+        return;
+    default:
+        return; /* never operate a hidden meter control */
+    }
+    picker_choice = (uint8_t)(m + 1);
+}
+
+static const char *picker_name(unsigned m)
+{
+    /* Distinguish the A and mA inputs without relying on range limits. */
+    switch (m) {
+    case 2: return "DC Current (mA)";
+    case 3: return "DC Current (A)";
+    case 4: return "AC Current (mA)";
+    case 5: return "AC Current (A)";
+    default: return meter_submode_name((uint8_t)m);
+    }
+}
+
+static void picker_cell(unsigned m, bool selected, const theme_t *th)
+{
+    const unsigned w = LCD_WIDTH / 2 - 10;
+    const unsigned x = 6 + (m / PICK_ROWS) * (LCD_WIDTH / 2 - 2);
+    const unsigned y = PICK_TOP + (m % PICK_ROWS) * PICK_STEP;
+    uint16_t bg = selected ? th->highlight : th->status_bar_bg;
+    uint16_t fg = selected ? th->background : th->text_primary;
+    lcd_fill_rect(x, y, 9, PICK_STEP - 3, bg);
+    draw_band_text(x + 9, y, w - 9, PICK_STEP - 3, picker_name(m), fg, bg, &font_medium, FONT_ALIGN_LEFT);
+}
+
+static void draw_meter_picker(uint8_t choice, const theme_t *th)
+{
+    if (!picker_drawn) {
+        lcd_fill_rect(0, METER_TOP, LCD_WIDTH, METER_BOTTOM - METER_TOP, th->background);
+        font_draw_string(7, METER_TOP + 3, "Meter function", th->text_primary, th->background, &font_medium);
+        char active[32];
+        snprintf(active, sizeof active, "Active: %s", picker_name(meter_submode));
+        font_draw_string_right(LCD_WIDTH - 7, METER_TOP + 5, active, th->ch2, th->background, &font_small);
+        for (unsigned m = 0; m < METER_SUBMODE_COUNT; ++m)
+            picker_cell(m, m + 1 == choice, th);
+    } else if (picker_drawn != choice) {
+        picker_cell(picker_drawn - 1, false, th);
+        picker_cell(choice - 1, true, th);
+    }
+    picker_drawn = choice;
+    meter_screen_retained_valid = false;
+}
+
+static void draw_picker_help(void)
+{
+    const theme_t *th = theme_get();
+    uint16_t y = SOFTKEY_BAR_Y + (SOFTKEY_BAR_H - font_small.height) / 2;
+    lcd_fill_rect(0, SOFTKEY_BAR_Y, LCD_WIDTH, SOFTKEY_BAR_H, th->status_bar_bg);
+    font_draw_string(7, y, "MOVE  Back", th->text_primary, th->status_bar_bg, &font_small);
+    font_draw_string_center(LCD_WIDTH / 2, y, "Arrows  Navigate", th->text_primary, th->status_bar_bg, &font_small);
+    font_draw_string_right(LCD_WIDTH - 7, y, "OK  Select", th->text_primary, th->status_bar_bg, &font_small);
+}
 
 static void skv_reset(char *b, uint8_t n) { snprintf(b, n, "Min/Max"); }
 static void skp_reset(void) { meter_reset_minmaxavg(); scope_show_popup("Min/Max reset"); }
@@ -1500,8 +1597,16 @@ bool meter_softkey_press(int8_t slot)
     return softkey_bar_press(meter_bar(), slot);
 }
 
-void meter_softkeys_draw(void)        { softkey_bar_draw(meter_bar()); }
-uint32_t meter_softkeys_epoch(void)   { return softkey_bar_epoch(meter_bar()); }
+void meter_softkeys_draw(void)
+{
+    if (meter_picker_active()) draw_picker_help();
+    else softkey_bar_draw(meter_bar());
+}
+
+uint32_t meter_softkeys_epoch(void)
+{
+    return meter_picker_active() ? 0 : softkey_bar_epoch(meter_bar());
+}
 
 /* ═══════════════════════════════════════════════════════════════════
  * Main meter screen draw — dispatches by layout
@@ -1546,6 +1651,12 @@ void draw_meter_screen(void)
 {
     uint32_t draw_start_cycles = meter_draw_cycles_now();
     const theme_t *th = theme_get();
+    uint8_t choice = picker_choice;
+    if (choice) {
+        draw_meter_picker(choice, th);
+        return;
+    }
+    picker_drawn = 0;
     uint8_t mode = meter_submode;
     if (mode >= METER_SUBMODE_COUNT) mode = 0;
 

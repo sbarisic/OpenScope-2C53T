@@ -68,7 +68,11 @@ $(B)/meter_refresh: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/te
 $(B)/continuity_fast: $(B)/native/test_continuity_fast.o
 	$(CC) $^ $(LIBS) -o $@
 
-test: native $(B)/routing $(B)/meter_refresh $(B)/continuity_fast
+$(B)/meter_picker: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/test_meter_picker.o
+	$(CC) $^ $(LIBS) -o $@
+
+test: native $(B)/routing $(B)/meter_refresh $(B)/continuity_fast $(B)/meter_picker
+	$(B)/meter_picker
 	$(B)/continuity_fast
 	$(B)/routing
 	$(B)/meter_refresh
