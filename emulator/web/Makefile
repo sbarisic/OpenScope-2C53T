@@ -62,8 +62,16 @@ $(B)/shots: $(NATIVE_O)
 $(B)/routing: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/test_routing.o
 	$(CC) $^ $(LIBS) -o $@
 
-test: native $(B)/routing
+$(B)/meter_refresh: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/test_meter_refresh.o
+	$(CC) $^ $(LIBS) -o $@
+
+$(B)/continuity_fast: $(B)/native/test_continuity_fast.o
+	$(CC) $^ $(LIBS) -o $@
+
+test: native $(B)/routing $(B)/meter_refresh $(B)/continuity_fast
+	$(B)/continuity_fast
 	$(B)/routing
+	$(B)/meter_refresh
 	python3 test_sim.py
 	@if [ -f $(B)/site/sim.js ]; then node check_translations.mjs; \
 	else echo "translations NOT CHECKED: no browser build"; fi

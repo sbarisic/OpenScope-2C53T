@@ -588,6 +588,7 @@ static void vDisplayTask(void *pvParameters)
 #endif
             redraw_gate_invalidate(&scope_gate);
             redraw_gate_invalidate(&siggen_gate);
+            meter_screen_invalidate();
             last_rendered_mode = current_mode;
         }
 
@@ -902,11 +903,17 @@ static void vDisplayTask(void *pvParameters)
             uint32_t uc = meter_reading.display_update_count;
             bool auto_select_running = meter_autoselect_is_running();
             bool submode_changed = (meter_submode != last_meter_submode);
-            bool enough_time = (frame - last_meter_frame) >= 5;  /* 20Hz loop -> max 4Hz redraw */
+            /* Big patches changed glyphs. Show the newest reading on the
+             * next tick. Keep the 4 Hz cap for the more expensive views. */
+            bool enough_time = meter_layout == METER_LAYOUT_BIG ||
+                               (frame - last_meter_frame) >= 5;
             bool periodic_due = meter_screen_needs_periodic_redraw() &&
                                 ((frame - last_meter_frame) >= 20);
+            /* The dedicated BUZ line can change between resistance frames. */
+            bool tone_changed = meter_submode == 7 && meter_continuity_fast() &&
+                                continuity_buzzer_pc3_active() != (meter_screen_last_continuity_flash != 0);
             if (!auto_select_running &&
-                (submode_changed || ((uc != last_meter_update) && enough_time) ||
+                (tone_changed || submode_changed || ((uc != last_meter_update) && enough_time) ||
                  periodic_due)) {
                 draw_meter_screen();
                 last_meter_update = meter_screen_last_reading_display_update;
@@ -922,8 +929,8 @@ static void vDisplayTask(void *pvParameters)
         if (current_mode != MODE_OSCILLOSCOPE) {
             if (ui_popup_overlay_service(g_screen_painted) == 2) {
                 if (current_mode == MODE_MULTIMETER) {
-                    if (meter_layout != METER_LAYOUT_BIG &&
-                        meter_layout != METER_LAYOUT_LIMITS)
+                    /* The popup overwrote pixels the Big view would retain. */
+                    if (meter_layout != METER_LAYOUT_LIMITS)
                         meter_screen_invalidate();
                     draw_meter_screen();
                 } else if (current_mode == MODE_SIGNAL_GEN) {

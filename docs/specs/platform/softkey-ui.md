@@ -69,7 +69,7 @@ None new. Constraints:
 - **Big view** replaces "Full"; **Limits** (pass/fail) is new; Graph, Stats and Fuse stay, re-labelled.
 - **OK = instant Hold**; **Relative** is reachable (F45).
 - **Function changes run in the meter poll task:** a press is handled in 0.21 s, where it took 1.4–4.5 s (F35).
-- **Continuity:** short below a threshold (default 30 Ω, softkey 10/30/50/100), with one rule for screen and beep (F12), host-tested.
+- **Continuity** defaults to Fast. The beep and green indicator follow the meter chip's BUZ signal. The Beep key cycles through 10/30/50/100 Ω and back to Fast. Numeric settings retain the resistance fallback and delayed mute (F12).
 
 **Measured on unit #1:**
 - Softkey changes persist across a reboot (the first image skipped the settings hook; caught and fixed).

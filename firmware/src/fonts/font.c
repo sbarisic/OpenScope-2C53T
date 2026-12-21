@@ -227,3 +227,74 @@ bool font_has_glyphs(const char *str, const font_t *font)
     }
     return true;
 }
+
+/* Compare the two ROM bitmaps instead of storing a framebuffer or reading
+ * the LCD. Send each contiguous run of changed pixels of one colour as a
+ * single window. The unchanged space between glyphs needs no transfer. */
+static void patch_glyph(uint16_t x, uint16_t y, uint8_t a, uint8_t b,
+                        uint16_t fg, uint16_t bg, const font_t *font)
+{
+    const unsigned width = font->widths[b];
+    const uint8_t *old = font->data + font->offsets[a];
+    const uint8_t *now = font->data + font->offsets[b];
+    for (unsigned row = 0; row < font->height; ++row) {
+        unsigned run = 0, diff = 0, bits = 0;
+        uint16_t colour = bg;
+        for (unsigned col = 0; col < width; ++col) {
+            if (!(col & 7u)) {
+                bits = *now++;
+                diff = *old++ ^ bits;
+            }
+            uint16_t next = (bits & 0x80u) ? fg : bg;
+            if (run && (!(diff & 0x80u) || next != colour)) {
+                lcd_fill_rect(x + col - run, y + row, run, 1, colour);
+                run = 0;
+            }
+            if (diff & 0x80u) {
+                colour = next;
+                ++run;
+            }
+            diff <<= 1;
+            bits <<= 1;
+        }
+        if (run) lcd_fill_rect(x + width - run, y + row, run, 1, colour);
+    }
+}
+
+uint16_t font_update_string_box(uint16_t x, uint16_t y, uint16_t w,
+                                const char *prev, const char *str, uint16_t fg,
+                                uint16_t bg, const font_t *font, uint8_t align)
+{
+    /* Validate the entire layout before touching the panel. In particular,
+     * a moving decimal point can shift digits whose characters didn't change. */
+    unsigned tw = 0;
+    if (!prev || fg == bg || x + w > LCD_WIDTH || y + font->height > LCD_HEIGHT)
+        goto repaint;
+    unsigned i = 0;
+    for (; prev[i] && str[i]; ++i) {
+        uint8_t a = font_glyph_index(prev[i], font);
+        uint8_t b = font_glyph_index(str[i], font);
+        if (a >= font->num_glyphs || b >= font->num_glyphs ||
+            font->advances[a] != font->advances[b] ||
+            font->widths[a] != font->widths[b] ||
+            font->widths[b] > font->advances[b])
+            goto repaint;
+        tw += font->advances[b];
+        if (tw > w) goto repaint;
+    }
+    if (prev[i] || str[i]) goto repaint;
+
+    uint16_t cx = x;
+    if (align == FONT_ALIGN_RIGHT) cx += w - tw;
+    if (align == FONT_ALIGN_CENTER) cx += (w - tw) / 2;
+    for (i = 0; str[i]; ++i) {
+        uint8_t b = font_glyph_index(str[i], font);
+        if (prev[i] != str[i])
+            patch_glyph(cx, y, font_glyph_index(prev[i], font), b, fg, bg, font);
+        cx += font->advances[b];
+    }
+    return tw;
+
+repaint:
+    return font_draw_string_box(x, y, w, str, fg, bg, font, align);
+}

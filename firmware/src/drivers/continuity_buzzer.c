@@ -89,14 +89,15 @@ void EXINT3_IRQHandler(void)
 }
 #endif
 
-/* PC3 short detector. Sampled from buzzer_task every 1 ms while beeping and
- * every 5 ms while idle; at 2.24 kHz that is ~2 or ~11 edges per sample. */
+/* PC3 short detector. Sampled every 1 ms in Fast or while beeping and
+ * every 5 ms otherwise; at 2.24 kHz that is ~2 or ~11 edges per sample. */
 static struct {
     bool       seen;          /* PC3 tone seen at least once this session */
-    bool       is_short;
+    volatile bool is_short;   /* also sampled by the display task */
     uint32_t   last_edges;    /* pc3_edges at the previous sample */
     TickType_t last_edge_tick;
-    TickType_t onset_tick;    /* when the tone started */
+    bool       veto_active;   /* numeric setting during this contact */
+    TickType_t onset_tick;    /* start of its veto window */
     cont_veto_t veto;         /* the reading's mute, continuity_veto.h */
 } hw;
 
@@ -104,6 +105,11 @@ static void hw_detect_reset(void)
 {
     memset(&hw, 0, sizeof hw);
     hw.last_edges = pc3_edges;
+}
+
+bool continuity_buzzer_pc3_active(void)
+{
+    return hw.is_short;
 }
 
 static void hw_detect_sample(TickType_t now)
@@ -117,11 +123,9 @@ static void hw_detect_sample(TickType_t now)
         hw.last_edge_tick = now;
 
     if (!hw.is_short && fresh >= CONT_DETECT_MIN_EDGES) {
-        meter_reading_t r;
         hw.is_short = true;
         hw.seen = true;
-        hw.onset_tick = now;
-        cont_veto_start(&hw.veto, meter_data_snapshot(&r) ? r.update_count : 0);
+        hw.veto_active = false;
     } else if (hw.is_short &&
                (now - hw.last_edge_tick) >= pdMS_TO_TICKS(CONT_DETECT_HOLD_MS)) {
         hw.is_short = false;
@@ -140,7 +144,19 @@ static bool continuity_short_active(TickType_t now)
         return false;
     }
 
-    /* Fast path. Once the PC3 tone has been seen in this session it is the
+    /* Fast uses the isolated BUZ output exclusively, including the first
+     * contact. EXP-93 Part E saw the same pulse rate at 47 Ohm and at a
+     * short. The chip decides the cutoff; no numeric threshold is implied.
+     * Returning to a numeric setting while touching starts a fresh veto
+     * window, so a stale frame cannot mute the existing contact. */
+    hw_detect_sample(now);
+    if (meter_continuity_fast()) {
+        short_latch_until_tick = 0;
+        hw.veto_active = false;
+        return hw.is_short;
+    }
+
+    /* Numeric settings. Once the PC3 tone has been seen in this session it is the
      * only on/off source, so the beep also stops as soon as the probes
      * separate instead of waiting out the reading's lag. The other side of
      * that: a part between the SoC's threshold and a higher user setting does
@@ -149,12 +165,16 @@ static bool continuity_short_active(TickType_t now)
      * the tone, for a part between the user's threshold and the SoC's, and
      * only with frames new enough to show the probes as they are now
      * (continuity_veto.h). */
-    hw_detect_sample(now);
     if (hw.seen) {
         short_latch_until_tick = 0;
         if (!hw.is_short)
             return false;
-        if (meter_data_snapshot(&reading))
+        bool valid = meter_data_snapshot(&reading);
+        if (!hw.veto_active) {
+            hw.veto_active = true;
+            hw.onset_tick = now;
+            cont_veto_start(&hw.veto, valid ? reading.update_count : 0);
+        } else if (valid)
             cont_veto_step(&hw.veto,
                            (uint32_t)((now - hw.onset_tick) * portTICK_PERIOD_MS),
                            reading.update_count,
@@ -255,7 +275,12 @@ static void buzzer_task(void *arg)
                 buzzer_pwm_off();
                 sounding = false;
             }
-            vTaskDelay(pdMS_TO_TICKS(BUZZER_IDLE_MS));
+            /* In Fast, check every tick even while waiting for contact.
+             * A sustained ~2.24 kHz BUZ signal supplies two edges per ms.
+             * This bounds the nominal polling interval, not chip latency. */
+            bool fast_idle = current_mode == MODE_MULTIMETER && meter_submode == 7 &&
+                             meter_continuity_fast();
+            vTaskDelay(pdMS_TO_TICKS(fast_idle ? BUZZER_TASK_MS : BUZZER_IDLE_MS));
         }
     }
 }

@@ -11,6 +11,7 @@
 #include "at32f403a_407.h"
 #include "fpga.h"
 #include "meter_data.h"
+#include "continuity_buzzer.h"
 #include "battery.h"
 #include "flash_regions.h"
 #include "scope_cal.h"
@@ -233,6 +234,10 @@ fpga_acquire_t fpga_acq_mode_requested(void)  { return FPGA_ACQ_PLAIN; }
 bool fpga_wrong_design(void)     { return false; }
 bool fpga_service_requests(void) { return false; }
 void fpga_scope_heartbeat(void)  {}
+/* No physical BUZ input in the web demo. Native tests inject its state. */
+bool sim_pc3_tone;
+bool continuity_buzzer_pc3_active(void) { return sim_pc3_tone; }
+
 void fpga_set_meter_mux(bool on) { (void)on; }
 void fpga_enter_scope_mode(void) { reprime(); }
 void fpga_enter_siggen_mode(void){}

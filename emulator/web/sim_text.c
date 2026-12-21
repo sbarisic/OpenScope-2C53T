@@ -17,6 +17,7 @@
 #define font_draw_string_right  fw_draw_string_right
 #define font_draw_string_center fw_draw_string_center
 #define font_draw_string_box    fw_draw_string_box
+#define font_update_string_box  fw_update_string_box
 #define font_string_width       fw_string_width
 #define font_string_column      fw_string_column
 #define font_has_glyphs         fw_has_glyphs
@@ -26,6 +27,7 @@
 #undef font_draw_string_right
 #undef font_draw_string_center
 #undef font_draw_string_box
+#undef font_update_string_box
 #undef font_string_width
 #undef font_string_column
 #undef font_has_glyphs
@@ -300,6 +302,16 @@ uint16_t font_draw_string_box(uint16_t x, uint16_t y, uint16_t w, const char *s,
         t->box = LCD_WIDTH - 28;
         if (!t->size || t->size > 32) t->size = 32;
     }
+    return tw;
+}
+uint16_t font_update_string_box(uint16_t x, uint16_t y, uint16_t w,
+                                const char *prev, const char *str, uint16_t fg,
+                                uint16_t bg, const font_t *font, uint8_t align)
+{
+    uint16_t tw = fw_update_string_box(x, y, w, prev ? tr(prev) : NULL, tr(str),
+                                       fg, bg, with_page(font), align);
+    int lead = align == FONT_ALIGN_RIGHT ? w - tw : align == FONT_ALIGN_CENTER ? (w - tw) / 2 : 0;
+    note(str, font, BOX, x, x + lead, y, tw, w);
     return tw;
 }
 uint16_t font_string_width(const char *s, const font_t *f)  { return fw_string_width(tr(s), with_page(f)); }

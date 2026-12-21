@@ -93,7 +93,7 @@ counts.
 | # | Status |
 |---|---|
 | F10 | Big view has no fixed "Range:" label. Graph and Stats still use the table units. |
-| F12 | **Fixed in code:** short = below a threshold (default 30 Ohm, softkey-adjustable), the same rule for beep and screen; host test `continuity_threshold_rule`. |
+| F12 | **Fixed in code.** Fast uses the BUZ signal for sound and the green indicator. Numeric settings use the selected threshold for the display, fallback and delayed mute. See `continuity_threshold_rule` and the native simulator tests. |
 | F15 | **Fixed outside the scope:** popups render as an overlay in meter, siggen and settings. Inside the scope: unchanged (P2). |
 | F20 | **Fixed outside the scope:** the overlay is sized to its text. Inside the scope: unchanged (P2). |
 | F24 | **Gone:** the "N/10" index was in the removed Full view. |

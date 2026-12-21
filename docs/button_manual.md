@@ -158,7 +158,7 @@ current value. Softkeys arrived with the softkey UI (2026-10-06; spec
 |--------|---------------------|--------|------|
 | **MOVE** | **Function**: next function | Function | **Cal leads**: hold the tips together and press, to take the lead offset off every reading. On the Types page: **Fuse type** |
 | **SELECT** | **Reset**: min/max/avg, chart, histogram | **Low**: arrows move it; press again = set to the reading | **Rating** (next, wrapping; arrows step). In Scan: **Draw if >** presets 0.1 / 0.2 / 0.5 / 1 / 2 mV |
-| **TRIGGER** | **Relative** on/off (zeros at the current reading). In Continuity: **Beep** threshold 10 / 30 / 50 / 100 Ohm | **High**, likewise | **Show**: Detail -> Table -> Scan -> Types |
+| **TRIGGER** | **Relative** on/off (zeros at the current reading). In Continuity: **Beep** Fast / 10 / 30 / 50 / 100 Ohm | **High**, likewise | **Show**: Detail -> Table -> Scan -> Types |
 | **PRM** | **View**: Big -> Graph -> Stats -> Limits -> Fuse | View | View |
 
 ### Other buttons
@@ -179,12 +179,25 @@ switches in the background (~1.5 s in the `-meter` image). In the plain
 
 ```
 0: DC Voltage       6: Resistance
-1: AC Voltage       7: Continuity  (short = below the Beep threshold, default 30 Ohm)
+1: AC Voltage       7: Continuity  (default Fast)
 2: DC Current (mA)  8: Diode Test
 3: DC Current (A)   9: Capacitance
 4: AC Current (mA) 10: Temperature
 5: AC Current (A)
 ```
+
+### Fast continuity
+
+Continuity starts in **Fast** after power-up. **TRIGGER** under **Beep**
+cycles through 10, 30, 50 and 100 Ohm and back to Fast. The setting
+survives switching functions until the next restart.
+
+The buzzer and green background follow the meter chip's dedicated tone signal.
+The resistance digits can lag behind. Fast bypasses the software resistance
+threshold and has no resistance fallback. The chip sets the cutoff and can
+also signal on resistors such as 47 Ohm. Silence alone cannot confirm an
+open circuit. Check with the tips together first. If you hear nothing,
+press **TRIGGER** once from Fast to try the 10 Ohm setting.
 
 ### 5 Views
 

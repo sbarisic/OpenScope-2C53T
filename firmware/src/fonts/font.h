@@ -100,4 +100,11 @@ uint16_t font_draw_string_box(uint16_t x, uint16_t y, uint16_t w, const char *st
                               uint16_t fg, uint16_t bg, const font_t *font,
                               uint8_t align);
 
+/* The box still contains prev in the same font, colours and alignment.
+ * Patch changed glyphs, or repaint this box if the text no longer lines up.
+ * Pass NULL for prev after invalidation. Returns the drawn text width. */
+uint16_t font_update_string_box(uint16_t x, uint16_t y, uint16_t w,
+                                const char *prev, const char *str, uint16_t fg,
+                                uint16_t bg, const font_t *font, uint8_t align);
+
 #endif /* FONT_H */

@@ -3,9 +3,9 @@
  *
  * The buzzer is on PB9, a TMR11_CH1 tone as stock drives it (buzzer_pwm.c, #94).
  * The beep follows the meter SoC's BUZ tone on PC3, counted by EXINT3 as stock
- * does, so it starts within a few ms of contact; the decoded reading can mute
- * it above the user's threshold (continuity_veto.h) and is the fallback when
- * no tone has been seen. See continuity_buzzer.c and EXP-93.
+ * does. Fast (the default) uses this signal alone. Only numeric settings
+ * let the decoded reading mute the tone above the selected threshold or
+ * provide a fallback before the first tone. See continuity_buzzer.c and EXP-93.
  */
 #ifndef CONTINUITY_BUZZER_H
 #define CONTINUITY_BUZZER_H
@@ -13,6 +13,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Debounced PC3 tone only, independent of the reading and USB test beeps. */
+bool continuity_buzzer_pc3_active(void);
 void continuity_buzzer_init(void);
 void continuity_buzzer_create_task(void);
 void continuity_buzzer_force_ms(uint32_t duration_ms);

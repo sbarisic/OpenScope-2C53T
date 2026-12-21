@@ -25,6 +25,7 @@
 #include "theme.h"
 #include "meter_data.h"
 #include "meter_autoselect.h"
+#include "continuity_buzzer.h"
 #include "softkey.h"
 #include "fuse_table.h"
 #include "fuse_model.h"
@@ -421,11 +422,19 @@ static void draw_main_reading(const meter_mode_info_t *m, const theme_t *th,
  * never fired. Common DMM practice is 10-50 Ohm; the softkey cycles these. */
 static const float cont_thresholds[] = { 10.0f, 30.0f, 50.0f, 100.0f };
 #define CONT_THRESHOLD_N (sizeof cont_thresholds / sizeof cont_thresholds[0])
-static uint8_t cont_threshold_idx = 1;      /* 30 Ohm */
+/* The final Beep choice after 100 Ohm is Fast. The buzzer task also
+ * reads this byte. Like the thresholds, the choice is session-only. */
+static volatile uint8_t cont_threshold_idx = CONT_THRESHOLD_N;  /* Fast */
+
+bool meter_continuity_fast(void)
+{
+    return cont_threshold_idx == CONT_THRESHOLD_N;
+}
 
 float meter_continuity_threshold(void)
 {
-    return cont_thresholds[cont_threshold_idx < CONT_THRESHOLD_N ? cont_threshold_idx : 1];
+    uint8_t idx = cont_threshold_idx;
+    return cont_thresholds[idx < CONT_THRESHOLD_N ? idx : 1];
 }
 
 static bool meter_continuity_short_active(const meter_reading_t *reading,
@@ -434,6 +443,10 @@ static bool meter_continuity_short_active(const meter_reading_t *reading,
 {
     static uint8_t continuity_latch_frames;
 
+    if (meter_continuity_fast()) {
+        continuity_latch_frames = 0;
+        return continuity_buzzer_pc3_active();
+    }
     if (!has_live_reading) {
         continuity_latch_frames = 0;
         return false;
@@ -1102,37 +1115,52 @@ static void draw_unit_line(uint16_t x, uint16_t y, uint16_t w, const char *unit,
 
 static void draw_meter_big(const meter_mode_info_t *m, uint8_t mode,
                            const meter_reading_t *r, bool live,
-                           const char *value_str, uint16_t bg)
+                           const char *value_str, uint16_t bg, bool repaint)
 {
+    /* The LCD retains the pixels. Only remember the text that produced them.
+     * Unit and AC/DC labels point to static strings from the parser/mode table.
+     * A structural clear already filled every gap between the fields. */
+    static struct {
+        char value[sizeof r->display_str];
+        char sub[48];
+        const char *unit, *acdc;
+        bool huge, auto_on;
+    } last;
     const theme_t *th = theme_get();
     uint16_t fg = (bg == th->background) ? th->text_primary : th->background;
+    uint16_t secondary = (bg == th->background) ? th->text_secondary : th->background;
     const char *unit = (meter_hold_is_on() && mx && mx->held_unit)
                        ? mx->held_unit : live_unit(m, r, mode);
-    char sub[48];
+    const char *acdc = live_ac_dc(m, r, mode);
+    char sub[sizeof last.sub];
 
-    lcd_fill_rect(0, METER_TOP, LCD_WIDTH, BIG_BADGE_Y - METER_TOP, bg);
-    draw_badge_row(BIG_BADGE_Y, bg, th);
-    lcd_fill_rect(0, BIG_BADGE_Y + font_small.height, LCD_WIDTH,
-                  BIG_READ_Y - (BIG_BADGE_Y + font_small.height), bg);
-
-    if (font_has_glyphs(value_str, &font_huge)) {
-        font_draw_string_box(0, BIG_READ_Y, BIG_RIGHT, value_str, fg, bg,
-                             &font_huge, FONT_ALIGN_RIGHT);
-        lcd_fill_rect(BIG_RIGHT, BIG_READ_Y, LCD_WIDTH - BIG_RIGHT, font_huge.height, bg);
-    } else {
-        draw_band_text(0, BIG_READ_Y, LCD_WIDTH, font_huge.height, value_str,
-                       fg, bg, &font_large, FONT_ALIGN_CENTER);
+    bool auto_on = meter_autoselect_is_running();
+    if (repaint || auto_on != last.auto_on) {
+        draw_badge_row(BIG_BADGE_Y, bg, th);
+        last.auto_on = auto_on;
     }
-    lcd_fill_rect(0, BIG_READ_Y + font_huge.height, LCD_WIDTH,
-                  BIG_UNIT_Y - (BIG_READ_Y + font_huge.height), bg);
 
-    lcd_fill_rect(0, BIG_UNIT_Y, 4, font_unit.height, bg);
-    draw_unit_line(4, BIG_UNIT_Y, BIG_RIGHT - 4, unit, live_ac_dc(m, r, mode),
-                   (bg == th->background) ? th->text_secondary : th->background,
-                   bg, FONT_ALIGN_RIGHT);
-    lcd_fill_rect(BIG_RIGHT, BIG_UNIT_Y, LCD_WIDTH - BIG_RIGHT, font_unit.height, bg);
-    lcd_fill_rect(0, BIG_UNIT_Y + font_unit.height, LCD_WIDTH,
-                  BIG_SUB_Y - (BIG_UNIT_Y + font_unit.height), bg);
+    if (repaint || strcmp(value_str, last.value)) {
+        bool huge = font_has_glyphs(value_str, &font_huge);
+        if (huge) {
+            font_update_string_box(0, BIG_READ_Y, BIG_RIGHT,
+                                   !repaint && last.huge ? last.value : NULL,
+                                   value_str, fg, bg, &font_huge, FONT_ALIGN_RIGHT);
+            if (!last.huge)
+                lcd_fill_rect(BIG_RIGHT, BIG_READ_Y, LCD_WIDTH - BIG_RIGHT, font_huge.height, bg);
+        } else {
+            draw_band_text(0, BIG_READ_Y, LCD_WIDTH, font_huge.height, value_str,
+                           fg, bg, &font_large, FONT_ALIGN_CENTER);
+        }
+        last.huge = huge;
+        strcpy(last.value, value_str);
+    }
+
+    if (repaint || last.unit != unit || last.acdc != acdc) {
+        draw_unit_line(4, BIG_UNIT_Y, BIG_RIGHT - 4, unit, acdc, secondary, bg, FONT_ALIGN_RIGHT);
+        last.unit = unit;
+        last.acdc = acdc;
+    }
 
     /* One quiet line: relative reference, continuity verdict, or min/max. */
     sub[0] = '\0';
@@ -1141,9 +1169,14 @@ static void draw_meter_big(const meter_mode_info_t *m, uint8_t mode,
         char v[16];
         fmt_float(v, sizeof v, meter_rel_reference, dec);
         snprintf(sub, sizeof sub, "Relative to %s %s", v, unit);
+    } else if (mode == 7 && meter_continuity_fast()) {
+        /* No pulses can also mean an absent BUZ connection. Never infer
+         * an open circuit from silence. The digits still show resistance. */
+        snprintf(sub, sizeof sub, "%s", meter_screen_last_continuity_flash
+                 ? "Fast - tone detected" : "Fast - waiting for tone");
     } else if (mode == 7 && live) {
         snprintf(sub, sizeof sub, "%s  (beeps below %d Ohm)",
-                 meter_continuity_short_active(r, live, r->value) ? "SHORT" : "OPEN",
+                 meter_screen_last_continuity_flash ? "SHORT" : "OPEN",
                  (int)meter_continuity_threshold());
     } else if (meter_stats_valid) {
         char a[16], b[16];
@@ -1151,11 +1184,11 @@ static void draw_meter_big(const meter_mode_info_t *m, uint8_t mode,
         fmt_float(b, sizeof b, meter_max_val, dec);
         snprintf(sub, sizeof sub, "Min %s    Max %s", a, b);
     }
-    font_draw_string_box(0, BIG_SUB_Y, LCD_WIDTH, sub,
-                         (bg == th->background) ? th->text_secondary : th->background,
-                         bg, &font_medium, FONT_ALIGN_CENTER);
-    lcd_fill_rect(0, BIG_SUB_Y + font_medium.height, LCD_WIDTH,
-                  METER_BOTTOM - (BIG_SUB_Y + font_medium.height), bg);
+    if (repaint || strcmp(sub, last.sub)) {
+        font_update_string_box(0, BIG_SUB_Y, LCD_WIDTH, repaint ? NULL : last.sub,
+                               sub, secondary, bg, &font_medium, FONT_ALIGN_CENTER);
+        strcpy(last.sub, sub);
+    }
 }
 
 /* ── Limits view ──────────────────────────────────────────────────── */
@@ -1391,11 +1424,19 @@ static void skp_fuse_cal(void)
     scope_show_popup(t);
 }
 
-static void skv_cont(char *b, uint8_t n) { snprintf(b, n, "< %d Ohm", (int)meter_continuity_threshold()); }
+static void skv_cont(char *b, uint8_t n)
+{
+    if (meter_continuity_fast()) snprintf(b, n, "Fast");
+    else snprintf(b, n, "< %d Ohm", (int)meter_continuity_threshold());
+}
 static void skp_cont(void)
 {
     char t[24];
-    cont_threshold_idx = (uint8_t)((cont_threshold_idx + 1) % CONT_THRESHOLD_N);
+    cont_threshold_idx = (uint8_t)((cont_threshold_idx + 1) % (CONT_THRESHOLD_N + 1));
+    if (meter_continuity_fast()) {
+        scope_show_popup("Fast: chip tone only");
+        return;
+    }
     snprintf(t, sizeof t, "Beep below %d Ohm", (int)meter_continuity_threshold());
     scope_show_popup(t);
 }
@@ -1600,9 +1641,7 @@ void draw_meter_screen(void)
     if (full_clear) {
         lcd_fill_rect(0, METER_TOP, LCD_WIDTH, METER_BOTTOM - METER_TOP, clear_bg);
         meter_screen_full_clear_count++;
-    } else if (in_place) {
-        /* Big and Limits repaint every pixel of their area in place. */
-    } else {
+    } else if (!in_place) {
         meter_clear_dynamic_areas(meter_layout, mode, clear_bg);
         meter_screen_partial_clear_count++;
     }
@@ -1693,7 +1732,8 @@ void draw_meter_screen(void)
         draw_meter_limits(m, mode, &reading, has_live_reading, value_str);
         break;
     default:
-        draw_meter_big(m, mode, &reading, has_live_reading, value_str, clear_bg);
+        draw_meter_big(m, mode, &reading, has_live_reading, value_str, clear_bg,
+                       full_clear || meter_debug_overlay);
         break;
     }
 

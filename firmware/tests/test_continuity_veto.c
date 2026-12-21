@@ -27,7 +27,7 @@
 
 #define FRAME_MS    163U
 #define HW_OHM      60.0       /* the SoC sounds its tone below this */
-#define USER_OHM    30.0       /* "Beep below 30 Ohm", the default */
+#define USER_OHM    30.0       /* Numeric setting used in the veto test */
 #define OPEN        1e12
 #define HOLD_MS     105U       /* CONT_DETECT_HOLD_MS */
 #define REL_SLOW    0U         /* rel = lag */

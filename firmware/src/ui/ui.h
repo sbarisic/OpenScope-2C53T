@@ -259,7 +259,8 @@ void     meter_limits_nudge(int8_t dir);  /* UP/DOWN in the Limits view */
 bool     meter_softkey_press(int8_t slot);
 void     meter_softkeys_draw(void);
 uint32_t meter_softkeys_epoch(void);
-float    meter_continuity_threshold(void);   /* continuity beeps below this (Ohm) */
+float    meter_continuity_threshold(void);   /* numeric settings only (Ohm) */
+bool     meter_continuity_fast(void);        /* use only the meter chip's BUZ signal */
 void meter_toggle_debug_overlay(void);
 
 /* fuse_ui.c */
