@@ -110,11 +110,11 @@ volatile bool          math_enabled = false;
 volatile uint8_t       math_op = 0;        /* MATH_ADD */
 volatile bool          persist_enabled = false;
 
+#if !defined(EMULATOR_BUILD) && !defined(STARTUP_SETTINGS_RAM_ONLY)
 #define STARTUP_SETTINGS_ADDR     0x080FF800u
 #define STARTUP_SETTINGS_MAGIC    0x3243534Fu  /* "OSC2", little-endian */
 #define STARTUP_SETTINGS_VERSION  1u
 
-#ifndef EMULATOR_BUILD
 /* OpenScope v1 record, fixed little-endian words in the final 2 KiB page
  * (docs/design/resource_planning.md). The AT32F403A HAL places this page
  * in bank 2. Neither the calibration page nor the W25Q is involved. */
@@ -163,7 +163,7 @@ static bool startup_mode_save(startup_mode_t mode)
 
 static void startup_mode_load(void)
 {
-#ifndef EMULATOR_BUILD
+#ifdef STARTUP_SETTINGS_ADDR
     if (startup_record_valid())
         startup_mode = (startup_mode_t)startup_page[2];
 #endif
@@ -181,7 +181,7 @@ const char *startup_mode_name(startup_mode_t mode)
 void startup_mode_set(startup_mode_t mode)
 {
     if ((unsigned)mode >= STARTUP_COUNT || startup_mode == mode) return;
-#ifdef EMULATOR_BUILD
+#ifndef STARTUP_SETTINGS_ADDR
     startup_mode = mode;
 #else
     /* Both the Settings menu and the USB shell can request a change. */
@@ -872,6 +872,19 @@ static void vDisplayTask(void *pvParameters)
                     ui_scope_skipped++;
                 else
                     scope_render(frame, act);
+            } else if (scope_popup_active()
+#ifdef FEATURE_FFT
+                       && scope_view == SCOPE_VIEW_TIME
+#endif
+                       ) {
+                /* Stopped, nothing above redraws, and the popup is counted in
+                 * draws: "STOP" used to cover the trace until RUN. Count it
+                 * here, then repaint the held record once, without the box. */
+                scope_popup_overlay_tick();
+                if (!scope_popup_active()) {
+                    scope_render(frame, REDRAW_FULL);    /* keeps the STOP label */
+                    redraw_gate_mark(&scope_gate, scope_ui_epoch(ss_anim), frame, REDRAW_FULL);
+                }
             }
         } else if (current_mode == MODE_SIGNAL_GEN) {
             /* Siggen UI is static: no animation, no live data. It is

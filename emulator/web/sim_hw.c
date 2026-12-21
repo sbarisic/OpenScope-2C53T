@@ -82,6 +82,15 @@ static bool     data_ready, ordered, single_done, trig_any;
 static double   sim_time;               /* where in the signal the last record ended */
 static uint32_t noise = 1;
 
+/* PC2:PC1 routes a lone enabled input to both converters. Keep each
+ * converter's own jitter, as on the bench (fpga_set_channel_mask). */
+void fpga_set_channel_mask(uint8_t mask) { fpga.channel_mask = mask; }
+
+static int routed_input(int converter)
+{
+    return fpga.channel_mask == 1 ? 0 : fpga.channel_mask == 2 ? 1 : converter;
+}
+
 static int jitter(void)                 /* -1, 0 or 1: an ADC's own noise */
 {
     noise = noise * 1103515245u + 12345u;
@@ -101,14 +110,15 @@ static uint8_t record_code(double raw)
  * edge, or a negative number if it does not within two periods. */
 static double find_trigger(double t, double dt)
 {
-    const src_t *s = &presets[preset][trig_src];
+    const int source = routed_input(trig_src);
+    const src_t *s = &presets[preset][source];
     if (s->w == W_NONE) return -1;
     const double level = trig_q4 / 16.0;
     const bool rising = scope_state_get()->trigger.edge == TRIG_RISING;
     const double step = 1.0 / s->hz / 2048;
-    double prev = adc(trig_src, t);
+    double prev = adc(source, t);
     for (int i = 1; i < 4200; i++) {
-        const double v = adc(trig_src, t + i * step);
+        const double v = adc(source, t + i * step);
         if (rising ? (prev < level && v >= level) : (prev > level && v <= level)) {
             /* to the sub-step, or a slow timebase would show it as jitter */
             const double f = v == prev ? 0 : (level - prev) / (v - prev);
@@ -140,9 +150,10 @@ static void capture(void)
     const double t0 = hit < 0 ? sim_time : hit - 512 * dt;
 
     frame_gen++;                                /* odd: committing */
+    const int first = routed_input(0), second = routed_input(1);
     for (int i = 0; i < (int)FPGA_ADC_BUF_SIZE; i++) {
-        fpga.ch1_buf[i] = record_code(adc(0, t0 + i * dt));
-        fpga.ch2_buf[i] = record_code(adc(1, t0 + i * dt));
+        fpga.ch1_buf[i] = record_code(adc(first, t0 + i * dt));
+        fpga.ch2_buf[i] = record_code(adc(second, t0 + i * dt));
     }
     ordered = hit >= 0;
     frame_gen++;
@@ -311,7 +322,8 @@ bool settings_store_flush(uint32_t t)       { (void)t; return false; }
 
 static uint16_t dac_buf[4096];
 uint16_t *dac_output_get_buffer(void)    { return dac_buf; }
-void     dac_output_start(uint32_t rate) { (void)rate; }
+void     dac_output_pause(void)          {}
+void     dac_output_start(uint16_t n, uint16_t div, uint16_t pr) { (void)n; (void)div; (void)pr; }
 void     dac_output_stop(void)           {}
 void     scope_trigger_dac_init(void)           {}
 void     scope_trigger_dac_raw(uint16_t c)      { (void)c; }
@@ -325,6 +337,7 @@ void sim_hw_init(void)
 {
     GPIOC->idt |= 1u << 8;              /* POWER (PC8) is active low */
     fpga.initialized = true;
+    fpga_set_channel_mask(scope_channel_mask(scope_state_get()));
     rate_idx = scope_state_get()->timebase_idx;
     fpga_apply_trigger_q4(trig_level_q4(scope_state_get()->trigger.level, 0));
 }

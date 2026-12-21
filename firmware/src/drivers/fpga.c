@@ -24,6 +24,7 @@
 #include "fpga.h"
 #include "stream.h"
 #include "acq_gate.h"
+#include "acq_force.h"
 #include "avg_sample.h"
 #include "fpga_cal_table.h"
 #include "fpga_meter_plan.h"
@@ -4211,6 +4212,12 @@ static void fpga_warmtest_acq_task(void *pv)
     /* Set while a hold below reads nothing (STOP, SINGLE done, a mask
      * failure held); the first read after it drops a handover as stale. */
     bool held = false;
+#if FPGA_HW_EDGE_SELECT
+    bool asked = false;                /* reg 0x0C written since the last read */
+    uint32_t asked_ready = 0;          /* and when that record should be whole */
+    bool asked_again = false;          /* asked since the last handover */
+    bool free_run = false;             /* the last handover had no trigger */
+#endif
     for (;;) {
         if (!fpga.initialized || fpga.bus_released) {
             vTaskDelay(pdMS_TO_TICKS(100));
@@ -4337,6 +4344,46 @@ static void fpga_warmtest_acq_task(void *pv)
          * This also fixes NORMAL freezing on slow signals: the single arming
          * read of EXP-47/50 landed before the crossing and nothing read again. */
         uint32_t now = xTaskGetTickCount();
+#if FPGA_HW_EDGE_SELECT
+        /* Our design finishes a record on request when no trigger comes, so
+         * AUTO need not read the buffer while it is written (EXP-101,
+         * acq_force.h). One go round the loop per step, 50 ms at most: a
+         * pause, a mode change or STOP is seen while a slow fill runs. */
+        const bool may_force = auto_mode && !acq_gate_enable;
+        if (!auto_mode) free_run = false;
+        if (capture_in_flight) {
+            const float fs = scope_timebase_sample_rate(acq_rate_idx);
+            const int32_t n_after = acq_hw_pos < 0 ? (int32_t)TRIG_POS_N_STOCK : acq_hw_pos;
+            uint32_t next = last_read_tick + acq_poll_gap_ms;
+            if (asked) {
+                next = asked_ready;
+            } else {
+                const uint32_t earliest = last_handover_tick + fpga_acq_post_edge_get();
+                if ((int32_t)(earliest - next) > 0) next = earliest;
+                if (may_force) {
+                    const uint32_t ask_at = last_handover_tick +
+                        acq_force_wait_ms(fs, n_after, free_run, acq_auto_wait_ms);
+                    if ((int32_t)(now - ask_at) >= 0) {
+                        fpga_scope_write_reg(0x0C, 0x01);
+                        asked = true;
+                        asked_ready = now + acq_force_record_ms(fs, n_after);
+                        /* Asked before and nothing came: back to the poll's pace. */
+                        if (asked_again && (int32_t)(next - asked_ready) > 0) asked_ready = next;
+                        asked_again = true;
+                        continue;
+                    }
+                    /* Nor poll just before asking: the record asked for is the
+                     * next thing to read (16 records a second instead of 32). */
+                    if ((int32_t)(ask_at - next) < (int32_t)acq_poll_gap_ms) next = ask_at;
+                }
+            }
+            if ((int32_t)(next - now) > 0) {
+                vTaskDelay(pdMS_TO_TICKS(next - now > 50u ? 50u : next - now));
+                continue;
+            }
+        }
+        asked = false;                           /* asked again if this read finds nothing */
+#else
         if (capture_in_flight) {
             uint32_t earliest = last_handover_tick + fpga_acq_post_edge_get();
             if ((int32_t)(earliest - now) > 0) {
@@ -4360,6 +4407,7 @@ static void fpga_warmtest_acq_task(void *pv)
             if ((int32_t)(next_poll - now) > 0)
                 vTaskDelay(pdMS_TO_TICKS(next_poll - now));
         }
+#endif
 #if FPGA_HW_EDGE_SELECT
         {   /* this task owns SPI3 here; also rewritten after any re-prime */
             uint8_t want = 0;
@@ -4385,9 +4433,9 @@ static void fpga_warmtest_acq_task(void *pv)
                 fpga_scope_write_reg(0x0A, want);
                 if (acq_hw_fmt >= 0 && ((acq_hw_fmt ^ (int16_t)want) & 5)) {
                     /* Until that fill completes the buffer is part old format.
-                     * AUTO's free-run fallback showed it once (bench,
+                     * AUTO's old free-run fallback showed it once (bench,
                      * 2026-12-18: first record after the switch, 202 of 512
-                     * pairs old). Count its budget from the switch. */
+                     * pairs old). Count AUTO's wait from the switch. */
                     last_handover_tick = last_commit_tick = xTaskGetTickCount();
                     capture_in_flight = true;
                 }
@@ -4456,6 +4504,16 @@ static void fpga_warmtest_acq_task(void *pv)
             triggered = (fpga.pc0_edges != edges_before);
         }
         edges_consumed = fpga.pc0_edges;
+        /* A complete record was handed over; `triggered` below also means a
+         * trigger made it. */
+        const bool handover = triggered;
+#if FPGA_HW_EDGE_SELECT
+        if (handover) {
+            asked_again = false;
+            free_run = (fpga.acq_hdr_ch1[2] & 0x80u) != 0;
+            if (free_run) { triggered = false; fpga.acq_forced++; }
+        }
+#endif
         /* The FPGA does not stop with us. A record it completed during a
          * hold is HELD until a read (EXP-53/54), so the first read after
          * RUN, a SINGLE re-arm or a mask resume hands over a record from
@@ -4467,7 +4525,7 @@ static void fpga_warmtest_acq_task(void *pv)
          * record proves nothing was held, and the loop goes on as usual. */
         if (held) {
             held = false;
-            if (triggered) {
+            if (handover) {
                 fpga.acq_held_dropped++;
                 last_handover_tick = last_read_tick;
                 polls_since_handover = 0;
@@ -4477,8 +4535,8 @@ static void fpga_warmtest_acq_task(void *pv)
         }
         bool first_read = !capture_in_flight;
         capture_in_flight = true;
-        if (triggered || first_read) {
-            if (triggered && !first_read && acq_holdlog_on && acq_holdlog_n < FPGA_HOLDLOG_N) {
+        if (handover || first_read) {
+            if (handover && !first_read && acq_holdlog_on && acq_holdlog_n < FPGA_HOLDLOG_N) {
                 uint32_t dt = last_read_tick - last_handover_tick;
                 uint32_t ne = fpga.pc0_edges - edges_before;
                 fpga_holdlog_ent_t *e = &acq_holdlog[acq_holdlog_n];
@@ -4504,6 +4562,11 @@ static void fpga_warmtest_acq_task(void *pv)
                 acq_gate_skips++;                /* GATE ON: never show the roll */
                 continue;
             }
+#if FPGA_HW_EDGE_SELECT
+            /* Only whole records. One asked for in AUTO can still arrive after
+             * a change to NORMAL or SINGLE: not a trigger, so not theirs. */
+            if (!handover || !auto_mode) continue;
+#else
             uint32_t since = acq_auto_live ? (last_read_tick - last_handover_tick)
                                            : (last_read_tick - last_commit_tick);
             bool budget_up = (int32_t)since >= (int32_t)fpga_acq_auto_wait_get();
@@ -4514,6 +4577,7 @@ static void fpga_warmtest_acq_task(void *pv)
             }
             /* AUTO fallback: no handover for a whole budget — show the
              * free-running buffer so a quiet or off-level input still moves. */
+#endif
         }
         /* Edge filter (2026-09-22). A strobed record whose trigger crossing
          * runs the wrong way is handled like a read that found the roll:
@@ -4787,7 +4851,8 @@ static void cfg_trace_capture(const fpga_cfg_seq_opts_t *opt, unsigned idx)
  *   PB3/PB4/PB5/PB6  SPI3 — the bus under test
  *   PA13/PA14        SWD
  *   PA2/PA3          USART2
- *   PA4/PA5          DAC analog outputs (siggen)
+ *   PA4              DAC1: CH1 offset
+ *   PA5              DAC2: signal generator (GEN jack)
  *   PB8              LCD backlight — safe, but its function is known and
  *                    pulsing it just flickers the screen
  *   PD*, PE7-PE15    EXMC/LCD bus
@@ -6309,9 +6374,7 @@ void fpga_init(void)
      * comparator loses its reference, and every capture reads flat zeros
      * until it is restored. Arm mid-scale. Touches only MCU-internal state
      * (CRM clocks, PA4 analog, DAC registers) — cannot disturb the FPGA.
-     * Ordering: main() ran dac_output_init() (siggen) before fpga_init(), so
-     * this write is not clobbered at boot; do NOT start siggen output in
-     * this build, it shares DAC1 and would drop the reference. */
+     * The signal generator is DAC2 and leaves this alone. */
     scope_trigger_dac_raw(2048);
 
 #if FPGA_CH2_TRIGGER
@@ -7074,13 +7137,6 @@ void fpga_enter_scope_mode(void)
 #endif
     if (!fpga.initialized) return;
 
-    /* Stop DAC output if signal gen was running */
-    {
-        extern void dac_output_stop(void);
-        extern bool dac_output_is_running(void);
-        if (dac_output_is_running()) dac_output_stop();
-    }
-
     fpga_stock_diag_seed_base2();
     fpga_scope_reinit();
 
@@ -7089,55 +7145,15 @@ void fpga_enter_scope_mode(void)
      * before kicking the first acquisition. */
 }
 
+/* The GEN jack is the MCU's own DAC2 (dac_output.c) and needs nothing from the
+ * FPGA or the scope's relays. Only the meter input is switched off. */
 void fpga_enter_siggen_mode(void)
 {
 #if FPGA_WARM_HANDOFF_TEST
-    /* Warm-handoff: siggen shares DAC1 with the trigger reference this build
-     * depends on; entering it would drop the reference and kill capture. */
-    return;
+    return;                     /* leave the running scope as it is */
 #endif
     if (!fpga.initialized) return;
-
-    /* Send signal generator init command sequence.
-     * Stock firmware mode init dispatcher (FUN_0800b908, case 2) sends:
-     *   0x02, 0x03, 0x04, 0x05, 0x06, 0x08
-     * Then falls through to case 9 tail: 0x14, 0x09, [0x07/0x0A]
-     *
-     * 0x02-0x06 = siggen setup (freq, wave, amplitude, offset, duty)
-     * 0x08 = shared meter configure/setup byte; not a recovered DMM range
-     *        selector or low-DCV correction source
-     * 0x14 = meter variant setup
-     * 0x09 = meter start measurement
-     * 0x07/0x0A = stock PC7 command tail, not a DMM range state */
-    /* Unobeyed: this block has always gone out 00 00 and the SoC's reaction
-     * to AA 55 frames with a 0x00 high byte has never been measured. */
-    fpga_send_cmd_unobeyed(0x00, 0x02);  /* Siggen: frequency */
-    fpga_send_cmd_unobeyed(0x00, 0x03);  /* Siggen: waveform */
-    fpga_send_cmd_unobeyed(0x00, 0x04);  /* Siggen: amplitude */
-    fpga_send_cmd_unobeyed(0x00, 0x05);  /* Siggen: offset */
-    fpga_send_cmd_unobeyed(0x00, 0x06);  /* Siggen: duty cycle */
-    fpga_send_cmd_unobeyed(0x00, 0x08);  /* Shared meter configure/setup byte */
-
-    /* Case 9 tail: meter variant + stock PC7 command tail */
-    fpga_send_cmd_unobeyed(0x00, 0x14);
-    fpga_send_cmd_unobeyed(0x00, FPGA_CMD_METER_START);
-
-    /* Stock PC7 command tail: high -> 0x07, low -> 0x0A. */
-    if (GPIOC->idt & (1U << 7)) {
-        fpga_send_cmd_unobeyed(0x00, 0x07);
-    } else {
-        fpga_send_cmd_unobeyed(0x00, FPGA_CMD_METER_NOPROBE);
-    }
-
-    /* Switch analog MUX for signal gen output.
-     * In meter mode: PC12=HIGH routes probe→meter IC, PE4/5/6 set range.
-     * For signal gen: try reversing PC12 to route DAC→BNC output.
-     * PC11 LOW (meter MUX off — not measuring). */
-    GPIOC->clr = (1U << 11);  /* PC11 LOW — meter MUX off */
-    GPIOC->clr = (1U << 12);  /* PC12 LOW — try routing DAC to BNC */
-    GPIOE->clr = (1U << 4);   /* PE4 LOW — clear range select */
-    GPIOE->clr = (1U << 5);   /* PE5 LOW */
-    GPIOE->clr = (1U << 6);   /* PE6 LOW */
+    GPIOC->clr = (1U << 11);    /* PC11 LOW: meter MUX off */
 }
 
 /*
@@ -7345,13 +7361,6 @@ void fpga_set_meter_mode(uint8_t submode)
     return;
 #endif
     if (!fpga.initialized) return;
-
-    /* Stop DAC output if signal gen was running */
-    {
-        extern void dac_output_stop(void);
-        extern bool dac_output_is_running(void);
-        if (dac_output_is_running()) dac_output_stop();
-    }
 
     fpga_apply_meter_transition(submode, false);
 }

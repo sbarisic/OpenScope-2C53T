@@ -303,6 +303,48 @@ bool stream_usb_push(uint8_t *p,uint16_t n)
 }
 #endif
 
+/* Raw CDC for the pre-scheduler backup image (usb_debug.h). No FreeRTOS calls:
+ * waits are spins that feed the watchdog. */
+#ifndef EMULATOR_BUILD
+#define USB_RAW_POLL_US       50u
+#define USB_RAW_TIMEOUT_POLLS (1000000u / USB_RAW_POLL_US)
+
+void usb_debug_raw_attach(void)
+{
+    usbd_disconnect(&usb_core_dev);
+    usb_delay_ms(50);
+    usbd_connect(&usb_core_dev);
+}
+
+uint16_t usb_debug_raw_read(uint8_t *buf)
+{
+    return usb_debug_connected() ? usb_vcp_get_rxdata(&usb_core_dev, buf) : 0;
+}
+
+bool usb_debug_raw_write(const uint8_t *data, uint32_t len)
+{
+    while (len > 0) {
+        uint16_t chunk = (len > USBD_CDC_IN_MAXPACKET_SIZE) ?
+                         USBD_CDC_IN_MAXPACKET_SIZE : (uint16_t)len;
+        uint32_t polls = 0;
+
+        for (;;) {
+            if (!usb_debug_connected()) return false;
+            if (s_usb.dtr_opened && !s_usb.dtr) return false;   /* port closed */
+            cdc_struct_type *pcdc = (cdc_struct_type *)usb_core_dev.class_handler->pdata;
+            if (pcdc->g_tx_completed) break;
+            if (++polls > USB_RAW_TIMEOUT_POLLS) return false;
+            wdt_counter_reload();
+            usb_delay_us(USB_RAW_POLL_US);
+        }
+        if (usb_vcp_send_data(&usb_core_dev, (uint8_t *)data, chunk) != SUCCESS) return false;
+        data += chunk;
+        len -= chunk;
+    }
+    return true;
+}
+#endif
+
 /* USB CDC half of the console output (also the remote protocol's writer). */
 static void cdc_send_bytes(const uint8_t *data, uint16_t len)
 {
@@ -884,16 +926,19 @@ static void cmd_status(void)
     usb_debug_printf(
         "PC0 edges: %lu\r\n"
         "acq latency: %lu ms (strobe -> commit, last cycle); poll reads before it: %lu (total %lu)\r\n"
-        "acq edge filter: %s  kept %lu  dropped %lu  unclassified %lu  shown-in-AUTO %lu\r\n"
-        "acq held records dropped after RUN/SINGLE/mask resume: %lu\r\n"
-        "acq rotation: %ld samples (seam of the last strobed record; -1 = none)\r\n"
-        "acq hdr CH1: %02X %02X %02X  CH2: %02X %02X %02X\r\n",
+        "acq edge filter: %s  kept %lu  dropped %lu  unclassified %lu  shown-in-AUTO %lu\r\n",
         (unsigned long)fpga.pc0_edges,
         (unsigned long)fpga.acq_last_latency_ms, (unsigned long)fpga.acq_polls_last, (unsigned long)fpga.acq_poll_reads,
         fpga_acq_edge_filter_get() ? "ON" : "OFF", (unsigned long)fpga.acq_edge_kept,
         (unsigned long)fpga.acq_edge_dropped, (unsigned long)fpga.acq_edge_unknown,
-        (unsigned long)fpga.acq_edge_starved,
-        (unsigned long)fpga.acq_held_dropped,
+        (unsigned long)fpga.acq_edge_starved);
+    /* A second print: one is cut off at 255 characters, and the last lines were. */
+    usb_debug_printf(
+        "acq held records dropped after RUN/SINGLE/mask resume: %lu\r\n"
+        "acq records made on request (AUTO, no trigger): %lu\r\n"
+        "acq rotation: %ld samples (seam of the last strobed record; -1 = none)\r\n"
+        "acq hdr CH1: %02X %02X %02X  CH2: %02X %02X %02X\r\n",
+        (unsigned long)fpga.acq_held_dropped, (unsigned long)fpga.acq_forced,
         (long)fpga.acq_last_rot,
         fpga.acq_hdr_ch1[0], fpga.acq_hdr_ch1[1], fpga.acq_hdr_ch1[2],
         fpga.acq_hdr_ch2[0], fpga.acq_hdr_ch2[1], fpga.acq_hdr_ch2[2]

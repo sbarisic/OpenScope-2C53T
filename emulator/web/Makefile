@@ -59,7 +59,11 @@ native: $(B)/shots
 $(B)/shots: $(NATIVE_O)
 	$(CC) $(NATIVE_O) $(LIBS) -o $@
 
-test: native
+$(B)/routing: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/test_routing.o
+	$(CC) $^ $(LIBS) -o $@
+
+test: native $(B)/routing
+	$(B)/routing
 	python3 test_sim.py
 	@if [ -f $(B)/site/sim.js ]; then node check_translations.mjs; \
 	else echo "translations NOT CHECKED: no browser build"; fi

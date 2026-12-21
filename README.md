@@ -44,7 +44,7 @@ does not include this feature. Hardware qualification is pending.
 - Four color themes, and settings that survive a power cycle
 - Installs over USB with the case closed
 
-**Not there yet:** math channels, protocol decoders, the Bode plot and saving screenshots on the device. The signal generator runs, but nobody has checked its output under this firmware. [The status page](docs/status.md) says how far each feature has been tested.
+**Not there yet:** math channels, protocol decoders, the Bode plot and saving screenshots on the device. The signal generator works, but its output has only been checked with the scope itself. [The status page](docs/status.md) says how far each feature has been tested.
 
 ## New
 

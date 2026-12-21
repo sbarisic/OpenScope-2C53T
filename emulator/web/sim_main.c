@@ -4,6 +4,8 @@
  * Makefile. Including it here gives access to its static tasks and queues,
  * so the real display task and the real input task are what run. sim_boot()
  * does the parts of main() that are not hardware, in the same order. */
+/* The simulated UI uses the guest paths, but has no MCU flash bank 2. */
+#define STARTUP_SETTINGS_RAM_ONLY
 #include "main_ui.c"
 #include "meter_autoselect.h"
 #include "sim.h"
