@@ -30,6 +30,7 @@
 #include "fpga_meter_plan.h"
 #include "meter_data.h"
 #include "scope_trigger.h"
+#include "scope_zero.h"
 #include "../dsp/trig_edge.h"
 #include "../dsp/trig_pos.h"
 #include "../dsp/trig_level.h"
@@ -1763,6 +1764,53 @@ static void fpga_scope_frontend_enables(void)
 #endif
 }
 
+#ifdef CH1_STREAM
+/* V1.2.0 internal settings page below the guest image (0x08007000).
+ * Read the endpoint tables in place. Never erase, unlock or write flash.
+ * Track applied rather than UI ranges: diagnostics and streaming can
+ * change the actual front end without changing the saved scope state. */
+static const volatile uint8_t *const zero_page = (const volatile uint8_t *)0x08006000u;
+static bool zero_valid, zero_stream;
+static uint8_t zero_range[2];
+static scope_zero_t zero_ref[2];
+_Static_assert(VDIV_COUNT == 10, "check factory endpoint layout");
+
+static void apply_factory_zero(uint8_t ch)
+{
+    if (!zero_valid) return;
+    uint8_t rate = zero_stream ? 0x0c : fpga_acq_rate_idx_get();
+    scope_zero_t ref = scope_zero_lookup(zero_page, rate, fpga.channel_mask,
+                                         zero_range[ch], ch);
+    zero_ref[ch] = ref;
+    if (!ref.code) return;
+    /* PA4 (DAC1) and PA6 (TMR13 PWM) shift the ADC baseline.
+     * Leave the FPGA trigger level and sample gain alone. */
+    if (ch == 0) scope_trigger_dac_raw(ref.code);
+    else         scope_trigger_ch2_raw(ref.code);
+}
+
+uint16_t fpga_factory_zero_code(uint8_t ch)
+{
+    return ch < 2 && zero_valid ? zero_ref[ch].code : 0;
+}
+
+uint16_t fpga_factory_zero_q8(uint8_t ch)
+{
+    if (ch > 1 || !zero_valid) return 0;
+    /* A shell override or the XY servo can replace the midpoint. */
+    uint16_t code = ch ? scope_trigger_ch2_last() : scope_trigger_dac_last();
+    return code == zero_ref[ch].code ? zero_ref[ch].raw_q8 : 0;
+}
+
+static void refresh_factory_zero(void)
+{
+    apply_factory_zero(0);
+    apply_factory_zero(1);
+}
+#else
+static inline void refresh_factory_zero(void) {}
+#endif
+
 /* Apply BOTH channels from their own volts/div indices. */
 static void fpga_set_scope_frontend_ranges(const scope_state_t *ss)
 {
@@ -1770,11 +1818,14 @@ static void fpga_set_scope_frontend_ranges(const scope_state_t *ss)
      * so applying ranges before it just attenuates the wrong path. Left
      * floating this sits in mask 1 (CH1 into both buffers), which is what the
      * "CH2 is dead" symptom actually was. */
-    fpga_set_channel_mask(scope_channel_mask(ss));
-
     uint8_t r1 = (ss->ch1.vdiv_idx < VDIV_COUNT) ? ss->ch1.vdiv_idx : (VDIV_COUNT - 1);
     uint8_t r2 = (ss->ch2.vdiv_idx < VDIV_COUNT) ? ss->ch2.vdiv_idx : (VDIV_COUNT - 1);
 
+#ifdef CH1_STREAM
+    zero_range[0] = r1;
+    zero_range[1] = r2;
+#endif
+    fpga_set_channel_mask(scope_channel_mask(ss));
     fpga_set_ch1_frontend_range(r1);
     fpga_set_ch2_frontend_range(r2);
     fpga_scope_frontend_enables();
@@ -1799,6 +1850,13 @@ void fpga_scope_set_range_diag_ch(uint8_t ch, uint8_t range_idx)
                       fpga_set_ch2_frontend_range(range_idx); }
 
     fpga_scope_frontend_enables();
+#ifdef CH1_STREAM
+    for (uint8_t i = 0; i < 2; ++i) {
+        if (ch < 2 && ch != i) continue;
+        zero_range[i] = range_idx;
+        apply_factory_zero(i);
+    }
+#endif
 }
 
 void fpga_scope_set_range_diag(uint8_t range_idx)
@@ -3386,6 +3444,7 @@ void fpga_set_channel_mask(uint8_t mask)
     default: GPIOC->scr = (1u << 2); GPIOC->clr = (1u << 1); break;  /* BOTH */
     }
     fpga.channel_mask = mask;
+    refresh_factory_zero();
 }
 
 /* PC11 = meter MUX enable. Stock drives it HIGH in meter mode and LOW in scope
@@ -3891,7 +3950,11 @@ uint8_t fpga_trigger_code_from_level(int level)
 uint16_t fpga_acq_rearm_wait_get(void)  { return acq_rearm_wait_ms; }
 bool fpga_acq_gate_get(void)          { return acq_gate_enable; }
 uint32_t fpga_acq_gate_skips(void)    { return acq_gate_skips; }
-void fpga_acq_rate_idx_set(uint8_t v) { acq_rate_idx = v; }
+void fpga_acq_rate_idx_set(uint8_t v)
+{
+    acq_rate_idx = v;
+    refresh_factory_zero();
+}
 uint8_t fpga_acq_rate_idx_get(void)   { return acq_rate_idx; }
 
 /* See fpga.h. Push a timebase code to the hardware NOW and record it as the
@@ -3938,6 +4001,8 @@ bool stream_hw_start(uint8_t range, uint8_t ac, bool pattern)
     fpga_scope_write_reg(0x30,0);
     fpga_scope_write_reg(0x0d,0);
     fpga_scope_write_reg(0x01,0x0c);
+    zero_stream = true; /* use the slow bank even when leaving a fast scope view */
+    zero_range[0] = range;
     fpga_set_channel_mask(1);
     if (!fpga_apply_vdiv(1,range) || !fpga_apply_coupling(0,ac)) {
         stream_hw_stop();
@@ -3947,6 +4012,7 @@ bool stream_hw_start(uint8_t range, uint8_t ac, bool pattern)
     fpga_scope_write_reg(0x30,pattern?3:1);
     return true;
 }
+uint16_t stream_hw_zero_q8(void) { return zero_stream ? fpga_factory_zero_q8(0) : 0; }
 bool stream_hw_ready(void) { return !(GPIOC->idt & 1u); }
 
 bool stream_hw_read(uint16_t *tag,uint8_t *samples)
@@ -3972,6 +4038,7 @@ bool stream_hw_read(uint16_t *tag,uint8_t *samples)
 void stream_hw_stop(void)
 {
     fpga_scope_write_reg(0x30,0);
+    zero_stream = false;
     fpga_reconcile_frontend_after_arm();
     fpga_scope_write_reg(0x01,acq_rate_idx);
     acq_reprime_req=true;
@@ -3983,7 +4050,7 @@ bool fpga_apply_timebase(uint8_t code)
     if (!fpga_acq_pause())
         return false;
     fpga_scope_write_reg(0x01, code);
-    acq_rate_idx = code;
+    fpga_acq_rate_idx_set(code);
     acq_reprime_req = true;
     fpga_acq_resume();
     return true;
@@ -4064,9 +4131,8 @@ bool fpga_apply_trigger_source(uint8_t src)
  * i.e. a confidently wrong voltage. Relay writes are plain GPIO — no SPI3
  * frame — so no acq park is needed here.
  *
- * NOTE this drives the RELAYS only. The new range's vertical-offset
- * operating point is wherever DAC1 (CH1) / TMR13 (CH2) last left it, so the
- * trace can sit off-centre or clip until a re-center (`fpga scope center`).
+ * With valid factory endpoints guest-stream updates the offset too.
+ * Other builds may require a manual re-center (`fpga scope center`).
  * Gain quantities (Vpp/Vrms) are offset-independent short of clipping. */
 bool fpga_apply_vdiv(uint8_t ch, uint8_t idx)
 {
@@ -4676,11 +4742,15 @@ static void fpga_warmtest_acq_task(void *pv)
             fpga.spi3_total_timeouts++;    /* rejected frame — shows in TO: */
             /* Dry-spell recovery only: after a run of rejected reads (a dead
              * bus / dropped reference, not the normal free-run path), restore
-             * DAC1 to mid so a lost vertical reference cannot silently freeze
+             * the operating point so a lost reference cannot silently freeze
              * capture. Rare by construction, so it does not fight the UI
              * vertical-position control the way a per-poll re-arm would. */
             if (++fpga.spi3_timeout_count >= 32) {
-                scope_trigger_dac_raw(2048);
+#ifdef CH1_STREAM
+                if (zero_valid) refresh_factory_zero();
+                else
+#endif
+                    scope_trigger_dac_raw(2048);
                 fpga.spi3_timeout_count = 0;
             }
         }
@@ -5341,6 +5411,7 @@ void fpga_reconcile_timebase_after_arm(void)
         acq_rate_idx     = 0x08;
         fpga_tb_reconcile_action = 2u;
     }
+    refresh_factory_zero();
 }
 
 /* Trigger sibling of the reconcile above (EXP-41): the arm burst leaves reg
@@ -6395,6 +6466,13 @@ void fpga_init(void)
      * 2544 boots CH2 centered, mirroring CH1's fixed-arm pattern. The runtime
      * `fpga scope center ch2` servo refines this per-range / per-unit. */
     scope_trigger_ch2_raw(2544);
+#endif
+
+#ifdef CH1_STREAM
+    /* The fixed arms above remain the fallback. The first range/mask
+     * application below installs both calibrated references. */
+    zero_valid = FPGA_CH2_TRIGGER && scope_zero_valid(zero_page);
+    if (zero_valid) scope_state_get()->graticule = GRATICULE_TRUE;
 #endif
 
     /* Frontend relays — bench run 3 (2026-08-12, first live capture): the

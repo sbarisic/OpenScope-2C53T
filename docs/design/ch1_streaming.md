@@ -11,15 +11,19 @@ This guest disables the signal generator because its DAC supplies the
 CH1 offset reference. Use an external signal source for analog checks.
 
 In the scope time view, each vertical division spans 32 ADC counts at the
-selected range. The trace centers on the midpoint of the visible extremes.
-Use the grid for **voltage differences**. The center line moves with the
-signal and does not establish zero volts. A split display keeps the same
-scale and can crop a large waveform. The clip warning still reports ADC
-saturation. No filtering is applied to the recordings by this display mode.
+selected range. With a valid factory table, the center of **each channel's
+band** represents estimated 0 V. A DC input moves the trace away from that
+line. Split view keeps the same scale and can crop large signals. The normal
+scope record still subtracts 28 from the ADC code and clamps at 0, so its
+negative headroom is about 100 counts. USB samples retain both raw rails.
 
-The USB shell command `fpga scope graticule centered` restores this view.
-Use `fpga scope graticule auto` for the older fit-to-screen behavior or
-`fpga scope graticule true` to hold ADC code 128 at the center.
+Use `fpga scope graticule` to inspect the two active raw zero estimates in
+units of 1/256 count. A reported 0 means the reference is unavailable or
+overridden. `fpga scope graticule true` uses the factory zero when available,
+otherwise the legacy record code 128. `fpga scope graticule centered` centers
+the visible signal for voltage differences. `fpga scope graticule auto` fits it
+to the screen. Invalid pages retain the old fixed DAC settings and start in
+centered mode.
 
 The target is 250,000 unsigned 8-bit CH1 samples/s, with 100–200 ms of total
 wired playback delay. Short hardware runs reached the target rate. See the bench results below.
@@ -32,11 +36,41 @@ comes from other units. The two widest scales marked ≈ are provisional.
 Multiply by the physical probe factor for voltages at the probe tip.
 
 AC voltage is relative to the most recent 250 ms of uninterrupted samples.
-For DC, apply a known 0 V, wait for the input to settle, then click **Set 0 V**.
-Repeat after reconnecting. Until then the DC axis is relative to midscale
-and only peak-to-peak voltage is reported. The dashed line marks the reference.
+For DC, the monitor uses the factory estimate automatically when the scope
+supplies it. For a manual override, apply a known 0 V, wait for the input to
+settle and click **Set 0 V**. Reconnecting clears the override and reads the
+new session's reference. With older firmware or an invalid page, only Vpp
+is reported until you set zero. The dashed line marks the active reference.
 Readings cover the visible time window. “At rail” indicates possible clipping.
 Test patterns use percentages. Raw files retain the original unsigned bytes.
+
+## Factory zero in guest-stream
+
+At boot the MCU reads the signature and position endpoints in place from
+`0x08006000`. The [decoder](../../firmware/src/drivers/scope_zero.h) accepts
+the V1.2.0 signatures 0x55 and 0xAA and checks all 60 pairs, including the
+last CH2 word. The span and midpoint bounds are conservative local checks.
+There is no known table checksum. A failure disables both channels' factory
+references for this boot. The decoder stops at offset 0x127. It never writes
+the page or uses the alternating or gain trims. The meter, trigger threshold
+and OpenScope volts per count are unchanged.
+
+Each bank holds ten ranges with CH1 and CH2 halfwords interleaved. The
+lower positions start at 0x38 and the upper positions at 0xB0. Following
+stock V1.2.0, SPI timebase codes 5 and above select bank 0. For lower
+codes, code 4 or dual-channel mode selects bank 1. Faster single-channel
+settings select bank 2. Streaming forces code 0x0C and bank 0, then
+restores the normal scope configuration. The mapping at fast rates is
+inferred from stock and still needs verification on the custom FPGA.
+
+The midpoint of the two settings, rounded down, drives DAC1 for CH1 and
+TMR13 for CH2. The stock adjustment loop targets raw codes 28 and 228.
+Linear interpolation at the integer midpoint gives a raw zero near 128.
+The display applies the existing record offset once, giving a center near
+record code 100. This is a prediction from the table. Check a shorted input
+to measure the residual error on a particular unit. The host regression
+`make -C firmware test-scope-zero` checks synthetic pages, every bank,
+both channels and the unchanged grid spacing.
 
 ## Try the receiver
 
@@ -176,12 +210,18 @@ AA | command:u8 | payload length:u16 BE | payload | XOR(command through payload)
 A0 CAPS      version:u8, mode:u8, format:u8, coupling_mask:u8,
              rate:u32, samples_per_block:u16, range_mask:u16
 A1 STATE     version:u8, mode:u8, reason:u8, source:u8,
-             session:u32, config:u32, range:u8, coupling:u8, reserved:u16,
+             session:u32, config:u32, range:u8, coupling:u8, zero_q8:u16,
              next:u64, fpga_lost:u64, mcu_lost:u64, transport_faults:u32
 A2 DATA      version:u8, flags:u8, count:u16, session:u32, first:u64,
              sequence:u32, config:u32, samples[count], crc32:u32
 82 NAK       error:u8
 ```
+
+STATE bytes 14–15 hold the estimated raw ADC zero times 256, little-endian,
+for live analog DC only. Older firmware and unavailable references send
+zero. Older clients ignore these two bytes. DATA frames, playback and raw
+recordings are unchanged. The JSONL session header includes the optional
+`factoryZero` in raw counts. Manual overrides affect only the live display.
 
 Send CAPS first, then START with a fresh nonzero session ID, a supported
 range (0–9) and coupling (DC 0 or AC 1). Sources are analog 0 (default),

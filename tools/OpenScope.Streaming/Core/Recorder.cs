@@ -14,7 +14,7 @@ public sealed class Recorder
     public long QueueDrops { get; private set; }
     public Task Completion => writer;
 
-    public Recorder(string stem, uint session, int range, bool ac, int source, ulong? start = null)
+    public Recorder(string stem, uint session, int range, bool ac, int source, ulong? start = null, double? factoryZero = null)
     {
         RawPath = stem + ".u8";
         var utc = DateTimeOffset.UtcNow;
@@ -33,6 +33,7 @@ public sealed class Recorder
                 range,
                 ac,
                 source,
+                factoryZero,
                 format = "unsigned-8"
             });
             ulong? expected = start;

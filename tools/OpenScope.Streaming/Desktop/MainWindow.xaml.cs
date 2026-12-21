@@ -111,8 +111,15 @@ public partial class MainWindow : Window
         Footer.Text = string.Join("    ", new[] { l.AudioError, l.FileStatus }.Where(s => s.Length > 0));
         Hint.Text = l.Running ? $"Live  ·  {l.Throughput:N0} samples/s received" : "Waiting for stream";
         Block[] data;
-        lock (l.Gate) data = l.Trace.ToArray();
-        Draw(l.Running ? data : []);
+        uint session;
+        double? factoryZero;
+        lock (l.Gate)
+        {
+            data = l.Running ? l.Trace.ToArray() : [];
+            session = l.Session;
+            factoryZero = l.FactoryZero;
+        }
+        Draw(data, session, factoryZero);
     }
 
     uint referenceSession;
@@ -120,9 +127,10 @@ public partial class MainWindow : Window
 
     void SetZero(object sender, RoutedEventArgs e)
     {
-        if (link is not { Running: true } current || current.Session != referenceSession) return;
+        if (link is not { Running: true } current) return;
         lock (current.Gate)
         {
+            if (current.Session != referenceSession) return;
             // Require at least 100 ms of contiguous data. A railed input
             // cannot establish a useful ground reference.
             var mean = Ch1Scale.RecentMean(current.Trace.ToArray(), Wire.Rate / 10);
@@ -130,17 +138,11 @@ public partial class MainWindow : Window
         }
     }
 
-    Ch1Scale DrawScale(Block[] history, int w, int h)
+    Ch1Scale DrawScale(Block[] history, int w, int h, double? dcReference)
     {
         bool analog = Source.SelectedIndex == 0, ac = Coupling.SelectedIndex == 1;
-        uint session = link?.Session ?? 0;
-        if (session != referenceSession || history.Length == 0)
-        {
-            referenceSession = session;
-            dcZero = null;
-        }
         double? mean = analog ? Ch1Scale.RecentMean(history, ac ? 1 : Wire.Rate / 10) : null;
-        double? zero = ac ? mean : dcZero;
+        double? zero = ac ? mean : dcReference;
         var scale = new Ch1Scale(Ranges.SelectedIndex, zero ?? 127.5);
         DrawAxis(scale, analog, w, h);
         Rate.Text = Source.SelectedIndex == 3 ? "300 kS/s    ·    Test only" : "250 kS/s    ·    8-bit";
@@ -152,7 +154,8 @@ public partial class MainWindow : Window
         ZeroLine.Y1 = ZeroLine.Y2 = h * Ch1Scale.HeightFraction(scale.Zero);
         Reference.Text = !analog ? "Generated signal" :
             ac ? "AC · Relative to recent average" :
-            dcZero.HasValue ? "DC · Zero set for this session" : "DC · Apply 0 V to set the reference";
+            dcZero.HasValue ? "DC · Manual zero for this session" :
+            dcReference.HasValue ? "DC · Factory zero" : "DC · Apply 0 V to set the reference";
         return scale;
     }
 
@@ -189,16 +192,22 @@ public partial class MainWindow : Window
         GridLines.Data = grid;
     }
 
-    void Draw(Block[] history)
+    void Draw(Block[] history, uint session = 0, double? factoryZero = null)
     {
+        if (session != referenceSession || history.Length == 0)
+        {
+            referenceSession = session;
+            dcZero = null;
+        }
+        double? dcReference = history.Length > 0 ? dcZero ?? factoryZero : null;
         int w = (int)Plot.ActualWidth, h = (int)Plot.ActualHeight;
         if (w < 10 || h < 10) return;
-        var scale = DrawScale(history, w, h);
+        var scale = DrawScale(history, w, h, dcReference);
         if (history.Length == 0) { Trace.Data = null; return; }
-        DrawTrace(history, w, h, scale);
+        DrawTrace(history, w, h, scale, dcReference.HasValue);
     }
 
-    void DrawTrace(Block[] history, int w, int h, Ch1Scale scale)
+    void DrawTrace(Block[] history, int w, int h, Ch1Scale scale, bool hasDcReference)
     {
         int span = new[] { 500, 5000, 25000, 62500 }[SpanBox.SelectedIndex];
         if (Source.SelectedIndex == 3) span = span * 6 / 5;
@@ -239,9 +248,9 @@ public partial class MainWindow : Window
         if (Source.SelectedIndex == 0 && count > 0)
         {
             Readings.Text += $"     Vpp  {Ch1Scale.Format(scale.Span(max - min))}";
-            if (Coupling.SelectedIndex == 1 || dcZero.HasValue)
+            if (Coupling.SelectedIndex == 1 || hasDcReference)
             {
-                if (dcZero.HasValue)
+                if (hasDcReference)
                     Readings.Text += $"     Mean  {Ch1Scale.Format(scale.Millivolts((double)total / count))}";
                 Readings.Text += $"     Min  {Ch1Scale.Format(scale.Millivolts(min))}     Max  {Ch1Scale.Format(scale.Millivolts(max))}";
             }

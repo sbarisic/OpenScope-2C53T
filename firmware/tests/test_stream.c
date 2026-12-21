@@ -28,10 +28,12 @@ bool stream_usb_push(uint8_t *p, uint16_t n)
 }
 bool stream_hw_start(uint8_t r, uint8_t ac, bool pattern)
 {
-    assert(ac == 1 && r == 3 && pattern);
+    assert(ac <= 1 && r == 3 && (!pattern || ac == 1));
     tag = 0;
     return true;
 }
+static uint16_t zero_q8;
+uint16_t stream_hw_zero_q8(void) { return zero_q8; }
 void stream_hw_stop(void)
 {
     pending = false;
@@ -76,7 +78,20 @@ int main(int argc, char **argv)
     stream_enter();
     request(STR_CAPS, caps, 1);
     assert(size == 17 && bytes[1] == STR_CAPS_R && str_get(bytes + 8) == 250000);
+    /* Both legacy states and non-ADC/DC sessions leave bytes 14:15 zero. */
+    uint8_t dc[] = {100, 0, 0, 0, 3, 0, 0};
+    for (unsigned i = 0; i < 3; i++) {
+        dc[0]++;
+        dc[5] = i == 2;
+        zero_q8 = i ? 0x7ff0 : 0;
+        request(STR_START, dc, 7);
+        assert(size == 49 && bytes[5] == STR_LIVE);
+        assert(bytes[18] == (i == 1 ? 0xf0 : 0) && bytes[19] == (i == 1 ? 0x7f : 0));
+        request(STR_STOP, dc, 4);
+        assert(bytes[5] == STR_WAIT && !bytes[18] && !bytes[19]);
+    }
     request(STR_START, start, 7);
+    assert(!bytes[18] && !bytes[19]);
     assert(size == 49 && bytes[1] == STR_STATE && bytes[5] == STR_LIVE);
     sample();
     assert(size == 545);

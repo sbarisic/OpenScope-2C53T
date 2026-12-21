@@ -26,5 +26,6 @@ void stream_usb_stalled(void);
 bool stream_usb_push(uint8_t *p, uint16_t n);
 bool stream_hw_start(uint8_t range, uint8_t ac, bool pattern);
 void stream_hw_stop(void);
+uint16_t stream_hw_zero_q8(void);
 bool stream_hw_ready(void);
 bool stream_hw_read(uint16_t *tag, uint8_t *samples);

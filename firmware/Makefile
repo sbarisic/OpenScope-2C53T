@@ -671,6 +671,11 @@ $(BUILD_DIR)/test_scope_cursor_scaled: tests/test_scope_cursor.c src/ui/scope_cu
 # MOVE with the measured tables (a constant cannot depend on a code or a range),
 # and where there is no calibration there must be no unit. Includes four
 # negative controls, among them the historical constants transcribed verbatim.
+.PHONY: test-scope-zero
+test-scope-zero: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/drivers tests/test_scope_zero.c -o $(BUILD_DIR)/test_scope_zero
+	$(BUILD_DIR)/test_scope_zero
+
 .PHONY: test-scope-vertical
 test-scope-vertical: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/drivers tests/test_scope_vertical.c src/ui/scope_state.c src/ui/scope_layout.c -o $(BUILD_DIR)/test_scope_vertical

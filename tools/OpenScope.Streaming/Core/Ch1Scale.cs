@@ -2,7 +2,7 @@ namespace OpenScope.Streaming;
 
 // Same order and BNC-referred gain as firmware/src/ui/scope_cal.c.
 // This is a shared slope calibration. The hardware offset varies by unit,
-// range and reference setting, and isn't sent in the v1 USB protocol.
+// range and reference setting. STATE can supply the DC zero separately.
 public readonly record struct Ch1Scale(int Range, double Zero)
 {
     static readonly double[] MillivoltsPerCode =

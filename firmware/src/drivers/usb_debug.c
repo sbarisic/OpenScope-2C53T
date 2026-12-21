@@ -3547,6 +3547,12 @@ static void cmd_fpga_scope_graticule(const char *args)
                          (unsigned)ss->ch2.vdiv_idx, l2,
                          scope_cal_true_scale_ok(2u, ss->ch2.vdiv_idx)
                              ? "" : "(no cal -> autofit)");
+#ifdef CH1_STREAM
+        uint16_t z1 = fpga_factory_zero_q8(0), z2 = fpga_factory_zero_q8(1);
+        usb_debug_printf("  factory raw zero Q8 (0=inactive): CH1 %u CH2 %u\r\n",
+                         (unsigned)z1, (unsigned)z2);
+        if (z1 && z2) return;
+#endif
         if (ss->graticule == GRATICULE_TRUE)
             usb_send_str("  center the baseline first: `fpga scope center`\r\n");
     }

@@ -677,6 +677,10 @@ static void trace_map_prep(trace_map_t *a, const volatile uint8_t *buf,
     if (mode != GRATICULE_AUTO && !scope_cal_true_scale_ok(mask_ch + 1, range))
         mode = GRATICULE_AUTO;
     *a = trace_map_make(mode, y_top, y_bot, SCOPE_H, mn, mx, fr);
+#ifdef CH1_STREAM
+    if (mode == GRATICULE_TRUE && mask_ch >= 0)
+        trace_map_zero(a, fpga_factory_zero_q8((uint8_t)mask_ch), (int)FPGA_ADC_OFFSET);
+#endif
 }
 
 /* Cursors use the scale of the band that was actually drawn. */
@@ -1083,8 +1087,8 @@ void draw_demo_waveform(uint32_t frame)
     /*
      * If FPGA has delivered real ADC data, render from the sample buffers.
      * Each buffer holds 512 samples (normal mode) as unsigned 8-bit values
-     * centered around 128 (after ADC offset calibration).
-     * We map the 0-255 range into the waveform display area.
+     * with the MCU offset already applied. trace_map_prep uses the
+     * same record coordinates for the zero line and trigger marker.
      */
     if (fpga_data_ready()) {
         /* Latch: once we've ever seen real ADC data, disable the
@@ -1835,14 +1839,27 @@ static void xy_line_persist(int x0, int y0, int x1, int y1)
 static bool     xy_on;          /* the last scope frame was X-Y */
 static bool     xy_reseed;      /* entered: start the servo from the saved codes */
 static uint16_t xy_saved1, xy_saved2;
+#ifdef CH1_STREAM
+static bool xy_factory1, xy_factory2;
+#endif
 
 void scope_xy_note_view(bool xy)
 {
     if (xy && !xy_on) {
         xy_saved1 = scope_trigger_dac_last();
         xy_saved2 = scope_trigger_ch2_last();
+#ifdef CH1_STREAM
+        xy_factory1 = fpga_factory_zero_q8(0) != 0;
+        xy_factory2 = fpga_factory_zero_q8(1) != 0;
+#endif
         xy_reseed = true;
     } else if (!xy && xy_on) {
+#ifdef CH1_STREAM
+        /* The range or bank can change during X-Y. Restore the current
+         * midpoint on calibrated inputs, preserving manual overrides. */
+        if (xy_factory1) xy_saved1 = fpga_factory_zero_code(0);
+        if (xy_factory2) xy_saved2 = fpga_factory_zero_code(1);
+#endif
         if (xy_saved1 != 0u) scope_trigger_dac_raw(xy_saved1);
         if (xy_saved2 != 0u) scope_trigger_ch2_raw(xy_saved2);
     }

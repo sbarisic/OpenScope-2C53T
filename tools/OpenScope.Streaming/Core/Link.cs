@@ -19,6 +19,15 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
     public long Received, Missing, Bad, PatternErrors;
     public volatile int Throughput;
     public uint Session => id;
+    volatile ushort zeroQ8;
+    public double? FactoryZero
+    {
+        get
+        {
+            ushort q = zeroQ8;
+            return q == 0 ? null : q / 256.0;
+        }
+    }
     public AudioMonitor? Monitor;
     public readonly object Gate = new();
     public readonly Queue<Block> Trace = new();
@@ -54,7 +63,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
         lock (Gate)
         {
             if (!Running || session != id || Writer != null || !closing.IsCompleted) return;
-            Writer = new(stem, id, range, coupling != 0, source, next);
+            Writer = new(stem, id, range, coupling != 0, source, next, FactoryZero);
             FileStatus = Writer.RawPath;
         }
     }
@@ -102,12 +111,17 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
 
     bool Receive(Stream port, CancellationToken token)
     {
-        id = (uint)Random.Shared.Next(1, int.MaxValue);
+        lock (Gate)
+        {
+            id = (uint)Random.Shared.Next(1, int.MaxValue);
+            zeroQ8 = 0;
+            Trace.Clear();
+            next = 0;
+        }
         var timeline = new Timeline(id);
         var parser = new FrameReader();
         var input = new byte[16384];
         Monitor = new();
-        lock (Gate) { Trace.Clear(); next = 0; }
         Received = Missing = Bad = PatternErrors = 0;
         Throughput = 0;
         IDisposable? sound = null;
@@ -143,7 +157,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                 started = true;
                 Send(Wire.Start);
             }
-            else if (cmd == Wire.State && p[0] == 1 && ReadUInt32LittleEndian(p.AsSpan(4)) == id)
+            else if (cmd == Wire.State && started && p[0] == 1 && ReadUInt32LittleEndian(p.AsSpan(4)) == id)
             {
                 if (p[1] != 2)
                 {
@@ -162,8 +176,15 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                     _ = CloseFile(p[2] > 1 ? "Interrupted" : Status, final);
                     return;
                 }
-                if (p[12] != range || p[13] != coupling || p[3] != source)
+                if (ReadUInt32LittleEndian(p.AsSpan(8)) != id ||
+                    p[12] != range || p[13] != coupling || p[3] != source)
                     throw new InvalidDataException("Input settings mismatch");
+                // V1 STATE used to reserve both bytes as zero. A factory
+                // midpoint can be at most half a DAC step below raw 128.
+                // Minimum odd span 1201 gives round(100 * 256 / 1201) = 21.
+                ushort q = ReadUInt16LittleEndian(p.AsSpan(14));
+                zeroQ8 = source == 0 && coupling == 0 && q is >= 32747 and <= 32768
+                    ? q : (ushort)0;
                 if (!Running)
                 {
                     Status = source == 0 ? "Monitoring CH1" : "Test pattern";
@@ -226,6 +247,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
         finally
         {
             Running = false;
+            zeroQ8 = 0;
             sound?.Dispose();
         }
     }

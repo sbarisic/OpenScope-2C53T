@@ -10,6 +10,7 @@ public sealed class SessionTests
     sealed class FakeScope : IMonitor
     {
         public int Opens, Starts;
+        public volatile ushort ZeroQ8;
         public volatile bool PullCable, PressOk, WrongDevice;
         public int SettleMs => 0;
         public Stream Open()
@@ -39,7 +40,8 @@ public sealed class SessionTests
                     state[0] = 1; state[1] = 2;
                     data.AsSpan(4, 4).CopyTo(state.AsSpan(4));
                     data.AsSpan(4, 4).CopyTo(state.AsSpan(8));
-                    state[12] = data[8]; state[13] = data[9];
+                    state[12] = data[8]; state[13] = data[9]; state[3] = data[10];
+                    WriteUInt16LittleEndian(state.AsSpan(14), owner.ZeroQ8);
                 }
                 if (data[1] == Wire.Stop) state[1] = 1;
                 frames.Enqueue(Wire.Wrap(Wire.State, state));
@@ -84,6 +86,33 @@ public sealed class SessionTests
         Assert.Fail("Timed out waiting for a session transition.");
     }
 
+    [Theory]
+    [InlineData(0, 0, 32768, 128.0)]
+    [InlineData(0, 0, 32752, 127.9375)]
+    [InlineData(0, 0, 0, null)]
+    [InlineData(0, 0, 32746, null)]
+    [InlineData(0, 0, 32769, null)]
+    [InlineData(1, 0, 32768, null)]
+    [InlineData(0, 1, 32768, null)]
+    public async Task FactoryZeroIsOptionalAndDcOnly(byte ac, byte source, ushort q, double? expected)
+    {
+        var scope = new FakeScope { ZeroQ8 = q };
+        var link = new Link(scope, 3, ac, source);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var job = Task.Run(() => link.Run(cancel.Token));
+        try
+        {
+            await Until(() => link.Running);
+            Assert.Equal(expected, link.FactoryZero);
+        }
+        finally
+        {
+            cancel.Cancel();
+            await job;
+        }
+        Assert.Null(link.FactoryZero);
+    }
+
     [Fact]
     public async Task RecordingFailureLeavesMonitoringRunning()
     {
@@ -117,8 +146,8 @@ public sealed class SessionTests
     [Fact]
     public async Task ReconnectOnlyRestartsMonitoring()
     {
-        var scope = new FakeScope();
-        var link = new Link(scope, 3, 1, 0);
+        var scope = new FakeScope { ZeroQ8 = 32752 };
+        var link = new Link(scope, 3, 0, 0);
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var job = Task.Run(() => link.Run(cancel.Token));
         string stem = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
@@ -134,9 +163,14 @@ public sealed class SessionTests
             await Until(() => !link.Running && link.FileStatus.StartsWith("Interrupted"));
             await Until(() => link.Status.Contains("Wrong device"));
             Assert.Equal(1, scope.Starts);
+            Assert.Null(link.FactoryZero);
+            scope.ZeroQ8 = 0;
             scope.WrongDevice = false;
             await Until(() => link.Running && link.Received > 0 && link.Session != original);
             Assert.Null(link.Writer);
+            Assert.Null(link.FactoryZero);
+            using var header = System.Text.Json.JsonDocument.Parse(File.ReadLines(stem + ".jsonl").First());
+            Assert.Equal(127.9375, header.RootElement.GetProperty("factoryZero").GetDouble());
             Assert.True(new FileInfo(stem + ".u8").Length > 0);
             Assert.Contains("Interrupted", File.ReadLines(stem + ".jsonl").Last());
             Assert.Contains("No speaker", link.AudioError);

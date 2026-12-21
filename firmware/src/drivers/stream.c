@@ -111,6 +111,9 @@ static void state(uint8_t reason)
     str_put(p + 8, view.session, 4);
     p[12] = view.range;
     p[13] = view.ac;
+    /* V1 reserved bytes. ADC stream bypasses the MCU record offset. */
+    if (view.mode == STR_LIVE && !source && !view.ac)
+        str_put(p + 14, stream_hw_zero_q8(), 2);
     str_put(p + 16, next_sample, 8);
     str_put(p + 24, fpga_lost, 8);
     str_put(p + 32, host_lost, 8);

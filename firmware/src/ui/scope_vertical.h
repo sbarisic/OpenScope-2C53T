@@ -9,7 +9,7 @@
 
 typedef enum {
     GRATICULE_AUTO,       /* fit the sample span to the band */
-    GRATICULE_TRUE,       /* fixed slope, ADC code 128 at the center */
+    GRATICULE_TRUE,       /* fixed slope, factory zero or record code 128 */
     GRATICULE_CENTERED    /* fixed slope, center the visible signal */
 } scope_graticule_t;
 
@@ -34,14 +34,21 @@ static inline trace_map_t trace_map_make(scope_graticule_t mode, int top, int bo
         a.h = bot - top - 3;
         if (a.h < 4) a.h = 4;
     } else {
-        /* Centering changes only the intercept. The MCU record includes
-         * a front-end offset, so this midpoint is not a calibrated 0 V. */
+        /* A floating midpoint is for viewing differences only. TRUE
+         * starts at the legacy origin until a factory zero is supplied. */
         a.origin_y = (top + bot) / 2;
         a.origin_q8 = mode == GRATICULE_TRUE ? 128 * 256 : (lo + hi) / 2;
         a.span = 256 * 256;
         a.h = plot_h;
     }
     return a;
+}
+
+/* Only the intercept changes. USB samples are raw, but the normal
+ * scope record already includes FPGA_ADC_OFFSET, in whole counts. */
+static inline void trace_map_zero(trace_map_t *a, uint16_t raw_q8, int offset)
+{
+    if (raw_q8) a->origin_q8 = raw_q8 + offset * 256;
 }
 
 static inline int16_t trace_y_fine(const trace_map_t *a, int value_q8)
