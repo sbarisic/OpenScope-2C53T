@@ -21,7 +21,12 @@ uint8_t scope_strip_preset_cycle(void)
 
 const char *scope_strip_preset_name(uint8_t p)
 {
-    static const char *const names[SCOPE_STRIP_PRESET_COUNT] = { "Basic", "Levels", "Timing" };
+    static const char *const names[SCOPE_STRIP_PRESET_COUNT] = {
+        "Basic", "Levels", "Timing",
+#ifdef CH1_STREAM
+        "DC Levels",
+#endif
+    };
     return (p < SCOPE_STRIP_PRESET_COUNT) ? names[p] : "?";
 }
 
@@ -218,7 +223,7 @@ void scope_strip_cells(uint8_t preset, const scope_strip_input_t *in,
             [SCOPE_STRIP_LEVELS] = { "+Pk", "-Pk", "Vpp", "Vrms" },
             [SCOPE_STRIP_TIMING] = { "Freq", "Per", "Rise", "Fall" },
         };
-        if (preset >= SCOPE_STRIP_PRESET_COUNT) preset = SCOPE_STRIP_BASIC;
+        if (preset > SCOPE_STRIP_TIMING) preset = SCOPE_STRIP_BASIC;
         for (int i = 0; i < SCOPE_STRIP_CELLS; i++) {
             if (strcmp(lbl[preset][i], "Vpp") == 0)
                 amplitude(&out[i], "Vpp", in, (float)in->m.pp);
@@ -253,6 +258,51 @@ void scope_strip_cells(uint8_t preset, const scope_strip_input_t *in,
         break;
     }
 }
+
+#ifdef CH1_STREAM
+/* Leave a two-pixel gutter after each DC value. Max, Min and Avg also
+ * need room for a minus sign. Widths sum to 308 after the channel badge. */
+uint16_t scope_strip_dc_width(unsigned i)
+{
+    static const uint8_t widths[SCOPE_DC_CELLS] = {63, 59, 65, 60, 61};
+    return widths[i];
+}
+
+static void dc_volts(char *b, unsigned n, float v)
+{
+    /* Keep millivolts below 100 mV. Above that the compact -.999V
+     * spelling fits even the longest signed values in font_small. */
+    const float mag = fabsf(v);
+    const char *sign = v <= -0.0005f ? "-" : "";
+    if (mag >= 0.0995f && mag < 0.9995f) {
+        snprintf(b, n, "%s.%03uV", sign, (unsigned)(mag * 1000.0f + 0.5f));
+    } else {
+        if (*sign) { *b++ = '-'; --n; }
+        scope_fmt_volts(b, n, mag);
+    }
+}
+
+void scope_strip_dc_cells(const scope_strip_input_t *in,
+                          scope_strip_cell_t out[SCOPE_DC_CELLS])
+{
+    static const char *const labels[] = {"Max", "Min", "Avg", "Vpp", "RMS"};
+    const scope_dc_t *d = &in->dc;
+    const float volts[] = {d->max, d->min, d->avg, d->pp, d->rms};
+    for (unsigned i = 0; i < SCOPE_DC_CELLS; ++i) {
+        scope_strip_cell_t *c = &out[i];
+        na(c, labels[i]);
+        if (!in->have) continue;
+        if (d->ac || d->no_ref || d->clipped) {
+            c->tone = SCOPE_STRIP_TONE_CLIP;
+            snprintf(c->value, sizeof c->value, "%s",
+                     d->ac ? "AC" : d->no_ref ? "no ref" : "clip");
+        } else if (!(d->peak && (i == 2 || i == 4))) {
+            val(c, labels[i]);
+            dc_volts(c->value, sizeof c->value, volts[i]);
+        }
+    }
+}
+#endif
 
 /* ── drawing ────────────────────────────────────────────────────────── */
 
@@ -291,10 +341,27 @@ void scope_strip_draw_row(uint8_t ch, const scope_strip_input_t *in,
         return;
     }
 
-    scope_strip_cell_t c[SCOPE_STRIP_CELLS];
-    scope_strip_cells(g_preset, in, c);
+    scope_strip_cell_t c[SCOPE_STRIP_CELLS + 1];
+    bool compact = false;
+#ifdef CH1_STREAM
+    if (g_preset == SCOPE_STRIP_DC) {
+        scope_strip_dc_cells(in, c);
+        /* A mask owns the right half of CH2. Keep two full-size cells
+         * there, so the first two numbers still meet the mask edge. */
+        compact = cells == SCOPE_STRIP_CELLS;
+        if (compact) cells = SCOPE_DC_CELLS;
+    } else
+#endif
+    {
+        scope_strip_cells(g_preset, in, c);
+    }
+    const uint16_t pad = compact ? 2 : CELL_PAD_R;
+    uint16_t x = SCOPE_STRIP_CELL_X0;
     for (uint8_t i = 0; i < cells; i++) {
-        const uint16_t x = (uint16_t)(SCOPE_STRIP_CELL_X0 + i * SCOPE_STRIP_CELL_W);
+        uint16_t width = SCOPE_STRIP_CELL_W;
+#ifdef CH1_STREAM
+        if (compact) width = scope_strip_dc_width(i);
+#endif
         const uint16_t vc = (c[i].tone == SCOPE_STRIP_TONE_CLIP ||
                              c[i].tone == SCOPE_STRIP_TONE_FS_LOW) ? th->warning
                           : (c[i].tone == SCOPE_STRIP_TONE_NA)   ? th->text_secondary : cc;
@@ -304,9 +371,9 @@ void scope_strip_draw_row(uint8_t ch, const scope_strip_input_t *in,
         font_draw_string_box(x, y, (uint16_t)(CELL_PAD_L + lw), c[i].label,
                              th->text_secondary, bg, &font_small, FONT_ALIGN_RIGHT);
         font_draw_string_box((uint16_t)(x + CELL_PAD_L + lw), y,
-                             (uint16_t)(SCOPE_STRIP_CELL_W - CELL_PAD_L - lw - CELL_PAD_R),
+                             (uint16_t)(width - CELL_PAD_L - lw - pad),
                              c[i].value, vc, bg, &font_small, FONT_ALIGN_RIGHT);
-        lcd_fill_rect((uint16_t)(x + SCOPE_STRIP_CELL_W - CELL_PAD_R), y,
-                      CELL_PAD_R, SCOPE_STRIP_ROW_H, bg);
+        lcd_fill_rect((uint16_t)(x + width - pad), y, pad, SCOPE_STRIP_ROW_H, bg);
+        x += width;
     }
 }

@@ -548,10 +548,29 @@ static void strip_gather(const scope_state_t *ss, uint8_t ch, scope_strip_input_
     in->enabled = c->enabled;
     if (!c->enabled)
         return;
+    in->k = scope_cal_volts_per_count((uint8_t)(ch + 1u), c->vdiv_idx);
+#ifdef CH1_STREAM
+    if (scope_strip_preset_get() == SCOPE_STRIP_DC) {
+        if (!fpga_data_ready() || !buf) return;
+        /* Use one coherent record, including the fractional plane when
+         * averaging. A failed retry leaves the row blank for this frame. */
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            uint32_t gen = fpga_acq_frame_generation();
+            if (gen & 1u) continue;
+            bool ok = scope_dc_measure(&in->dc, buf, fpga_acq_frac(buf), FPGA_ADC_BUF_SIZE,
+                                       fpga_factory_zero_q8(ch), (int)FPGA_ADC_OFFSET, in->k,
+                                       c->coupling == COUPLING_DC, fpga_acq_record_peak());
+            if (gen == fpga_acq_frame_generation()) {
+                in->have = ok;
+                break;
+            }
+        }
+        return;
+    }
+#endif
     in->peak = fpga_acq_record_peak();
     in->have = measure_live_channel(buf, &in->m);
     in->peak = in->peak || fpga_acq_record_peak();   /* either side of the pass */
-    in->k  = scope_cal_volts_per_count((uint8_t)(ch + 1u), c->vdiv_idx);
     /* timebase_idx IS the reg-0x01 code; status_bar.c reads it the same way. */
     in->fs = scope_timebase_sample_rate(ss->timebase_idx);
     in->hz = strip_freq(ch, in->have && !in->peak, buf, in->fs, &in->fs_low);

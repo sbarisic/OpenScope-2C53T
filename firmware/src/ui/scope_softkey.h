@@ -63,7 +63,7 @@ void    scope_key_trig_slope(void);  /* CH1 ^ -> CH1 v -> CH2 ^ -> CH2 v (source
 void    scope_key_trig_50(void);     /* level to the middle of the CH1 record */
 void    scope_key_cursors(void);     /* Off -> Time -> Volt -> Both */
 void    scope_key_mask(void);        /* teach / cancel / clear */
-void    scope_key_readout(void);     /* measurement strip preset: Basic -> Levels -> Timing */
+void    scope_key_readout(void);     /* measurement strip preset: Basic -> Levels -> Timing -> DC Levels (stream) */
 void    scope_key_view(void);        /* next view */
 void    scope_key_fft_window(void);  /* next FFT window */
 bool    scope_key_acq_supported(void);   /* this build's FPGA has the modes below */

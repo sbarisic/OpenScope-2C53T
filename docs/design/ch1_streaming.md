@@ -72,6 +72,34 @@ to measure the residual error on a particular unit. The host regression
 `make -C firmware test-scope-zero` checks synthetic pages, every bank,
 both channels and the unchanged grid spacing.
 
+## DC Levels on the scope
+
+In the time view, press **SELECT** (Measure), then **TRIGGER** (Readout)
+until **DC Levels** appears. Starting on Basic takes three presses. The
+preset resets to Basic on reboot. The scope shows one row per enabled
+channel. Use DC coupling and match the probe setting to the physical probe.
+
+| Field | Reading |
+| --- | --- |
+| Max | Highest signed voltage relative to factory zero |
+| Min | Lowest signed voltage relative to factory zero |
+| Avg | Mean voltage, useful for the DC output of a supply |
+| Vpp | Max minus Min, including noise and spikes |
+| RMS | Root mean square including the DC component |
+
+Each row uses the full capture after skipping the known bad first sample.
+The measurement uses the recorded fractional counts when averaging is on.
+Peak detect skips the first pair and leaves Avg and RMS blank because the
+pairs retain only extremes. A mask uses the last three fields of CH2.
+Levels still measures deviations from the mean and uses trimmed extremes,
+so its Vpp can be smaller. A reading of `.400V` means 400 mV.
+
+`clip` means samples reached a converter rail. Increase volts per division.
+`AC` indicates the input lacks DC coupling. `no ref` means the factory zero
+or voltage scale is unavailable. The grid zoom and position do not affect
+the measurements. Run `make -C firmware test-dc-levels` for the signal,
+font width and softkey checks.
+
 ## Try the receiver
 
 1. On a device already running the streaming guest, choose Settings → USB Streaming.

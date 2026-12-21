@@ -13,10 +13,10 @@
  *   Levels  +Pk   -Pk   Vpp   Vrms
  *   Timing  Freq  Per   Rise  Fall
  *
- * Levels are peaks ABOUT THE MEAN, not Max/Min/Mean: the calibration is
- * gain only, with no 0 V reference (scope_cal.h, F44), so an absolute level
- * in volts would be a confident wrong number. +Pk + -Pk is the Vpp beside
- * them by construction (scope_measure.h, lo/hi_robust).
+ *   DC Levels  Max  Min  Avg  Vpp  RMS  (guest-stream, five compact cells)
+ *
+ * Levels stays relative to the mean. DC Levels uses the factory zero,
+ * untrimmed extrema and total RMS including the DC component.
  *
  * This module only FORMATS and DRAWS. The caller (scope_ui.c) measures the
  * records and runs the frequency estimator, so the formatting can be tested
@@ -30,11 +30,17 @@
 #include "scope_measure.h"
 #include "scope_geom.h"
 #include "theme.h"
+#ifdef CH1_STREAM
+#include "scope_dc.h"
+#endif
 
 typedef enum {
     SCOPE_STRIP_BASIC = 0,
     SCOPE_STRIP_LEVELS,
     SCOPE_STRIP_TIMING,
+#ifdef CH1_STREAM
+    SCOPE_STRIP_DC,
+#endif
     SCOPE_STRIP_PRESET_COUNT
 } scope_strip_preset_t;
 
@@ -64,6 +70,9 @@ typedef struct {
     bool  enabled;                /* channel on */
     bool  have;                   /* a live record was measured (m is valid) */
     scope_measure_t m;
+#ifdef CH1_STREAM
+    scope_dc_t dc;
+#endif
     float k;                      /* volts per count; 0 = show ADC counts */
     float hz;                     /* spectral estimate (held); 0 = none */
     float fs;                     /* sample rate of the code in force; 0 = unmeasured */
@@ -76,11 +85,18 @@ typedef struct {
 uint8_t     scope_strip_preset_get(void);
 void        scope_strip_preset_set(uint8_t p);
 uint8_t     scope_strip_preset_cycle(void);       /* returns the new preset */
-const char *scope_strip_preset_name(uint8_t p);   /* "Basic", "Levels", "Timing" */
+const char *scope_strip_preset_name(uint8_t p);
 
 /* Format one row's four cells for a preset. Pure: no LCD, no globals. */
 void scope_strip_cells(uint8_t preset, const scope_strip_input_t *in,
                        scope_strip_cell_t out[SCOPE_STRIP_CELLS]);
+
+#ifdef CH1_STREAM
+#define SCOPE_DC_CELLS 5
+void scope_strip_dc_cells(const scope_strip_input_t *in,
+                          scope_strip_cell_t out[SCOPE_DC_CELLS]);
+uint16_t scope_strip_dc_width(unsigned i);
+#endif
 
 /* True if a label and value fit one cell in font_small with the padding
  * scope_strip_draw_row() uses. The host test runs every preset over

@@ -952,6 +952,16 @@ $(BUILD_DIR)/test_scope_strip: tests/test_scope_strip.c src/ui/scope_strip.c src
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts -Isrc/drivers \
 	    $< src/ui/scope_strip.c src/fonts/font.c src/fonts/font_small.c -lm -o $@
 
+.PHONY: test-dc-levels
+test-dc-levels: | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -DCH1_STREAM -Isrc/ui -Isrc/fonts -Isrc/drivers -Isrc/dsp \
+	    tests/test_scope_strip.c src/ui/scope_strip.c src/fonts/font.c src/fonts/font_small.c -lm -o $(BUILD_DIR)/test_dc_levels
+	$(BUILD_DIR)/test_dc_levels
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -DFEATURE_FFT -DCH1_STREAM -Isrc/ui -Isrc/fonts -Isrc/drivers -Isrc/dsp \
+	    tests/test_scope_softkey.c src/ui/scope_softkey.c src/ui/scope_strip.c src/ui/softkey.c src/ui/scope_state.c \
+	    src/ui/scope_layout.c src/ui/theme.c src/fonts/font.c src/fonts/font_small.c src/fonts/font_medium.c -lm -o $(BUILD_DIR)/test_dc_keys
+	$(BUILD_DIR)/test_dc_keys
+
 .PHONY: test-scope-strip
 test-scope-strip: $(BUILD_DIR)/test_scope_strip
 	$<

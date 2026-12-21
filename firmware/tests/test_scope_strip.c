@@ -37,8 +37,76 @@ static void expect(const char *got, const char *want, const char *what)
     CHECK(strcmp(got, want) == 0, "%s: got \"%s\", want \"%s\"", what, got, want);
 }
 
+#ifdef CH1_STREAM
+static void check_dc(void)
+{
+    scope_strip_input_t in = { .enabled = true };
+    scope_strip_cell_t c[SCOPE_DC_CELLS];
+    scope_strip_preset_set(SCOPE_STRIP_DC);
+    expect(scope_strip_preset_name(scope_strip_preset_get()), "DC Levels", "preset");
+    scope_strip_dc_cells(&in, c);
+    for (unsigned i = 0; i < SCOPE_DC_CELLS; ++i) expect(c[i].value, "--", "no capture");
+
+    /* One defective head sample, then a 4 V signal with 0.4 Vpp ripple. */
+    uint8_t s[] = {0, 195, 205, 195, 205};
+    scope_dc_t *d = &in.dc;
+    in.have = scope_dc_measure(d, s, NULL, 5, 32768, -28, 0.04f, true, false);
+    CHECK(in.have && !d->clipped, "ignored record head caused clipping");
+    CHECK(fabsf(d->rms - sqrtf(16.04f)) < 0.00001f, "total RMS %g", d->rms);
+    scope_strip_dc_cells(&in, c);
+    const char *want[] = {"4.20V", "3.80V", "4.00V", ".400V", "4.00V"};
+    for (unsigned i = 0; i < SCOPE_DC_CELLS; ++i) expect(c[i].value, want[i], c[i].label);
+
+    uint8_t neg[] = {0, 60, 60, 60};
+    int8_t frac[] = {0, -16, -80, 48};
+    scope_dc_measure(d, neg, frac, 4, 32752, -28, 0.1f, true, false);
+    CHECK(fabsf(d->max + 3.975f) < 0.00001f && fabsf(d->min + 4.025f) < 0.00001f &&
+          fabsf(d->avg + 4.0f) < 0.00001f && fabsf(d->pp - 0.05f) < 0.00001f,
+          "negative offset and fractional extrema");
+    scope_strip_dc_cells(&in, c);
+    expect(c[2].value, "-4.00V", "negative DC");
+    expect(c[4].value, "4.00V", "negative RMS");
+    uint8_t spike[] = {0, 227, 100, 100, 100, 180};
+    scope_dc_measure(d, spike, NULL, 6, 32768, -28, 0.01f, true, true);
+    scope_strip_dc_cells(&in, c);
+    expect(c[0].value, ".800V", "peak pair max");
+    expect(c[2].value, "--", "peak pairs have no average");
+    expect(c[4].value, "--", "peak pairs have no RMS");
+    for (int i = 0; i < 5; ++i) {
+        spike[1] = i == 0 ? 3 : 227;
+        scope_dc_measure(d, spike, NULL, 6, i == 2 ? 0 : 32768, -28,
+                         i == 3 ? 0 : 0.01f, i != 4, false);
+        scope_strip_dc_cells(&in, c);
+        for (unsigned j = 0; j < SCOPE_DC_CELLS; ++j)
+            expect(c[j].value, i < 2 ? "clip" : i == 4 ? "AC" : "no ref", "guard");
+    }
+    /* Every quantity must fit in the real small font, including signs,
+     * decade boundaries, and a 10x probe on the largest range. */
+    unsigned width = SCOPE_STRIP_CELL_X0;
+    for (unsigned i = 0; i < SCOPE_DC_CELLS; ++i) width += scope_strip_dc_width(i);
+    CHECK(width == LCD_WIDTH, "DC row width %u", width);
+    float vals[] = {-888, -88.8f, -8.88f, -0.888f, -0.088f, -0.0001f, 0,
+                    0.088f, 0.0995f, 0.888f, 0.9995f, 8.88f, 88.8f, 888};
+    for (unsigned j = 0; j < sizeof vals / sizeof vals[0]; ++j) {
+        float v = vals[j];
+        *d = (scope_dc_t){ .max=v, .min=v, .avg=v, .pp=fabsf(v), .rms=fabsf(v) };
+        scope_strip_dc_cells(&in, c);
+        for (unsigned i = 0; i < SCOPE_DC_CELLS; ++i) {
+            unsigned w = font_string_width(c[i].label, &font_small) +
+                         font_string_width(c[i].value, &font_small) + 5;
+            CHECK(w <= scope_strip_dc_width(i), "%s %s needs %u px", c[i].label, c[i].value, w);
+            if (v == -0.0001f) expect(c[i].value, "0mV", "no negative zero");
+        }
+    }
+    scope_strip_preset_set(0);
+}
+#endif
+
 int main(void)
 {
+#ifdef CH1_STREAM
+    check_dc();
+#endif
     char b[SCOPE_STRIP_TXT];
 
     /* 4. formatter edges */
@@ -86,7 +154,7 @@ int main(void)
     static const uint8_t pps[][2] = { {128,128}, {0,255}, {1,254}, {120,135}, {10,250} };
     unsigned cells = 0;
 
-    for (uint8_t p = 0; p < SCOPE_STRIP_PRESET_COUNT; p++)
+    for (uint8_t p = 0; p <= SCOPE_STRIP_TIMING; p++)
     for (unsigned ki = 0; ki < sizeof ks / sizeof ks[0]; ki++)
     for (unsigned hi = 0; hi < sizeof hzs / sizeof hzs[0]; hi++)
     for (unsigned fi = 0; fi < sizeof fss / sizeof fss[0]; fi++)
