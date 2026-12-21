@@ -322,6 +322,7 @@ void scope_channel_key(uint8_t ch, char *pb, size_t n)
     scope_state_t *ss = scope_state_get();
     channel_state_t *c = ch ? &ss->ch2 : &ss->ch1;
     channel_state_t *o = ch ? &ss->ch1 : &ss->ch2;
+    const bool was_enabled = c->enabled;
 
     if (!c->enabled) {
         c->enabled = true;
@@ -338,4 +339,6 @@ void scope_channel_key(uint8_t ch, char *pb, size_t n)
         open_menu(SCOPE_MENU_CHANNEL);
         snprintf(pb, n, "CH%u selected", (unsigned)ch + 1u);
     }
+    if (c->enabled != was_enabled)
+        scope_key_apply_channels(scope_channel_mask(ss));
 }

@@ -525,10 +525,15 @@ void scope_key_trig_slope(void)
     scope_show_popup(pb);
 }
 
-/* A channel switched off cannot stay the trigger source: move it to the
- * other channel if that one is on (U01). */
-static void trig_source_follow_channels(void)
+/* Stock 0x0802E202 selects the analog paths on PC2:PC1. With CH1 alone
+ * (11) both ADCs see CH1 until we drive 10 for dual input. Apply the
+ * pins before following the trigger source, without rearming the FPGA
+ * or touching the range relays. See fpga_set_channel_mask for bench data. */
+void scope_key_apply_channels(uint8_t mask)
 {
+    fpga_set_channel_mask(mask);
+
+    /* A disabled channel cannot stay the trigger source if the other is on. */
     scope_state_t *ss = scope_state_get();
     const bool src2 = (ss->trigger.source == TRIG_SRC_CH2);
     if (src2 && !ss->ch2.enabled && ss->ch1.enabled)      (void)trig_source_to(0);
@@ -880,7 +885,6 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     case BTN_CH1:
         if (current_mode == MODE_OSCILLOSCOPE) {
             scope_channel_key(0, pb, sizeof(pb));
-            trig_source_follow_channels();
             popup_and_redraw(dq, pb);
         } else {
             send_cmd(dq, cmd);
@@ -890,7 +894,6 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     case BTN_CH2:
         if (current_mode == MODE_OSCILLOSCOPE) {
             scope_channel_key(1, pb, sizeof(pb));
-            trig_source_follow_channels();
             popup_and_redraw(dq, pb);
         } else {
             send_cmd(dq, cmd);

@@ -168,6 +168,14 @@ typedef struct {
     uint8_t         trig_x_tb;
 } scope_state_t;
 
+/* Stock channel selection (ms[0x14]): bit 0 = CH1, bit 1 = CH2. With
+ * both traces hidden, keep the same CH1 route as startup and scope reinit. */
+static inline uint8_t scope_channel_mask(const scope_state_t *ss)
+{
+    uint8_t mask = (ss->ch1.enabled ? 1u : 0u) | (ss->ch2.enabled ? 2u : 0u);
+    return mask ? mask : 1u;
+}
+
 /* The trigger's column at the timebase now selected, and its setter, which
  * clamps to what this build can do (scope_ui.c). */
 int32_t scope_trig_x(void);

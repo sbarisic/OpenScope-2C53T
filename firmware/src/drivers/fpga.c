@@ -1652,16 +1652,6 @@ void fpga_stock_diag_reenter(void)
  * Scope Reinit Helpers
  * ═══════════════════════════════════════════════════════════════════ */
 
-static uint8_t fpga_scope_channel_mask(const scope_state_t *ss)
-{
-    uint8_t mask = 0;
-
-    if (ss->ch1.enabled) mask |= 0x01;
-    if (ss->ch2.enabled) mask |= 0x02;
-
-    return mask ? mask : 0x01;
-}
-
 static uint8_t fpga_scope_primary_range(const scope_state_t *ss)
 {
     const channel_state_t *ch;
@@ -1779,11 +1769,7 @@ static void fpga_set_scope_frontend_ranges(const scope_state_t *ss)
      * so applying ranges before it just attenuates the wrong path. Left
      * floating this sits in mask 1 (CH1 into both buffers), which is what the
      * "CH2 is dead" symptom actually was. */
-    {
-        bool c1 = (ss == NULL) || ss->ch1.enabled;
-        bool c2 = (ss != NULL) && ss->ch2.enabled;
-        fpga_set_channel_mask((c1 && c2) ? 3u : (c2 ? 2u : 1u));
-    }
+    fpga_set_channel_mask(scope_channel_mask(ss));
 
     uint8_t r1 = (ss->ch1.vdiv_idx < VDIV_COUNT) ? ss->ch1.vdiv_idx : (VDIV_COUNT - 1);
     uint8_t r2 = (ss->ch2.vdiv_idx < VDIV_COUNT) ? ss->ch2.vdiv_idx : (VDIV_COUNT - 1);
@@ -2227,7 +2213,7 @@ static void fpga_send_scope_sequence(const scope_state_t *ss)
      * keep the empirically least-bad bank-2 defaults and pair them with
      * explicit trigger/timebase commands derived from live UI state. */
     fpga_timed_send_cmd(0x00, FPGA_CMD_RESET, 20);
-    fpga_timed_send_cmd(fpga_scope_channel_mask(ss), FPGA_CMD_SCOPE_CH, 15);
+    fpga_timed_send_cmd(scope_channel_mask(ss), FPGA_CMD_SCOPE_CH, 15);
     fpga_timed_send_cmd(0x01, FPGA_CMD_SCOPE_CFG_0B, 15);
     fpga_timed_send_cmd(ss->ch2.enabled ? 0x01 : 0x00, FPGA_CMD_SCOPE_CFG_0C, 15);
     fpga_timed_send_cmd(0x03, FPGA_CMD_SCOPE_CFG_0D, 15);

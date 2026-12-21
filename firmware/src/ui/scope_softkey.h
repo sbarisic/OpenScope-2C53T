@@ -47,6 +47,8 @@ uint32_t             scope_softkeys_epoch(void);
 
 /* The CH1/CH2 button (ch = 0 or 1). Writes the popup text into pb. */
 void scope_channel_key(uint8_t ch, char *pb, size_t n);
+/* Input task hook for an enable change. Selecting a menu leaves the route alone. */
+void scope_key_apply_channels(uint8_t mask);
 
 /* Every bar this module can show, for the host test (NULL-terminated). */
 const softkey_bar_t *const *scope_softkey_all_bars(void);

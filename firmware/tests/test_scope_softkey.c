@@ -57,6 +57,9 @@ const fft_config_t *fft_get_config(void) { return &g_fft; }
 
 /* ── action stubs: each counts, and mutates what the real one mutates ── */
 static unsigned actions;
+static unsigned route_writes;
+static uint8_t last_route;
+void scope_key_apply_channels(uint8_t mask) { route_writes++; last_route = mask; }
 void scope_key_arrows(void)    { actions++; scope_trig_level_focus = !scope_trig_level_focus; }
 void scope_key_coupling(void)  { actions++; channel_state_t *c = active_channel ? &scope_state_get()->ch2 : &scope_state_get()->ch1;
                                  c->coupling = (c->coupling == COUPLING_DC) ? COUPLING_AC : COUPLING_DC; }
@@ -237,13 +240,18 @@ int main(void)
         reset_world();
         scope_state_t *ss = scope_state_get();
         ss->ch2.enabled = false;
+        route_writes = 0;
+        last_route = 1;
         scope_channel_key(1, pb, sizeof pb);
+        CHECK(route_writes == 1 && last_route == 3, "enabling CH2 must immediately separate the inputs");
         CHECK(ss->ch2.enabled && active_channel == 1 && scope_menu_get() == SCOPE_MENU_CHANNEL,
               "CH2 off -> press: want on, selected, menu open (popup '%s')", pb);
         scope_channel_key(0, pb, sizeof pb);
+        CHECK(route_writes == 1, "selecting CH1's menu must leave routing alone");
         CHECK(ss->ch1.enabled && active_channel == 0 && scope_menu_get() == SCOPE_MENU_CHANNEL,
               "CH1 on, CH2's menu open -> CH1: want CH1 selected and its menu");
         scope_channel_key(0, pb, sizeof pb);
+        CHECK(route_writes == 2 && last_route == 2, "CH1 off must route CH2 to both converters");
         CHECK(!ss->ch1.enabled && scope_menu_get() == SCOPE_MENU_MAIN && active_channel == 1,
               "CH1 with its menu open -> press: want CH1 off, main bar, CH2 selected (popup '%s')", pb);
         CHECK(strcmp(pb, "CH1 off") == 0, "popup reads '%s'", pb);
@@ -251,6 +259,16 @@ int main(void)
         scope_channel_key(1, pb, sizeof pb);
         CHECK(ss->ch2.enabled && scope_menu_get() == SCOPE_MENU_CHANNEL,
               "CH2 on, menu closed -> press: want its menu, NOT off");
+        CHECK(route_writes == 2, "opening CH2's menu must leave routing alone");
+        scope_channel_key(1, pb, sizeof pb);
+        CHECK(route_writes == 3 && last_route == 1, "both off must keep the startup CH1 fallback");
+        scope_channel_key(1, pb, sizeof pb);
+        CHECK(route_writes == 4 && last_route == 2, "re-enabling only CH2 must restore CH2 routing");
+        scope_channel_key(0, pb, sizeof pb);
+        CHECK(route_writes == 5 && last_route == 3, "enabling CH1 must immediately separate the inputs");
+        scope_channel_key(1, pb, sizeof pb);
+        scope_channel_key(1, pb, sizeof pb);
+        CHECK(route_writes == 6 && last_route == 1, "CH2 off must route CH1 to both converters");
     }
 
     /* 6: who owns the arrows. */
