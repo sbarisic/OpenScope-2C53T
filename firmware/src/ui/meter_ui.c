@@ -12,16 +12,15 @@
  *   6: Resistance      7: Continuity      8: Diode
  *   9: Capacitance     10: Temperature
  *
- * 3 switchable layouts (OK to cycle):
- *   Full  — Large digits with bar graph and min/max/avg (classic DMM)
- *   Chart — Reading on top, scrolling strip chart below
- *   Stats — Reading + histogram + min/max/avg/count statistics
+ * Graph and Stats retain the previous plot and numeric fields between
+ * updates. PRM switches between Big, Graph, Stats, Limits and Fuse.
  */
 
 #include "ui.h"
 #include "fmt_float.h"
 #include "lcd.h"
 #include "font.h"
+#include "font_blend.h"
 #include "theme.h"
 #include "meter_data.h"
 #include "meter_autoselect.h"
@@ -40,13 +39,7 @@
 /* Layout constants */
 #define METER_TOP       18          /* Below status bar */
 #define METER_BOTTOM    SOFTKEY_BAR_Y      /* above the softkey bar */
-#define MAIN_READING_Y  30          /* Main digits vertical position */
 #define UNIT_X          248         /* Right side for units */
-#define BAR_Y           90          /* Bar graph vertical position */
-#define BAR_X           16
-#define BAR_W           288
-#define BAR_H           10
-#define SECONDARY_Y     115         /* Min/Max/Avg start */
 
 /* Strip chart constants */
 #define CHART_X         10
@@ -356,71 +349,6 @@ static const char *live_range_label(const meter_mode_info_t *m,
     return live_voltage_auto_ac(reading, mode) ? "Auto ACV" : m->range_label;
 }
 
-/* Draw the main reading (shared by all layouts)
- * value_str: the string to display (real or demo) */
-static void draw_main_reading(const meter_mode_info_t *m, const theme_t *th,
-                              const meter_reading_t *reading,
-                              uint8_t mode, uint16_t y, bool compact,
-                              const char *value_str)
-{
-    const char *unit_str = live_unit(m, reading, mode);
-    /* Main reading
-     *
-     * font_xlarge only has the numeric subset 0-9, '.', '-', '+', ':', ' '
-     * plus unit letters V/A/k/m/M/H/z/W/F/O. Special state strings like
-     * "OL", "CONT", "ERR", "---" contain letters (L, N, T, R, -) that
-     * aren't in the xlarge font — they silently drop and the user sees
-     * a truncated display (for example "OL" becoming only "O").
-     * Fall back to font_large for non-numeric state strings. */
-    bool is_numeric = true;
-    for (const char *p = value_str; *p; p++) {
-        char c = *p;
-        if (!((c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == ' ')) {
-            is_numeric = false;
-            break;
-        }
-    }
-    const font_t *main_font =
-        compact        ? &font_large :
-        is_numeric     ? &font_xlarge :
-                         &font_large;
-    if (!compact) {
-        lcd_fill_rect(0, y, 244, font_xlarge.height, th->background);
-        /* Mode indicator arrows (show L/R navigation) */
-        font_draw_string(4, y, "<",
-                         th->text_secondary, th->background, &font_small);
-        font_draw_string_right(LCD_WIDTH - 4, y, ">",
-                               th->text_secondary, th->background, &font_small);
-    }
-    font_draw_string_right(240, y, value_str,
-                           th->text_primary, th->background, main_font);
-
-    /* Unit label — use the live suffix decoded by meter_data from the
-     * current USART frame. Falls back to the static mode table string
-     * before any data has arrived. */
-    uint16_t unit_y = compact ? y + 2 : y + 4;
-    if (!compact && (mode == 0 || mode == 1)) {
-        lcd_fill_rect(UNIT_X, unit_y, LCD_WIDTH - UNIT_X, 44, th->background);
-    }
-    font_draw_string(UNIT_X, unit_y, unit_str,
-                     th->ch1, th->background,
-                     compact ? &font_medium : &font_large);
-
-    /* AC/DC indicator */
-    const char *ac_dc = live_ac_dc(m, reading, mode);
-    const char *symbol = live_symbol(m, reading, mode);
-    if (ac_dc[0] != '\0') {
-        uint16_t ac_y = compact ? y + 18 : y + 30;
-        font_draw_string(UNIT_X, ac_y, ac_dc,
-                         th->text_secondary, th->background, &font_small);
-        if (symbol[0] == '~') {
-            font_draw_string(UNIT_X + 20, ac_y, "~",
-                             th->ch1, th->background, &font_small);
-        }
-    }
-}
-
-
 /* Continuity beeps below this many ohms (2026-10-06). Shorted leads read
  * ~0.14 Ohm as a plain resistance, so the chip's own continuity flag alone
  * never fired. Common DMM practice is 10-50 Ohm; the softkey cycles these. */
@@ -483,46 +411,6 @@ static bool meter_continuity_short_active(const meter_reading_t *reading,
 }
 
 
-static void meter_clear_dynamic_areas(uint8_t layout, uint8_t mode,
-                                      uint16_t clear_bg)
-{
-    /* Normal meter updates used to blank y=18..221 in one large write before
-     * repainting the value. On the live ST7789 this visible blanking is the
-     * flicker. Keep the static frame retained and only erase regions whose
-     * contents change on ordinary sample updates. */
-    bool full_voltage = (layout == METER_LAYOUT_FULL) && (mode == 0 || mode == 1);
-    if (full_voltage) {
-        lcd_fill_rect(0, METER_TOP, LCD_WIDTH, 14, clear_bg);
-    } else {
-        lcd_fill_rect(0, METER_TOP, LCD_WIDTH, 66, clear_bg);
-    }
-
-    switch (layout) {
-    case METER_LAYOUT_CHART:
-        lcd_fill_rect(CHART_X - 1, CHART_Y - 14,
-                      CHART_W + 2, METER_BOTTOM - (CHART_Y - 14),
-                      clear_bg);
-        break;
-    case METER_LAYOUT_STATS:
-        lcd_fill_rect(0, METER_TOP + 42,
-                      LCD_WIDTH, METER_BOTTOM - (METER_TOP + 42),
-                      clear_bg);
-        break;
-    case METER_LAYOUT_FUSE:
-        break;
-    default:
-        if (mode == 0 || mode == 1) {
-            lcd_fill_rect(BAR_X, BAR_Y - 2, BAR_W, BAR_H + 6, clear_bg);
-        } else {
-            lcd_fill_rect(BAR_X, BAR_Y - 2, BAR_W, BAR_H + 18, clear_bg);
-            lcd_fill_rect(0, SECONDARY_Y - 4,
-                          LCD_WIDTH, 82, clear_bg);
-        }
-        break;
-    }
-}
-
-
 const char *meter_submode_name(uint8_t submode)
 {
     if (submode >= METER_SUBMODE_COUNT) return "???";
@@ -540,260 +428,311 @@ bool meter_screen_needs_periodic_redraw(void)
     return meter_debug_overlay || (meter_hold_enabled && !meter_hold_locked);
 }
 
-/* ═══════════════════════════════════════════════════════════════════
- * Layout 0: Full (classic DMM)
- * ═══════════════════════════════════════════════════════════════════ */
+/* Graph and Stats own the same part of the panel and never coexist.
+ * Keep the description of the last picture, not a second framebuffer.
+ * The only plot state needed per column is a half-open vertical span.
+ * The dotted line and the caption can both cover the trace. */
+enum {
+    FIELD_VALUE, FIELD_UNIT, FIELD_ACDC, FIELD_WAVE, FIELD_RANGE,
+    FIELD_MIN, FIELD_MAX, FIELD_AVG, FIELD_PP, FIELD_COUNT,
+    FIELD_LEFT, FIELD_RIGHT, FIELD_MIN_LABEL, FIELD_MAX_LABEL, FIELD_COUNT_MAX
+};
 
-/* ═══════════════════════════════════════════════════════════════════
- * Layout 1: Chart (reading + strip chart)
- * ═══════════════════════════════════════════════════════════════════ */
+typedef struct {
+    char text[20];
+    uint16_t color;
+} meter_field_t;
 
-static void draw_meter_chart(const meter_mode_info_t *m, uint8_t mode,
-                             const meter_reading_t *reading,
-                             float current_val, const char *value_str)
+typedef struct {
+    uint8_t top, end;
+} plot_span_t;
+
+typedef struct {
+    int16_t marker;                      /* -1 when hidden */
+    uint16_t left, right;
+    char caption[24];
+} plot_overlay_t;
+
+typedef struct {
+    meter_field_t fields[FIELD_COUNT_MAX];
+    plot_span_t spans[CHART_W];
+    plot_overlay_t overlay;
+    uint16_t prior[CHART_H];
+    bool histogram;
+} meter_picture_t;
+
+static meter_picture_t *picture;
+_Static_assert(sizeof(meter_picture_t) <= 1200, "meter display cache budget");
+
+/* A run contains the final colors, including antialiased edges. Even a
+ * transition from text to a trace needs just one write per changed pixel. */
+static void patch_column(unsigned x, unsigned y, unsigned h,
+                         const uint16_t *old, const uint16_t *now)
+{
+    unsigned r = 0;
+    while (r < h) {
+        while (r < h && old[r] == now[r]) r++;
+        unsigned start = r;
+        while (r < h && old[r] != now[r]) r++;
+        if (r > start) lcd_blit_rect(x, y + start, 1, r - start, now + start);
+    }
+}
+
+/* The previous and next value need not have the same number of digits,
+ * decimal position, color or width. Compare their union at the same anchor. */
+static void meter_field(unsigned id, unsigned x, unsigned y, bool right,
+                        const char *text, uint16_t color, const font_t *font,
+                        bool repaint)
 {
     const theme_t *th = theme_get();
-    char val_buf[16];
-    (void)mode;
-
-    /* Compact main reading at top */
-    draw_main_reading(m, th, reading, mode, METER_TOP + 2, true, value_str);
-
-    /* Current value + unit below reading */
-    font_draw_string(16, METER_TOP + 40, live_range_label(m, reading, mode),
-                     th->text_secondary, th->background, &font_small);
-
-    /* Min/Max labels on right side of reading area */
-    if (meter_stats_valid) {
-        fmt_float(val_buf, sizeof(val_buf), meter_min_val, 2);
-        font_draw_string(16, METER_TOP + 54, "Min:",
-                         th->text_secondary, th->background, &font_small);
-        font_draw_string(44, METER_TOP + 54, val_buf,
-                         th->ch2, th->background, &font_small);
-
-        fmt_float(val_buf, sizeof(val_buf), meter_max_val, 2);
-        font_draw_string(120, METER_TOP + 54, "Max:",
-                         th->text_secondary, th->background, &font_small);
-        font_draw_string(152, METER_TOP + 54, val_buf,
-                         th->ch1, th->background, &font_small);
-    }
-
-    /* Draw chart area border */
-    lcd_fill_rect(CHART_X - 1, CHART_Y - 1, CHART_W + 2, 1, th->grid_center);
-    lcd_fill_rect(CHART_X - 1, CHART_Y + CHART_H, CHART_W + 2, 1, th->grid_center);
-    lcd_fill_rect(CHART_X - 1, CHART_Y, 1, CHART_H, th->grid_center);
-    lcd_fill_rect(CHART_X + CHART_W, CHART_Y, 1, CHART_H, th->grid_center);
-
-    /* Clear chart interior */
-    lcd_fill_rect(CHART_X, CHART_Y, CHART_W, CHART_H, th->background);
-
-    /* Horizontal grid lines (4 divisions) */
-    for (int i = 1; i < 4; i++) {
-        uint16_t gy = CHART_Y + (CHART_H * i) / 4;
-        for (int x = CHART_X; x < CHART_X + CHART_W; x += 4) {
-            lcd_set_pixel(x, gy, th->grid);
+    meter_field_t *last = picture ? &picture->fields[id] : NULL;
+    if (repaint || !last) {
+        if (right) font_draw_string_right(x, y, text, color, th->background, font);
+        else font_draw_string(x, y, text, color, th->background, font);
+    } else {
+        if (last->color == color && !strcmp(last->text, text)) return;
+        unsigned a = font_string_width(last->text, font), b = font_string_width(text, font);
+        unsigned ax = right ? (x > a ? x - a : 0) : x;
+        unsigned bx = right ? (x > b ? x - b : 0) : x;
+        unsigned end = ax + a > bx + b ? ax + a : bx + b;
+        uint16_t outside = meter_screen_last_continuity_flash ? th->success : th->background;
+        uint16_t before[16], after[16], now[24];
+        uint8_t alpha[24];
+        coverage_palette(before, th->background, last->color);
+        coverage_palette(after, th->background, color);
+        for (unsigned col = ax < bx ? ax : bx; col < end && col < LCD_WIDTH; col++) {
+            font_column_alpha(last->text, (uint16_t)(col - ax), font, alpha);
+            for (unsigned r = 0; r < font->height; r++) picture->prior[r] =
+                col < ax || col >= ax + a ? outside : before[alpha[r]];
+            font_column_alpha(text, (uint16_t)(col - bx), font, alpha);
+            for (unsigned r = 0; r < font->height; r++) now[r] =
+                col < bx || col >= bx + b ? outside : after[alpha[r]];
+            patch_column(col, y, font->height, picture->prior, now);
         }
     }
+    if (last) {
+        size_t n = strlen(text);
+        if (n >= sizeof last->text) n = sizeof last->text - 1;
+        memcpy(last->text, text, n);
+        last->text[n] = '\0';
+        last->color = color;
+    }
+}
 
-    /* Center line (average or midpoint) */
-    {
-        uint16_t mid_y = CHART_Y + CHART_H / 2;
-        for (int x = CHART_X; x < CHART_X + CHART_W; x += 2) {
-            lcd_set_pixel(x, mid_y, th->grid_center);
+static void compact_reading(const meter_mode_info_t *m, uint8_t mode,
+                            const meter_reading_t *reading, const char *value,
+                            bool repaint)
+{
+    const theme_t *th = theme_get();
+    const char *ac = live_ac_dc(m, reading, mode);
+    const char *wave = ac[0] && live_symbol(m, reading, mode)[0] == '~' ? "~" : "";
+    meter_field(FIELD_VALUE, 240, METER_TOP + 2, true, value, th->text_primary, &font_large, repaint);
+    meter_field(FIELD_UNIT, UNIT_X, METER_TOP + 4, false, live_unit(m, reading, mode),
+                th->ch1, &font_medium, repaint);
+    meter_field(FIELD_ACDC, UNIT_X, METER_TOP + 20, false, ac, th->text_secondary, &font_small, repaint);
+    meter_field(FIELD_WAVE, UNIT_X + 20, METER_TOP + 20, false, wave, th->ch1, &font_small, repaint);
+}
+
+#define HIST_X 16
+#define HIST_Y (METER_TOP + 132)
+#define HIST_W 288
+#define HIST_H (METER_BOTTOM - HIST_Y - 22)
+#define HIST_BIN_W (HIST_W / HIST_BINS)
+_Static_assert(HIST_W <= CHART_W && HIST_H <= CHART_H, "plot scratch size");
+
+static void plot_column(uint16_t *pixels, unsigned x, bool graph, plot_span_t span,
+                        const plot_overlay_t *overlay, const theme_t *th)
+{
+    unsigned height = graph ? CHART_H : HIST_H;
+    for (unsigned r = 0; r < height; r++) pixels[r] = th->background;
+    if (graph && !(x & 1)) {
+        pixels[CHART_H / 2] = th->grid_center;
+        if (!(x & 3)) {
+            pixels[CHART_H / 4] = th->grid;
+            pixels[3 * CHART_H / 4] = th->grid;
         }
     }
-
-    /* Draw chart trace */
-    if (chart_count > 1) {
-        float range = chart_max - chart_min;
-        if (range < 0.01f) range = 0.01f;
-
-        uint16_t prev_y = 0;
-        uint16_t start_idx;
-
-        if (chart_count >= CHART_W) {
-            start_idx = chart_head;  /* Oldest sample */
-        } else {
-            start_idx = 0;
-        }
-
-        uint16_t num_draw = (chart_count < CHART_W) ? chart_count : CHART_W;
-
-        for (uint16_t i = 0; i < num_draw; i++) {
-            uint16_t buf_idx = (start_idx + i) % CHART_SAMPLES;
-            float normalized = (chart_buf[buf_idx] - chart_min) / range;
-            if (normalized < 0.0f) normalized = 0.0f;
-            if (normalized > 1.0f) normalized = 1.0f;
-
-            uint16_t py = CHART_Y + CHART_H - 1 -
-                          (uint16_t)(normalized * (CHART_H - 2));
-
-            uint16_t px = CHART_X + (CHART_W - num_draw) + i;
-
-            lcd_set_pixel(px, py, th->ch1);
-
-            /* Connect to previous point with vertical line */
-            if (i > 0 && prev_y != py) {
-                uint16_t y0 = prev_y < py ? prev_y : py;
-                uint16_t y1 = prev_y < py ? py : prev_y;
-                for (uint16_t fy = y0 + 1; fy < y1; fy++) {
-                    lcd_set_pixel(px - 1, fy, th->ch1);
-                }
-            }
-            prev_y = py;
-        }
-
-        /* Draw current value line (horizontal dotted) */
-        {
-            float cur_norm = (current_val - chart_min) / range;
-            if (cur_norm < 0.0f) cur_norm = 0.0f;
-            if (cur_norm > 1.0f) cur_norm = 1.0f;
-            uint16_t cur_y = CHART_Y + CHART_H - 1 -
-                             (uint16_t)(cur_norm * (CHART_H - 2));
-            for (int x = CHART_X; x < CHART_X + CHART_W; x += 6) {
-                lcd_set_pixel(x, cur_y, th->highlight);
-                lcd_set_pixel(x + 1, cur_y, th->highlight);
-            }
-        }
+    for (unsigned r = span.top; r < span.end; r++) pixels[r] = th->ch1;
+    if (overlay->marker >= 0 && x % 6 < 2) pixels[overlay->marker] = th->highlight;
+    if (x >= overlay->left && x < overlay->right) {
+        uint8_t alpha[12];
+        font_column_alpha(overlay->caption, x - overlay->left, &font_small, alpha);
+        unsigned top = graph ? 1 : 10;
+        for (unsigned r = 0; r < font_small.height; r++)
+            pixels[top + r] = font_blend(th->background, th->text_secondary, alpha[r]);
     }
+}
 
-    /* Y-axis scale labels */
-    fmt_float(val_buf, sizeof(val_buf), chart_max, 1);
-    font_draw_string_right(CHART_X + CHART_W - 2, CHART_Y + 1, val_buf,
-                           th->text_secondary, th->background, &font_small);
-    fmt_float(val_buf, sizeof(val_buf), chart_min, 1);
-    font_draw_string_right(CHART_X + CHART_W, CHART_Y + CHART_H + 2, val_buf,
-                           th->text_secondary, th->background, &font_small);
+static void plot_update(unsigned x, bool graph, plot_span_t span,
+                        const plot_overlay_t *overlay, bool caption_changed,
+                        const theme_t *th, bool repaint)
+{
+    unsigned px = x + (graph ? CHART_X : HIST_X);
+    unsigned py = graph ? CHART_Y : HIST_Y;
+    unsigned h = graph ? CHART_H : HIST_H;
+    uint16_t now[CHART_H];
+    if (repaint || !picture) {
+        plot_column(now, x, graph, span, overlay, th);
+        lcd_blit_rect(px, py, 1, h, now);
+    } else {
+        const plot_overlay_t *old = &picture->overlay;
+        plot_span_t prev = picture->spans[x];
+        bool caption = caption_changed && ((x >= old->left && x < old->right) ||
+                                           (x >= overlay->left && x < overlay->right));
+        bool dot = old->marker != overlay->marker && x % 6 < 2;
+        if (prev.top == span.top && prev.end == span.end && !caption && !dot) return;
+        plot_column(picture->prior, x, graph, prev, old, th);
+        plot_column(now, x, graph, span, overlay, th);
+        patch_column(px, py, h, picture->prior, now);
+    }
+    if (picture) picture->spans[x] = span;
+}
 
-    /* Sample count */
-    {
-        char cnt_buf[16];
-        fmt_float(cnt_buf, sizeof(cnt_buf), (float)chart_count, 0);
-        font_draw_string(CHART_X, CHART_Y + CHART_H + 2, cnt_buf,
-                         th->text_secondary, th->background, &font_small);
+static unsigned graph_y(float value, float range)
+{
+    float normalized = (value - chart_min) / range;
+    if (normalized < 0) normalized = 0;
+    if (normalized > 1) normalized = 1;
+    return CHART_H - 1 - (unsigned)(normalized * (CHART_H - 2));
+}
+
+static void draw_meter_chart(float current_val, bool repaint)
+{
+    const theme_t *th = theme_get();
+    char buf[16];
+    if (repaint) {
+        lcd_fill_rect(CHART_X - 1, CHART_Y - 1, CHART_W + 2, 1, th->grid_center);
+        lcd_fill_rect(CHART_X - 1, CHART_Y + CHART_H, CHART_W + 2, 1, th->grid_center);
+        lcd_fill_rect(CHART_X - 1, CHART_Y, 1, CHART_H, th->grid_center);
+        lcd_fill_rect(CHART_X + CHART_W, CHART_Y, 1, CHART_H, th->grid_center);
         font_draw_string(CHART_X + 30, CHART_Y + CHART_H + 2, "samples",
                          th->text_secondary, th->background, &font_small);
     }
+    meter_field(FIELD_MIN_LABEL, 16, METER_TOP + 54, false, meter_stats_valid ? "Min:" : "",
+                th->text_secondary, &font_small, repaint);
+    meter_field(FIELD_MAX_LABEL, 120, METER_TOP + 54, false, meter_stats_valid ? "Max:" : "",
+                th->text_secondary, &font_small, repaint);
+    fmt_float(buf, sizeof buf, meter_min_val, 2);
+    meter_field(FIELD_MIN, 44, METER_TOP + 54, false, meter_stats_valid ? buf : "",
+                th->ch2, &font_small, repaint);
+    fmt_float(buf, sizeof buf, meter_max_val, 2);
+    meter_field(FIELD_MAX, 152, METER_TOP + 54, false, meter_stats_valid ? buf : "",
+                th->ch1, &font_small, repaint);
+
+    float range = chart_max - chart_min;
+    if (range < 0.01f) range = 0.01f;
+    plot_overlay_t overlay = { .marker = -1, .right = CHART_W - 2 };
+    fmt_float(overlay.caption, sizeof overlay.caption, chart_max, 1);
+    overlay.left = overlay.right - font_string_width(overlay.caption, &font_small);
+    bool changed = repaint || !picture || strcmp(overlay.caption, picture->overlay.caption);
+    /* A ring starts at zero until it fills. Each point owns the segment
+     * toward its right neighbour, excluding the neighbour's endpoint. */
+    unsigned count = chart_count;
+    if (count < 2) count = 0;
+    unsigned index = count == CHART_W ? chart_head : 0;
+    unsigned point = 0;
+    if (count) {
+        point = graph_y(chart_buf[index], range);
+        overlay.marker = (int16_t)graph_y(current_val, range);
+    }
+    for (unsigned x = 0; x < CHART_W; x++) {
+        plot_span_t span = {0};
+        if (x + count >= CHART_W) {
+            unsigned next = point;
+            if (x + 1 < CHART_W) {
+                index = (index + 1) % CHART_SAMPLES;
+                next = graph_y(chart_buf[index], range);
+            }
+            span.top = next < point ? next + 1 : point;
+            span.end = next > point ? next : point + 1;
+            point = next;
+        }
+        plot_update(x, true, span, &overlay, changed, th, repaint);
+    }
+    if (picture) picture->overlay = overlay;
+
+    fmt_float(buf, sizeof buf, chart_min, 1);
+    meter_field(FIELD_RIGHT, CHART_X + CHART_W, CHART_Y + CHART_H + 2, true,
+                buf, th->text_secondary, &font_small, repaint);
+    fmt_float(buf, sizeof buf, (float)chart_count, 0);
+    meter_field(FIELD_COUNT, CHART_X, CHART_Y + CHART_H + 2, false,
+                buf, th->text_secondary, &font_small, repaint);
 }
 
-/* ═══════════════════════════════════════════════════════════════════
- * Layout 2: Stats (reading + histogram + detailed stats)
- * ═══════════════════════════════════════════════════════════════════ */
-
-static void draw_meter_stats(const meter_mode_info_t *m, uint8_t mode,
-                             const meter_reading_t *reading,
-                             float current_val, const char *value_str)
+static void draw_meter_stats(const meter_mode_info_t *m, bool repaint)
 {
     const theme_t *th = theme_get();
-    char val_buf[16];
-    (void)mode;
-    (void)current_val;
-
-    /* Compact main reading at top */
-    draw_main_reading(m, th, reading, mode, METER_TOP + 2, true, value_str);
-
-    /* Statistics panel */
-    uint16_t sy = METER_TOP + 42;
-    uint16_t col1 = 16;
-    uint16_t col2 = 170;
-
-    font_draw_string(col1, sy, "MIN",
-                     th->text_secondary, th->background, &font_small);
-    font_draw_string(col2, sy, "MAX",
-                     th->text_secondary, th->background, &font_small);
-    sy += 14;
-
-    if (meter_stats_valid) {
-        fmt_float(val_buf, sizeof(val_buf), meter_min_val, 3);
-        font_draw_string(col1, sy, val_buf,
-                         th->ch2, th->background, &font_medium);
-        fmt_float(val_buf, sizeof(val_buf), meter_max_val, 3);
-        font_draw_string(col2, sy, val_buf,
-                         th->ch1, th->background, &font_medium);
-    } else {
-        font_draw_string(col1, sy, "---", th->text_secondary,
-                         th->background, &font_medium);
-        font_draw_string(col2, sy, "---", th->text_secondary,
-                         th->background, &font_medium);
+    char buf[16];
+    const unsigned y = METER_TOP + 42;
+    if (repaint) {
+        font_draw_string(16, y, "MIN", th->text_secondary, th->background, &font_small);
+        font_draw_string(170, y, "MAX", th->text_secondary, th->background, &font_small);
+        font_draw_string(16, y + 36, "AVG", th->text_secondary, th->background, &font_small);
+        font_draw_string(170, y + 36, "P-P", th->text_secondary, th->background, &font_small);
+        font_draw_string(16, y + 72, "Samples:", th->text_secondary, th->background, &font_small);
+        font_draw_string(170, y + 72, m->unit, th->text_secondary, th->background, &font_small);
     }
-    sy += 22;
-
-    font_draw_string(col1, sy, "AVG",
-                     th->text_secondary, th->background, &font_small);
-    font_draw_string(col2, sy, "P-P",
-                     th->text_secondary, th->background, &font_small);
-    sy += 14;
-
-    if (meter_stats_valid && meter_avg_count > 0) {
-        float avg = meter_avg_accum / (float)meter_avg_count;
-        fmt_float(val_buf, sizeof(val_buf), avg, 3);
-        font_draw_string(col1, sy, val_buf,
-                         th->highlight, th->background, &font_medium);
-        float pp = meter_max_val - meter_min_val;
-        fmt_float(val_buf, sizeof(val_buf), pp, 3);
-        font_draw_string(col2, sy, val_buf,
-                         th->text_primary, th->background, &font_medium);
-    } else {
-        font_draw_string(col1, sy, "---", th->text_secondary,
-                         th->background, &font_medium);
-        font_draw_string(col2, sy, "---", th->text_secondary,
-                         th->background, &font_medium);
+    bool valid = meter_stats_valid && meter_avg_count;
+    float values[] = { meter_min_val, meter_max_val,
+                       valid ? meter_avg_accum / (float)meter_avg_count : 0,
+                       meter_max_val - meter_min_val };
+    uint16_t colors[] = { th->ch2, th->ch1, th->highlight, th->text_primary };
+    for (unsigned i = 0; i < 4; i++) {
+        fmt_float(buf, sizeof buf, values[i], 3);
+        meter_field(FIELD_MIN + i, (i & 1) ? 170 : 16, y + 14 + (i / 2) * 36,
+                    false, valid ? buf : "---", valid ? colors[i] : th->text_secondary,
+                    &font_medium, repaint);
     }
-    sy += 22;
+    fmt_float(buf, sizeof buf, (float)meter_avg_count, 0);
+    meter_field(FIELD_COUNT, 76, y + 72, false, buf, th->text_primary, &font_small, repaint);
 
-    /* Sample count */
-    font_draw_string(col1, sy, "Samples:",
-                     th->text_secondary, th->background, &font_small);
-    fmt_float(val_buf, sizeof(val_buf), (float)meter_avg_count, 0);
-    font_draw_string(col1 + 60, sy, val_buf,
-                     th->text_primary, th->background, &font_small);
-
-    /* Unit reminder */
-    font_draw_string(col2, sy, m->unit,
-                     th->text_secondary, th->background, &font_small);
-    sy += 18;
-
-    /* Histogram */
-    if (hist_total > 5) {
-        uint16_t hist_x = 16;
-        uint16_t hist_y = sy;
-        uint16_t hist_w = 288;
-        uint16_t hist_h = METER_BOTTOM - sy - 22;
-        uint16_t bin_w = hist_w / HIST_BINS;
-
-        /* Find max bin for scaling */
-        uint32_t max_bin = 1;
-        for (int i = 0; i < HIST_BINS; i++) {
-            if (hist_bins[i] > max_bin) max_bin = hist_bins[i];
+    bool ready = hist_total > 5;
+    bool transition = repaint || !picture || ready != picture->histogram;
+    plot_overlay_t overlay = { .marker = -1 };
+    if (!ready) {
+        strcpy(overlay.caption, "Collecting data...");
+        overlay.right = font_string_width(overlay.caption, &font_small);
+    }
+    uint32_t peak = 1;
+    for (unsigned i = 0; i < HIST_BINS; i++)
+        if (hist_bins[i] > peak) peak = hist_bins[i];
+    for (unsigned i = 0; i < HIST_BINS; i++) {
+        unsigned height = 0;
+        if (ready && hist_bins[i]) {
+            height = (uint64_t)hist_bins[i] * HIST_H / peak;
+            if (!height) height = 1;
         }
-
-        /* Draw bins */
-        for (int i = 0; i < HIST_BINS; i++) {
-            uint16_t bx = hist_x + i * bin_w;
-            if (hist_bins[i] > 0) {
-                uint16_t bh = (uint16_t)((uint32_t)hist_bins[i] * hist_h / max_bin);
-                if (bh < 1) bh = 1;
-                uint16_t by = hist_y + hist_h - bh;
-                lcd_fill_rect(bx, by, bin_w - 1, bh, th->ch1);
-            }
+        unsigned x = i * HIST_BIN_W;
+        plot_span_t span = {HIST_H - height, HIST_H};
+        if (transition) {
+            /* The collecting message can overlap several new bars. */
+            for (unsigned k = 0; k < HIST_BIN_W; k++)
+                plot_update(x + k, false, k + 1 < HIST_BIN_W ? span : (plot_span_t){0},
+                            &overlay, true, th, repaint);
+        } else {
+            unsigned prev = picture->spans[x].top;
+            if (span.top == prev) continue;
+            bool grow = span.top < prev;
+            lcd_fill_rect(HIST_X + x, HIST_Y + (grow ? span.top : prev),
+                          HIST_BIN_W - 1, grow ? prev - span.top : span.top - prev,
+                          grow ? th->ch1 : th->background);
+            for (unsigned k = 0; k + 1 < HIST_BIN_W; k++) picture->spans[x+k] = span;
         }
-
-        /* Baseline */
-        lcd_fill_rect(hist_x, hist_y + hist_h, hist_w, 1, th->grid_center);
-
-        /* Scale labels */
-        fmt_float(val_buf, sizeof(val_buf), hist_min_val, 1);
-        font_draw_string(hist_x, hist_y + hist_h + 2, val_buf,
-                         th->text_secondary, th->background, &font_small);
-        fmt_float(val_buf, sizeof(val_buf), hist_max_val, 1);
-        font_draw_string_right(hist_x + hist_w, hist_y + hist_h + 2, val_buf,
-                               th->text_secondary, th->background, &font_small);
-    } else {
-        font_draw_string(16, sy + 10, "Collecting data...",
-                         th->text_secondary, th->background, &font_small);
     }
+    if (transition) {
+        lcd_fill_rect(HIST_X, HIST_Y + HIST_H, HIST_W, 1, ready ? th->grid_center : th->background);
+        if (picture) {
+            picture->histogram = ready;
+            picture->overlay = overlay;
+        }
+    }
+    fmt_float(buf, sizeof buf, hist_min_val, 1);
+    meter_field(FIELD_LEFT, HIST_X, HIST_Y + HIST_H + 2, false, ready ? buf : "",
+                th->text_secondary, &font_small, repaint);
+    fmt_float(buf, sizeof buf, hist_max_val, 1);
+    meter_field(FIELD_RIGHT, HIST_X + HIST_W, HIST_Y + HIST_H + 2, true, ready ? buf : "",
+                th->text_secondary, &font_small, repaint);
 }
-
 /* ═══════════════════════════════════════════════════════════════════
  * Softkey UI: big reading, limits, instant hold
  * (docs/specs/platform/softkey-ui.md, P1 -- 2026-10-06)
@@ -1658,6 +1597,9 @@ void draw_meter_screen(void)
         return;
     }
     picker_drawn = 0;
+    /* The higher priority input task can switch views mid-draw. Use the
+     * same layout for cache invalidation, painting and recording ownership. */
+    const uint8_t layout = meter_layout;
     uint8_t mode = meter_submode;
     if (mode >= METER_SUBMODE_COUNT) mode = 0;
 
@@ -1677,7 +1619,7 @@ void draw_meter_screen(void)
      * resistance, capacitance, etc. */
     float current_val;
     const char *value_str;
-    float bar_pct;
+    static uint32_t last_sample;
 
     meter_screen_draw_count++;
 
@@ -1689,6 +1631,10 @@ void draw_meter_screen(void)
         reading.display_str[3] = '\0';
         reading.unit_suffix = "";
     }
+    /* A repaint, popup dismissal or view change can present the same
+     * meter frame again. Only advance history for a new observation. */
+    bool new_sample = !meter_stats_valid || last_sample != reading.update_count ||
+                      meter_screen_last_reading_display_update != reading.display_update_count;
     meter_screen_last_reading_display_update = reading.display_update_count;
 
     bool has_live_reading = live_reading_for_mode(&reading, mode);
@@ -1696,11 +1642,9 @@ void draw_meter_screen(void)
     if (has_live_reading) {
         current_val = reading.value;
         value_str = reading.display_str;
-        bar_pct = reading.bar_fraction;
     } else {
         current_val = 0.0f;
         value_str = "---";
-        bar_pct = 0.0f;
     }
 
     /* Apply relative offset if enabled */
@@ -1717,7 +1661,8 @@ void draw_meter_screen(void)
         }
     }
 
-    if (has_live_reading) {
+    if (has_live_reading && new_sample) {
+        last_sample = reading.update_count;
         meter_update_stats(current_val);
     }
 
@@ -1733,10 +1678,15 @@ void draw_meter_screen(void)
     }
     uint8_t continuity_flash_u = continuity_flash ? 1U : 0U;
 
+    bool history = layout == METER_LAYOUT_CHART || layout == METER_LAYOUT_STATS;
+    /* Allocate only on first use. A failed allocation still allows a
+     * complete render, and no display memory is shared with CAN or FFT. */
+    if (history && !picture) picture = pvPortMalloc(sizeof *picture);
     bool full_clear =
+        (history && !picture) ||
         !meter_screen_retained_valid ||
         meter_screen_last_mode != mode ||
-        meter_screen_last_layout != meter_layout ||
+        meter_screen_last_layout != layout ||
         meter_screen_last_theme != theme_get_id() ||
         meter_screen_last_rel_enabled != meter_rel_enabled ||
         meter_screen_last_hold_enabled != meter_hold_enabled ||
@@ -1744,23 +1694,15 @@ void draw_meter_screen(void)
         meter_screen_last_continuity_flash != continuity_flash_u ||
         meter_screen_last_debug_overlay != meter_debug_overlay;
 
-    /* Clear content area (green flash for continuity, normal otherwise). Keep
-     * the big visible blank only for structural changes; ordinary reading
-     * updates retain the frame and erase just the dynamic regions. */
     uint16_t clear_bg = continuity_flash ? th->success : th->background;
-    bool in_place = (meter_layout == METER_LAYOUT_BIG || meter_layout == METER_LAYOUT_LIMITS ||
-                     meter_layout == METER_LAYOUT_FUSE);
     if (full_clear) {
         lcd_fill_rect(0, METER_TOP, LCD_WIDTH, METER_BOTTOM - METER_TOP, clear_bg);
         meter_screen_full_clear_count++;
-    } else if (!in_place) {
-        meter_clear_dynamic_areas(meter_layout, mode, clear_bg);
-        meter_screen_partial_clear_count++;
     }
 
     meter_screen_retained_valid = true;
     meter_screen_last_mode = mode;
-    meter_screen_last_layout = meter_layout;
+    meter_screen_last_layout = layout;
     meter_screen_last_theme = theme_get_id();
     meter_screen_last_rel_enabled = meter_rel_enabled;
     meter_screen_last_hold_enabled = meter_hold_enabled;
@@ -1768,12 +1710,9 @@ void draw_meter_screen(void)
     meter_screen_last_continuity_flash = continuity_flash_u;
     meter_screen_last_debug_overlay = meter_debug_overlay;
 
-    /* Mode indicators (top of content area) */
     uint16_t ind_x = 4;
-
-
     /* REL indicator (Graph/Stats; Big and Limits draw their own badge row) */
-    if (meter_rel_enabled && !in_place) {
+    if (meter_rel_enabled && history && full_clear) {
         lcd_fill_rect(ind_x, METER_TOP + 1, 28, 13, th->highlight);
         font_draw_string(ind_x + 2, METER_TOP + 2, "REL",
                          th->background, th->highlight, &font_small);
@@ -1781,7 +1720,7 @@ void draw_meter_screen(void)
     }
 
     /* HOLD indicator */
-    if (meter_hold_enabled && !in_place) {
+    if (meter_hold_enabled && history && full_clear) {
         uint16_t hold_bg = meter_hold_locked ? th->warning : th->grid_center;
         lcd_fill_rect(ind_x, METER_TOP + 1, 36, 13, hold_bg);
         font_draw_string(ind_x + 2, METER_TOP + 2,
@@ -1800,18 +1739,18 @@ void draw_meter_screen(void)
                                     : (mx && mx->held[0] ? mx->held : "0.00"));
         fmt_float(adjusted_str, sizeof(adjusted_str), display_val, decimals);
         value_str = adjusted_str;
-        /* Update bar for adjusted value */
-        float abs_dv = display_val < 0 ? -display_val : display_val;
-        bar_pct = abs_dv / m->bar_max;
-        if (bar_pct > 1.0f) bar_pct = 1.0f;
     }
 
-    switch (meter_layout) {
+    bool repaint = full_clear || meter_debug_overlay;
+    if (history) compact_reading(m, mode, &reading, value_str, repaint);
+    switch (layout) {
     case METER_LAYOUT_CHART:
-        draw_meter_chart(m, mode, &reading, current_val, value_str);
+        meter_field(FIELD_RANGE, 16, METER_TOP + 40, false, live_range_label(m, &reading, mode),
+                    th->text_secondary, &font_small, repaint);
+        draw_meter_chart(current_val, repaint);
         break;
     case METER_LAYOUT_STATS:
-        draw_meter_stats(m, mode, &reading, current_val, value_str);
+        draw_meter_stats(m, repaint);
         break;
     case METER_LAYOUT_FUSE: {
         /* The drop across the fuse, in mV, from a DC-volts reading (held

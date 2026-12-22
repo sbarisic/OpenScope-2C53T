@@ -82,7 +82,7 @@ The 100 wire fixtures use output from [Pierre Molinaro's independent generators]
 | Corsa log reconstructed as Classical wire frames | 219,168 matching IDs, lengths and payloads |
 | DMA queue saturation, two discarded banks, stop while busy, timeout and restore | Simulated driver passed |
 | FPGA stream, hold, fast and slow acquisition | Passed. Timing checks reported 190 / 86 / 70 MHz for fast / SPI / slow. |
-| ARM guest | 734,860 bytes of 757,760. Stack vector, reset, EXINT0, DMA IRQ and both embedded bitstream copies verified. |
+| ARM guest | 734,860 bytes in the original CAN build, 736,380 with differential meter refresh. The image limit is 757,760 bytes. Stack vector, reset, EXINT0, DMA IRQ and both embedded bitstream copies verified. |
 
 ## Physical acceptance still open
 

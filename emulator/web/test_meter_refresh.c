@@ -1,4 +1,4 @@
-/* Compare the incremental Big view on the simulated ST7789 with a fresh
+/* Compare incremental Big, Graph and Stats views on the simulated ST7789 with a fresh
  * render. Keep simulated time frozen for the pixel tests, then exercise the
  * display task with two updates between simulated meter frames. */
 #include "sim.h"
@@ -42,11 +42,100 @@ static unsigned render(const char *text, float value, bool exact)
     return pixels;
 }
 
+/* Force a fresh render of the very same frame as the reference. Redraw
+ * calls are not new observations. In particular, the reference must not
+ * move the chart or increment the sample count. */
+static unsigned check_history_update(bool exact)
+{
+    memcpy(saved, sim_panel, sizeof saved);
+    unsigned start = lcd_stat_px, partial = meter_screen_partial_clear_count;
+    draw_meter_screen();
+    unsigned pixels = lcd_stat_px - start;
+    if (exact) {
+        unsigned changed = 0;
+        for (unsigned y = 0; y < LCD_HEIGHT; ++y)
+            for (unsigned x = 0; x < LCD_WIDTH; ++x)
+                changed += saved[y][x] != sim_panel[y][x];
+        assert(!meter_screen_last_full_clear && partial == meter_screen_partial_clear_count);
+        assert(changed == pixels);
+    }
+    memcpy(saved, sim_panel, sizeof saved);
+    start = lcd_stat_px;
+    draw_meter_screen();
+    assert(lcd_stat_px == start);
+    meter_screen_invalidate();
+    draw_meter_screen();
+    assert(!memcmp(saved, sim_panel, sizeof saved));
+    return pixels;
+}
+
+static void test_history(uint8_t layout)
+{
+    meter_layout = layout;
+    meter_reset_minmaxavg();
+    meter_screen_invalidate();
+    meter_reading = (meter_reading_t){ .unit_suffix = "V", .result_class = METER_RESULT_NORMAL };
+    check_history_update(false);
+    meter_reading.valid = true;
+    unsigned peak = 0, total = 0;
+    for (unsigned i = 0; i < 330; i++) {
+        /* Cross the histogram threshold, rescale in both directions, slide
+         * through a full 300-column ring and change the scale after wrap. */
+        int mv = 4100 + (int)(i % 31) * 25;
+        if (i == 42) mv = -12000;
+        if (i == 306) mv = 103000;
+        if (i == 319) mv = -107000;
+        meter_reading.value = (float)mv / 1000;
+        snprintf(meter_reading.display_str, sizeof meter_reading.display_str,
+                 "%.3f", (double)meter_reading.value);
+        meter_reading.unit_suffix = i % 17 ? "V" : "mV";
+        meter_reading.aux_freq_hz = i % 13 ? 0 : 50;
+        ++meter_reading.update_count;
+        ++meter_reading.display_update_count;
+        unsigned written = check_history_update(true);
+        if (written > peak) peak = written;
+        total += written;
+    }
+    printf("%s: 330 pixel-exact updates, mean %u, peak %u writes, repeats zero\n",
+           layout == METER_LAYOUT_CHART ? "Graph" : "Stats", total/330, peak);
+    assert(total > 0);
+    /* Reset while the histogram is visible, including the no-reading case. */
+    meter_reset_minmaxavg();
+    meter_reading.valid = false;
+    check_history_update(true);
+    meter_reading.valid = true;
+    check_history_update(true);
+    meter_reading.result_class = METER_RESULT_OVERLOAD;
+    strcpy(meter_reading.display_str, "OL");
+    ++meter_reading.display_update_count;
+    check_history_update(true);
+    meter_reading.result_class = METER_RESULT_NORMAL;
+    strcpy(meter_reading.display_str, "4.0000");
+    meter_reading.value = 4;
+    ++meter_reading.display_update_count;
+    check_history_update(true);
+    meter_rel_enabled = true;
+    meter_rel_reference = meter_reading.value;
+    check_history_update(false);
+    meter_reading.value += 1;
+    ++meter_reading.update_count;
+    check_history_update(true);
+    meter_rel_enabled = false;
+    check_history_update(false);
+    lcd_fill_rect(20, 50, 180, 130, 0x1234);
+    meter_screen_invalidate();
+    check_history_update(false);
+}
+
 int main(void)
 {
     sim_boot();
     sim_step(2500);
     current_mode = MODE_MULTIMETER;
+    meter_submode = 0;
+    test_history(METER_LAYOUT_CHART);
+    test_history(METER_LAYOUT_STATS);
+    meter_reset_minmaxavg();
     meter_layout = METER_LAYOUT_BIG;
     meter_submode = 0;
     meter_reading = (meter_reading_t){
