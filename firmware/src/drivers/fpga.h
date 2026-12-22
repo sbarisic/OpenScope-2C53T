@@ -386,7 +386,7 @@ typedef struct {
     volatile uint32_t acq_edge_unknown;    /* edge filter: not classifiable -> committed unfiltered */
     volatile uint32_t acq_edge_starved;    /* edge filter: other edge, shown as free-run (AUTO, nothing for a budget); not in dropped */
     volatile uint32_t acq_single_discards; /* SINGLE: first read after an arm, held from before it (2026-12-16) */
-    volatile uint32_t acq_forced;          /* own design: records made on request, no trigger (AUTO, acq_force.h) */
+    volatile uint32_t acq_forced;          /* AUTO: whole records without a trigger (own design acq_force.h, stock's acq_seek.h) */
     volatile uint32_t acq_held_dropped;    /* handovers on the first read after a hold (STOP, SINGLE, mask): stale, not shown */
     volatile uint32_t pc0_edges;           /* PC0 (data-ready) falling edges via EXINT0.
                                             * One per fresh ready event — the instrument
@@ -1114,6 +1114,8 @@ uint16_t fpga_factory_zero_q8(uint8_t ch);
 /* Active range's factory setpoint even while XY borrows the DAC. */
 uint16_t fpga_factory_zero_code(uint8_t ch);
 #endif
+/* The routing as the pins read now, in words (not what was last written). */
+const char *fpga_channel_routing_read(void);
 void    fpga_set_meter_mux(bool enable);
 extern volatile bool fpga_meter_needs_activation;
 
@@ -1234,6 +1236,8 @@ uint16_t fpga_holdlog_count(void);
 bool     fpga_holdlog_get(uint16_t i, fpga_holdlog_ent_t *out);
 void     fpga_acq_auto_live_set(bool on);
 bool     fpga_acq_auto_live_get(void);
+void     fpga_acq_seek_set(bool on);        /* acq_seek.h */
+bool     fpga_acq_seek_get(void);
 void     fpga_acq_edge_filter_set(bool on);    /* MCU-side trigger edge filter (EXP-55 follow-up) */
 bool     fpga_acq_edge_filter_get(void);
 /* true when the latest committed record was un-rotated at its seam, so the
