@@ -47,6 +47,9 @@ extern void system_clock_config(void);
 #include "cal_backup.h"
 #include "usb_debug.h"
 #include "stream.h"
+#ifdef CAN_LISTEN
+#include "can_listen.h"
+#endif
 #include "rtt.h"
 #include "fault.h"
 #include "power.h"
@@ -601,6 +604,23 @@ static void vDisplayTask(void *pvParameters)
          * The overlay owner ends with DCMD_REDRAW_ALL, which repaints
          * everything a dropped command would have. */
         const bool got_cmd = xQueueReceive(xDisplayQueue, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
+#ifdef CAN_LISTEN
+        static bool was_can;
+        if (cl_active()) {
+            health_checkin(health_slot_display);
+            if (ui_modal_active || (got_cmd && cmd==DCMD_REDRAW_ALL)) cl_ui_invalidate();
+            if (!ui_modal_active) cl_draw();
+            was_can=true;
+            continue;
+        }
+        if (was_can) {
+            was_can=false;
+            lcd_clear(COLOR_BLACK);
+            draw_status_bar();
+            draw_info_bar();
+            draw_settings_screen();
+        }
+#endif
         const bool layout_changed = scope_layout_service();
         if (got_cmd) {
             if (ui_modal_active)
@@ -998,6 +1018,10 @@ static void vInputTask(void *pvParameters)
 
         /* Auto power-off: countdown for the last 30 s, then off. */
 #ifdef CH1_STREAM
+#ifdef CAN_LISTEN
+        if (cl_active()) (void)input_auto_off_activity(xDisplayQueue);
+        else
+#endif
         if (stream_active()) (void)input_auto_off_activity(xDisplayQueue);
         else
 #endif

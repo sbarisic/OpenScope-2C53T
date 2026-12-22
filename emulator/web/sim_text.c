@@ -20,6 +20,7 @@
 #define font_update_string_box  fw_update_string_box
 #define font_string_width       fw_string_width
 #define font_string_column      fw_string_column
+#define font_column_alpha       fw_column_alpha
 #define font_has_glyphs         fw_has_glyphs
 #include "../../firmware/src/fonts/font.c"
 #undef font_draw_char
@@ -30,6 +31,7 @@
 #undef font_update_string_box
 #undef font_string_width
 #undef font_string_column
+#undef font_column_alpha
 #undef font_has_glyphs
 
 #include "glyphs.h"
@@ -79,7 +81,9 @@ static void *join(const void *a, size_t na, const void *b, size_t nb)
 static void merge(font_t *m, const font_t *f, const font_t *hi)
 {
     const uint8_t last = (uint8_t)(f->num_glyphs - 1);
-    const unsigned size = f->offsets[last] + f->height * ((f->widths[last] + 7u) / 8u);
+    /* Only the three fixed-stride UI fonts acquire a language page. */
+    const unsigned stride = f->aa_count ? (f->widths[last]+1u)/2u : (f->widths[last]+7u)/8u;
+    const unsigned size = f->offsets[last] + f->height * stride;
     const unsigned n = f->num_glyphs, nh = hi->num_glyphs;
     uint16_t *off = malloc((n + nh) * sizeof *off);
     uint8_t *map = malloc(256);
@@ -91,7 +95,7 @@ static void merge(font_t *m, const font_t *f, const font_t *hi)
     for (unsigned i = 0; i < nh; i++) off[n + i] = (uint16_t)(size + hi->offsets[i]);
     const unsigned hsize = hi->offsets[nh - 1] + hi->height * ((hi->widths[nh - 1] + 7u) / 8u);
     *m = (font_t){ f->height, 0, 255, (uint8_t)(n + nh), join(f->data, size, hi->data, hsize), off,
-                   join(f->widths, n, hi->widths, nh), join(f->advances, n, hi->advances, nh), map };
+                   join(f->widths, n, hi->widths, nh), join(f->advances, n, hi->advances, nh), map, f->aa_count, 0 };
 }
 
 /* Start a language: code page 0 (none), or 1 + its index in glyph_pages. */
@@ -316,4 +320,8 @@ uint16_t font_update_string_box(uint16_t x, uint16_t y, uint16_t w,
 }
 uint16_t font_string_width(const char *s, const font_t *f)  { return fw_string_width(tr(s), with_page(f)); }
 bool     font_has_glyphs(const char *s, const font_t *f)    { return fw_has_glyphs(tr(s), with_page(f)); }
+void font_column_alpha(const char *s, uint16_t dx, const font_t *f, uint8_t *alpha)
+{
+    fw_column_alpha(tr(s),dx,with_page(f),alpha);
+}
 uint32_t font_string_column(const char *s, uint16_t dx, const font_t *f) { return fw_string_column(tr(s), dx, with_page(f)); }

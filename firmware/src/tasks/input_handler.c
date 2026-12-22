@@ -15,6 +15,9 @@
 #include "../ui/scope_mask.h"
 #include "input_handler.h"
 #include "stream.h"
+#ifdef CAN_LISTEN
+#include "can_listen.h"
+#endif
 #include "ui.h"
 #include "softkey.h"
 #include "scope_softkey.h"
@@ -152,6 +155,11 @@ void input_handle_settings_ok(void)
             }
             break;
 #ifdef CH1_STREAM
+#ifdef CAN_LISTEN
+        case 13:
+            cl_enter();
+            break;
+#endif
         case 12:
             stream_enter();
             break;
@@ -785,6 +793,13 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     char pb[24];
 
 #ifdef CH1_STREAM
+#ifdef CAN_LISTEN
+    if (cl_active() && button!=BTN_POWER) {
+        cl_key(button);
+        send_cmd(dq,DCMD_DRAW_SETTINGS);
+        return DCMD_DRAW_SETTINGS;
+    }
+#endif
     if (stream_active() && button!=BTN_POWER) {
         if (button==BTN_OK) {
             stream_exit();

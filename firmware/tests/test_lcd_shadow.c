@@ -188,6 +188,27 @@ int main(void)
 {
     printf("=== LCD fast paths: panel + shadow vs a naive frame ===\n");
 
+    /* The fault screen bypasses the normal font renderer. Check both the
+     * RGB565 panel and the indexed background used by translucent labels. */
+    reset_all();
+    unsigned edges=0;
+    for (unsigned c=32;c<=126;c++) {
+        unsigned x0=((c-32)%40)*8, y0=((c-32)/40)*16;
+        lcd_draw_char(x0,y0,(char)c,0xffff,0x0000);
+        for (unsigned y=0;y<16;y++) for (unsigned x=0;x<8;x++) {
+            unsigned byte=c==32 ? 0 : can_font[c-33][y*4+x/2];
+            unsigned a=x&1 ? byte&15 : byte>>4;
+            if (a && a<15) edges++;
+            uint16_t color=font_blend(0,0xffff,a);
+            ref[y0+y][x0+x]=color;
+            if (lcd_shadow_pixel(x0+x,y0+y)!=lcd_shadow_palette[lcd_shadow_palette_search(color)])
+                fails++;
+        }
+    }
+    check("fixed-cell text",0);
+    if (!edges) fails++;
+    printf("  fixed-cell text: %u antialiased edge pixels\n",edges);
+
     reset_all(); run_sequence("fill only", 400, 1 << 0);
     reset_all(); run_sequence("blit only", 400, 1 << 1);
     reset_all(); run_sequence("column blit only", 1500, 1 << 2);

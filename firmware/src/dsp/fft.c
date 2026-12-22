@@ -378,6 +378,7 @@ void fft_init(const fft_config_t *cfg)
 {
     /* Acquire shared memory pool for FFT buffers */
     uint8_t *pool = shared_mem_acquire(SHMEM_OWNER_FFT);
+    if (!pool) return;
     fft_setup_pointers(pool);
 
     current_cfg = *cfg;
@@ -404,6 +405,15 @@ void fft_init(const fft_config_t *cfg)
     avg_primed = false;
     initialized = true;
 }
+
+#ifdef CAN_LISTEN
+void fft_restore_after_can(void)
+{
+    /* The CAN session reused working buffers, never the FFT preferences. */
+    fft_config_t cfg=current_cfg;
+    fft_init(&cfg);
+}
+#endif
 
 void fft_deinit(void)
 {

@@ -7,6 +7,9 @@
 
 #include "esp_comm.h"
 #include "stream.h"
+#ifdef CAN_LISTEN
+#include "can_listen.h"
+#endif
 #include <string.h>
 
 #ifndef ESP_COMM_TRANSFER_STUBS
@@ -758,6 +761,9 @@ void esp_comm_process(const esp_packet_t *pkt)
     }
 
 #ifdef CH1_STREAM
+#ifdef CAN_LISTEN
+    if (cl_active()) return;
+#endif
     /* A disconnected monitor leaves the unit on "Waiting for PC".
      * Only the explicit updater handshake may dismiss that screen.
      * Queue the ordinary OK path so the UI exits with acquisition.

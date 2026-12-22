@@ -1,0 +1,23 @@
+#ifndef OPEN_CAN_LISTEN_H
+#define OPEN_CAN_LISTEN_H
+#include "can_monitor.h"
+#ifdef CAN_LISTEN
+enum { CL_OFF, CL_ENTER, CL_RUN, CL_STOPPED, CL_FAULT, CL_LEAVE };
+enum { CL_READY, CL_IMAGE, CL_INPUT, CL_DMA, CL_TIMEOUT, CL_MEMORY };
+extern volatile uint8_t cl_state, cl_error;
+extern cm_session *cl_session;
+void cl_enter(void);
+void cl_request(bool run, bool leave);
+void cl_poll(void);
+void cl_ready_irq(void);
+void cl_ui_reset(void);
+void cl_ui_invalidate(void);
+void cl_key(unsigned key);
+void cl_draw(void);
+unsigned cl_analog_start(cm_session *);
+void cl_analog_stop(void);
+static inline bool cl_active(void) { return cl_state!=CL_OFF; }
+#else
+static inline bool cl_active(void) { return false; }
+#endif
+#endif

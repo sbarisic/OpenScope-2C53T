@@ -23,6 +23,9 @@
 
 #include "fpga.h"
 #include "stream.h"
+#ifdef CAN_LISTEN
+#include "can_listen.h"
+#endif
 #include "acq_gate.h"
 #include "acq_force.h"
 #include "acq_seek.h"
@@ -4083,6 +4086,77 @@ void stream_hw_stop(void)
 }
 #endif
 
+#ifdef CAN_LISTEN
+#include "scope_cal.h"
+static bool monitor_analog;
+static uint16_t old_dac[2];
+
+unsigned cl_analog_start(cm_session *s)
+{
+    /* See cap3_top.v diagnostic bytes 16..17. Never interpret a plain
+     * CH1 stream as packed decisions on an earlier guest. */
+    uint8_t h[18];
+    uint32_t before=fpga.spi3_hw_timeouts;
+    SPI3_CS_ASSERT();
+    for (unsigned i=0;i<sizeof h;i++) h[i]=spi3_xfer(i?0xff:0x0e);
+    SPI3_CS_DEASSERT();
+    if (h[16]!=0xca || h[17]!=1 || before!=fpga.spi3_hw_timeouts) return CL_IMAGE;
+    cm_config c=s->config;
+    unsigned ch=c.source==2 ? 2 : 1;
+    float factor=scope_cal_probe_factor(ch);
+    if (!c.source && factor!=scope_cal_probe_factor(2)) return CL_INPUT;
+    /* Use the same probe factors as scope mode. Aim for 4 V of positive
+     * headroom (100 counts). Range 6 is ~39.6 mV/count at 1x. The
+     * calibration is an estimate, so expose the raw threshold as well. */
+    unsigned range=0;
+    while (range<9 && scope_cal_volts_per_count(ch,range)<0.038f) range++;
+    s->range=range;
+    old_dac[0]=scope_trigger_dac_last();
+    old_dac[1]=scope_trigger_ch2_last();
+    monitor_analog=true;
+    fpga_scope_write_reg(0x30,0);
+    fpga_scope_write_reg(0x0d,0);
+    fpga_scope_write_reg(0x01,0x0c);
+    zero_stream=true;
+    /* With mask 3, CH1 and CH2 remain independent. Other masks can feed
+     * the same signal to both ADCs (see fpga_set_channel_mask). */
+    fpga_set_channel_mask(c.source ? c.source : 3);
+    for (unsigned i=0;i<2;i++)
+        if (!fpga_apply_vdiv(i+1,range) || !fpga_apply_coupling(i,COUPLING_DC))
+            return CL_INPUT;
+    vTaskDelay(pdMS_TO_TICKS(100));
+    int z1=fpga_factory_zero_q8(ch-1);
+    int z2=fpga_factory_zero_q8(1);
+    float vpc=scope_cal_volts_per_count(ch,range);
+    s->raw=!z1 || (!c.source && !z2) || vpc<=0;
+    int center=c.threshold;
+    if (!center) {
+        float volts=!c.source ? 0.9f : c.invert ? 2.0f : 3.0f;
+        int offset=s->raw ? (c.source ? 128 : 0) : (z1-(c.source ? 0:z2))/256;
+        center=offset+(int)(volts/(vpc>0 ? vpc:0.04f)+0.5f);
+    }
+    if (center<3 || center>252) return CL_INPUT;
+    s->low=center-2;
+    s->high=center+2;
+    /* Program with producer disabled. A 4-count dead band rejects small
+     * fluctuations near threshold. Mode 05 gates the unaveraged packer. */
+    fpga_scope_write_reg(0x32,s->low);
+    fpga_scope_write_reg(0x33,s->high);
+    fpga_scope_write_reg(0x34,(!c.source ? 1:0)|(c.source==2 ? 2:0)|(c.invert ? 4:0));
+    fpga_scope_write_reg(0x30,5);
+    return before==fpga.spi3_hw_timeouts ? CL_READY : CL_IMAGE;
+}
+
+void cl_analog_stop(void)
+{
+    if (!monitor_analog) return;
+    stream_hw_stop();
+    scope_trigger_dac_raw(old_dac[0]);
+    scope_trigger_ch2_raw(old_dac[1]);
+    monitor_analog=false;
+}
+#endif
+
 bool fpga_apply_timebase(uint8_t code)
 {
     if (!fpga_acq_pause())
@@ -4192,6 +4266,9 @@ void EXINT0_IRQHandler(void)
 {
     exint_flag_clear(EXINT_LINE_0);
     fpga.pc0_edges++;
+#ifdef CAN_LISTEN
+    cl_ready_irq();
+#endif
 #ifdef CH1_STREAM
     /* EXINT0 runs at priority 6, below the FreeRTOS syscall ceiling. */
     if (stream_active() && acq_task_handle) {
@@ -4358,6 +4435,14 @@ static void fpga_warmtest_acq_task(void *pv)
 #ifdef CH1_STREAM
         /* The normal producer owns SPI3 here, between complete records.
          * Switching this task in place avoids an unprotected second master. */
+#ifdef CAN_LISTEN
+        if (cl_active()) {
+            cl_poll();
+            held=true;
+            capture_in_flight=false;
+            continue;
+        }
+#endif
         if (stream_active()) {
             stream_poll();
             held=true;
@@ -4904,6 +4989,9 @@ static void fpga_warmtest_acq_task(void *pv)
 bool fpga_acq_pause(void)
 {
 #ifdef CH1_STREAM
+#ifdef CAN_LISTEN
+    if (cl_active()) return false;
+#endif
     if (stream_active()) return false;
 #endif
     if (acq_task_handle == NULL)
@@ -6958,7 +7046,11 @@ QueueHandle_t fpga_create_tasks(void)
      * dvom_TX/dvom_RX/meter_poll: USART2 is dark (FPGA_USART_SILENT_SCOPE is
      * paired by the Makefile target) and nothing may re-posture the FPGA out
      * of the scope mode stock left it in. */
+#ifdef CAN_LISTEN
+    xTaskCreate(fpga_warmtest_acq_task, "fpga", 640, NULL, 3, &acq_task_handle);
+#else
     xTaskCreate(fpga_warmtest_acq_task, "fpga", 256, NULL, 3, &acq_task_handle);
+#endif
     /* The meter tasks ARE created here now (2026-08-17). The comment above used
      * to say USART2 is dark in these builds and nothing may re-posture the FPGA
      * — the first half is no longer true by choice (PC11 + UEN now follow the UI

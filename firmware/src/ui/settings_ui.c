@@ -37,6 +37,9 @@ static const char *settings_items[SETTINGS_ITEM_COUNT] = {
     "Factory Reset",
 #ifdef CH1_STREAM
     "USB Streaming",
+#ifdef CAN_LISTEN
+    "CAN Monitor",
+#endif
 #endif
 };
 

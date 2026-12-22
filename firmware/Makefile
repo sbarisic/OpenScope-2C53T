@@ -108,6 +108,8 @@ C_SOURCES += src/decode/decode_uart.c
 C_SOURCES += src/decode/decode_i2c.c
 C_SOURCES += src/decode/decode_spi.c
 C_SOURCES += src/decode/decode_can.c
+C_SOURCES += src/decode/can_rx.c src/decode/can_monitor.c
+C_SOURCES += src/drivers/can_listen.c src/ui/can_ui.c
 C_SOURCES += src/decode/decode_kline.c
 C_SOURCES += src/modules/compression_test.c
 C_SOURCES += src/modules/alternator_test.c
@@ -231,6 +233,8 @@ CFLAGS += -Wall -Wextra -Wno-unused-parameter
 CFLAGS += -fdata-sections -ffunction-sections
 CFLAGS += -std=gnu11
 CFLAGS += -Os -g
+# The packed receiver has just 327.68 us per bank with the display running.
+$(BUILD_DIR)/can_rx.o $(BUILD_DIR)/can_monitor.o: CFLAGS += -O2
 
 # Assembler flags
 ASFLAGS = $(MCU) $(C_DEFS) $(C_INCLUDES)
@@ -613,6 +617,15 @@ test-stream-slots: | $(BUILD_DIR)
 # write semantics; the vendor macro is the negative control and must lose the
 # completion that lands mid-write.
 .PHONY: test-stream
+.PHONY: test-can-listen
+test-can-listen: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/decode tests/test_can_monitor.c src/decode/can_monitor.c src/decode/can_rx.c -o $(BUILD_DIR)/test_can_monitor
+	$(BUILD_DIR)/test_can_monitor tests/fixtures/can_wire.txt $(CAN_LOG)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCAN_LISTEN -Isrc/decode -Isrc/drivers -Isrc/ui -Isrc/fonts tests/test_can_ui.c src/ui/theme.c src/decode/can_monitor.c src/decode/can_rx.c -o $(BUILD_DIR)/test_can_ui
+	$(BUILD_DIR)/test_can_ui
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCAN_LISTEN -Isrc/drivers -Isrc/decode -Isrc/dsp tests/test_can_port.c src/dsp/shared_mem.c src/decode/can_monitor.c src/decode/can_rx.c -o $(BUILD_DIR)/test_can_port
+	$(BUILD_DIR)/test_can_port
+
 test-stream: | $(BUILD_DIR)
 	gcc -std=c11 -O2 -Wall -Wextra -Werror -DCH1_STREAM -DSTREAM_TEST -Isrc/drivers -Itests tests/test_stream.c src/drivers/stream.c -o $(BUILD_DIR)/test_stream
 	$(BUILD_DIR)/test_stream tests/fixtures/stream.hex
@@ -758,7 +771,7 @@ test-redraw-gate: $(BUILD_DIR)/test_redraw_gate
 # Font drawing against counting LCD stubs: right-aligned edge labels keep
 # their last glyph, opaque strings own the gaps between glyphs. Each with a
 # negative control. See tests/test_font.c.
-$(BUILD_DIR)/test_font: tests/test_font.c src/fonts/font.c src/fonts/font.h \
+$(BUILD_DIR)/test_font: tests/test_font.c src/fonts/font.c src/fonts/font.h src/fonts/font_blend.h \
                         src/fonts/font_small.c src/fonts/font_medium.c \
                         src/fonts/font_large.c src/fonts/font_xlarge.c \
                         src/fonts/font_huge.c src/fonts/font_unit.c | $(BUILD_DIR)
@@ -772,7 +785,8 @@ test-font: $(BUILD_DIR)/test_font
 # The LCD driver's fast paths (window cache, fill, blit, one-column blit)
 # against an ST7789 model and a naive reference frame, panel AND screenshot
 # shadow. lcd.c is #included with LCD_HOST_BUS. See tests/test_lcd_shadow.c.
-$(BUILD_DIR)/test_lcd_shadow: tests/test_lcd_shadow.c src/drivers/lcd.c src/drivers/lcd.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_lcd_shadow: tests/test_lcd_shadow.c src/drivers/lcd.c src/drivers/lcd.h \
+                          src/fonts/can_font.h src/fonts/font_blend.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -Isrc/drivers $< -o $@
 
 test-lcd-shadow: $(BUILD_DIR)/test_lcd_shadow
@@ -1345,7 +1359,8 @@ guest-coldtrace: clean all
 stream-header:
 	python3 ../scripts/fs2header.py ../fpga/out/scope.fs src/drivers/fpga_bitstream_stream.h --name openscope-stream
 
-guest-stream: CFLAGS += -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
+CAN_LISTEN ?= 1
+guest-stream: CFLAGS += $(if $(filter 1,$(CAN_LISTEN)),-DCAN_LISTEN) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
 guest-stream: LDSCRIPT = ld/at32f403a_guest.ld
 guest-stream: clean stream-header all
 

@@ -37,8 +37,38 @@ module tb_stream;
             end
         end
     endtask
-    initial begin #40000000; $fatal(1,"timeout"); end
+    // CH2 is 17. With a 20..24-code differential threshold,
+    // a low, high, in-band and low sample must pack as 1001.
     time first;
+    reg drive_can = 0;
+    integer seq = 0;
+    always @(negedge osc) if (drive_can && dut.s_en && dut.re2) begin
+        case (seq % 4)
+            0: level <= 8'd5;
+            1: level <= 8'd50;
+            2: level <= 8'd39;
+            3: level <= 8'd29;
+        endcase
+        seq <= seq + 1;
+    end
+    task monitor(input [7:0] src, input [7:0] expected);
+        integer i;
+        begin
+            frame('h32,20,2); frame('h33,24,2);
+            frame('h34,src,2); frame('h30,5,2);
+            wait(!ready_n); first=$time;
+            frame('h31,0,518); frame('h31,0,520);
+            if ({rx[3],rx[5],rx[4]} !== 24'hD30000) $fatal(1,"CAN tag");
+            if (rx[6] !== (level==255)) $fatal(1,"clip");
+            for (i=0;i<512;i=i+1)
+                if (rx[8+i] !== expected) $fatal(1,"CAN packing %d %x %x",i,rx[8+i],expected);
+            wait(!ready_n);
+            if ($time-first!=327680) $fatal(1,"CAN period");
+            frame('h30,0,2); #2000;
+        end
+    endtask
+    initial begin #40000000; $fatal(1,"timeout"); end
+
     initial begin
         #2000; frame(1,'h0C,2); frame('h0D,0,2); frame('h30,3,2);
         frame('h0E,0,16);
@@ -57,6 +87,14 @@ module tb_stream;
         level=0; alternate=1;
         frame('h30,1,2); readbank(0,0);
         frame('h30,0,2); alternate=0;
+        frame('h0E,0,18);
+        if ({rx[16],rx[17]} !== 16'hCA01) $fatal(1,"CAN version");
+        level=255; #1000; monitor(0,0);
+        level=35; #1000; monitor(1,255);
+        monitor(0,0); monitor(2,255); monitor(6,0);
+        level=5; seq=1; #500; drive_can=1;
+        // Allow the initial low to pass through the input register.
+        monitor(1,8'h99); drive_can=0;
         // Switching back with the same timebase must still arm a fresh record.
         level=8'd43; #2500000; level=8'd231; #2500000;
         frame(4,0,1027);

@@ -7,6 +7,8 @@
 
 #include "font.h"
 #include "lcd.h"
+#include "font_blend.h"
+#include <string.h>
 
 /* Look up glyph index for an ASCII character. Returns 0xFF if not found. */
 static uint8_t font_glyph_index(char c, const font_t *font)
@@ -25,102 +27,144 @@ static uint8_t font_glyph_index(char c, const font_t *font)
 #define FONT_BAND_PX 256u
 static uint16_t font_band[FONT_BAND_PX];
 
+/* The UI fonts store pairs of pixels per byte, left first. Large numeric
+ * glyphs use runs of up to 16 identical coverages across rows and bands.
+ * Keep a cursor local to the draw so differential updates can walk the
+ * previous and current glyphs in lockstep. */
+typedef struct {
+    const uint8_t *next;
+    uint8_t remaining, alpha;
+    enum { MONO, PAIRS, RUNS } format;
+} glyph_cursor;
+
+static glyph_cursor glyph_begin(const font_t *f, unsigned i)
+{
+    return (glyph_cursor){ f->data+f->offsets[i], 0, 0,
+                           i>=f->aa_count ? MONO : f->rle ? RUNS : PAIRS };
+}
+
+/* Read every packed byte only once. The flash beyond 0x08020000 has a
+ * large read penalty on this MCU. A null palette yields raw coverage. */
+static void glyph_row(glyph_cursor *g, unsigned width, const uint16_t *palette, uint16_t *out)
+{
+    if (g->format==PAIRS) {
+        while (width>=2) {
+            unsigned pair=*g->next++;
+            *out++=palette ? palette[pair>>4] : pair>>4;
+            *out++=palette ? palette[pair&15] : pair&15;
+            width-=2;
+        }
+        if (width) {
+            unsigned a=*g->next++ >> 4;
+            *out=palette ? palette[a] : a;
+        }
+    } else if (g->format==RUNS) {
+        while (width) {
+            if (!g->remaining) {
+                unsigned v=*g->next++;
+                g->remaining=1+(v>>4);
+                g->alpha=v&15;
+            }
+            unsigned n=g->remaining<width ? g->remaining : width;
+            g->remaining-=n;
+            width-=n;
+            uint16_t pixel=palette ? palette[g->alpha] : g->alpha;
+            while (n--) *out++=pixel;
+        }
+    } else {
+        unsigned bits=0;
+        for (unsigned x=0;x<width;x++) {
+            if (!(x&7)) bits=*g->next++;
+            unsigned a=(bits&128) ? 15 : 0;
+            *out++=palette ? palette[a] : a;
+            bits<<=1;
+        }
+    }
+}
+
+/* Standalone host fixtures can omit the LCD shadow. */
+extern uint16_t lcd_shadow_pixel(uint16_t x, uint16_t y) __attribute__((weak));
+
 uint8_t font_draw_char(uint16_t x, uint16_t y, char c,
                        uint16_t fg, uint16_t bg, const font_t *font)
 {
-    uint8_t idx = font_glyph_index(c, font);
-    if (idx == 0xFF || idx >= font->num_glyphs)
-        return font->height / 3;  /* fallback advance for unknown chars */
+    uint8_t idx=font_glyph_index(c,font);
+    if (idx>=font->num_glyphs) return font->height/3;
+    unsigned width=font->widths[idx], advance=font->advances[idx];
+    if (x+width>LCD_WIDTH || y+font->height>LCD_HEIGHT) return advance;
 
-    uint8_t glyph_w = font->widths[idx];
-    uint8_t advance = font->advances[idx];
-    uint8_t bytes_per_row = (glyph_w + 7) / 8;
-    const uint8_t *glyph_data = &font->data[font->offsets[idx]];
-    int transparent = (fg == bg);
-
-    if (x + glyph_w > LCD_WIDTH || y + font->height > LCD_HEIGHT)
+    glyph_cursor g=glyph_begin(font,idx);
+    if (fg==bg) {
+        for (unsigned r=0;r<font->height;r++) {
+            glyph_row(&g,width,NULL,font_band);
+            for (unsigned j=0;j<width;j++) {
+                unsigned a=font_band[j];
+                if (!a) continue;
+                uint16_t pixel=fg;
+                if (a<15 && lcd_shadow_pixel)
+                    pixel=font_blend(lcd_shadow_pixel(x+j,y+r),fg,a);
+                lcd_set_pixel(x+j,y+r,pixel);
+            }
+        }
         return advance;
-
-    if (transparent) {
-        /* Transparent mode: only set foreground pixels, skip background.
-         * Must use per-pixel writes (slower but preserves background). */
-        for (uint8_t row = 0; row < font->height; row++) {
-            const uint8_t *row_data = &glyph_data[row * bytes_per_row];
-            uint32_t bits = 0;
-            for (uint8_t col = 0; col < glyph_w; col++) {
-                if ((col & 7u) == 0u) bits = row_data[col >> 3];
-                if (bits & 0x80u)
-                    lcd_set_pixel(x + col, y + row, fg);
-                bits <<= 1;
-            }
-        }
-    } else if (glyph_w > 0u) {
-        /* Opaque: expand a band of rows into RAM, then lcd_blit_rect() it,
-         * which writes the bus in a tight loop and the screenshot shadow in
-         * one pass. Until 2026-12-16 each pixel was an lcd_write_data() call
-         * (bus, counter and shadow, one pixel at a time) and re-read its
-         * glyph byte: the call may store through any pointer, so the compiler
-         * reloaded row_data[col / 8] for every pixel, and the glyph tables
-         * link above 0x08020000, where a flash data read costs ~115 cycles
-         * against ~10 for the bus write (EXP-95, `ui flashbench`). Each
-         * glyph byte is now read once. */
-        const uint32_t band = FONT_BAND_PX / glyph_w;   /* rows per blit */
-        if (band == 0u) return advance;                 /* wider than a band: no font has one */
-        for (uint32_t row0 = 0; row0 < font->height; row0 += band) {
-            uint32_t rows = font->height - row0;
-            if (rows > band) rows = band;
-            uint16_t *p = font_band;
-            for (uint32_t row = row0; row < row0 + rows; row++) {
-                const uint8_t *row_data = &glyph_data[row * bytes_per_row];
-                for (uint32_t col = 0; col < glyph_w; col += 8u) {
-                    uint32_t bits = row_data[col >> 3];
-                    uint32_t n = glyph_w - col;
-                    if (n > 8u) n = 8u;
-                    for (; n; n--) {
-                        *p++ = (bits & 0x80u) ? fg : bg;
-                        bits <<= 1;
-                    }
-                }
-            }
-            lcd_blit_rect(x, (uint16_t)(y + row0), glyph_w, (uint16_t)rows, font_band);
-        }
-    }
-    if (!transparent) {
-        /* Opaque also owns the inter-glyph gap (advance > glyph width).
-         * Without this, pixels of whatever was drawn there before survive
-         * between the glyphs: a changing FFT peak readout showed "500'5kHz"
-         * on the bench (EXP-74, 2026-11-09). */
-        if (advance > glyph_w && x + advance <= LCD_WIDTH)
-            lcd_fill_rect(x + glyph_w, y, (uint16_t)(advance - glyph_w),
-                          font->height, bg);
     }
 
+    if (width) {
+        uint16_t palette[16];
+        coverage_palette(palette,bg,fg);
+        unsigned band=FONT_BAND_PX/width;
+        for (unsigned row=0;row<font->height;row+=band) {
+            unsigned n=font->height-row;
+            if (n>band) n=band;
+            for (unsigned j=0;j<n;j++)
+                glyph_row(&g,width,palette,font_band+j*width);
+            lcd_blit_rect(x,y+row,width,n,font_band);
+        }
+    }
+    if (advance>width && x+advance<=LCD_WIDTH)
+        lcd_fill_rect(x+width,y,advance-width,font->height,bg);
     return advance;
+}
+
+void font_column_alpha(const char *str, uint16_t dx, const font_t *font, uint8_t *alpha)
+{
+    memset(alpha,0,font->height);
+    unsigned gx=0;
+    for (; *str && gx<=dx; str++) {
+        unsigned i=font_glyph_index(*str,font);
+        if (i>=font->num_glyphs) {
+            gx+=font->height/3;
+            continue;
+        }
+        unsigned width=font->widths[i], col=dx-gx;
+        if (col<width) {
+            glyph_cursor g=glyph_begin(font,i);
+            for (unsigned r=0;r<font->height;r++) {
+                unsigned a;
+                if (g.format==PAIRS) {
+                    unsigned pair=g.next[r*((width+1)/2)+col/2];
+                    a=(col&1) ? pair&15 : pair>>4;
+                } else if (g.format==MONO) {
+                    a=(g.next[r*((width+7)/8)+col/8]&(128u>>(col&7))) ? 15 : 0;
+                } else {
+                    glyph_row(&g,width,NULL,font_band);
+                    a=font_band[col];
+                }
+                if (a>alpha[r]) alpha[r]=a;
+            }
+        }
+        gx+=font->advances[i];
+    }
 }
 
 uint32_t font_string_column(const char *str, uint16_t dx, const font_t *font)
 {
-    if (font->height > 32u) return 0u;
-    uint32_t bits = 0u;
-    uint32_t gx = 0u;
-    for (; *str; str++) {
-        uint8_t idx = font_glyph_index(*str, font);
-        if (idx == 0xFF || idx >= font->num_glyphs) {
-            gx += font->height / 3u;            /* font_draw_char()'s fallback */
-            continue;
-        }
-        const uint8_t glyph_w = font->widths[idx];
-        if (dx >= gx && dx < gx + glyph_w) {    /* OR: glyphs may overlap */
-            const uint32_t col = dx - gx;
-            const uint8_t bytes_per_row = (uint8_t)((glyph_w + 7u) / 8u);
-            const uint8_t *g = &font->data[font->offsets[idx]];
-            for (uint8_t row = 0; row < font->height; row++)
-                if (g[row * bytes_per_row + col / 8u] & (0x80u >> (col % 8u)))
-                    bits |= 1u << row;
-        }
-        gx += font->advances[idx];
-        if (gx > dx + 255u) break;              /* nothing further can cover dx */
-    }
+    if (font->height>32) return 0;
+    uint8_t alpha[32];
+    font_column_alpha(str,dx,font,alpha);
+    uint32_t bits=0;
+    for (unsigned r=0;r<font->height;r++)
+        if (alpha[r]) bits|=1u<<r;
     return bits;
 }
 
@@ -228,36 +272,26 @@ bool font_has_glyphs(const char *str, const font_t *font)
     return true;
 }
 
-/* Compare the two ROM bitmaps instead of storing a framebuffer or reading
- * the LCD. Send each contiguous run of changed pixels of one colour as a
- * single window. The unchanged space between glyphs needs no transfer. */
+/* Compare actual RGB565 output. Even a change between two partial shades
+ * must be sent, while shades quantized to the same colour need no writes.
+ * A contiguous run of changed pixels takes one window regardless of colour. */
 static void patch_glyph(uint16_t x, uint16_t y, uint8_t a, uint8_t b,
                         uint16_t fg, uint16_t bg, const font_t *font)
 {
-    const unsigned width = font->widths[b];
-    const uint8_t *old = font->data + font->offsets[a];
-    const uint8_t *now = font->data + font->offsets[b];
-    for (unsigned row = 0; row < font->height; ++row) {
-        unsigned run = 0, diff = 0, bits = 0;
-        uint16_t colour = bg;
-        for (unsigned col = 0; col < width; ++col) {
-            if (!(col & 7u)) {
-                bits = *now++;
-                diff = *old++ ^ bits;
-            }
-            uint16_t next = (bits & 0x80u) ? fg : bg;
-            if (run && (!(diff & 0x80u) || next != colour)) {
-                lcd_fill_rect(x + col - run, y + row, run, 1, colour);
-                run = 0;
-            }
-            if (diff & 0x80u) {
-                colour = next;
-                ++run;
-            }
-            diff <<= 1;
-            bits <<= 1;
+    unsigned width=font->widths[b];
+    glyph_cursor old=glyph_begin(font,a), now=glyph_begin(font,b);
+    uint16_t palette[16], *before=font_band, *after=font_band+width;
+    coverage_palette(palette,bg,fg);
+    for (unsigned r=0;r<font->height;r++) {
+        glyph_row(&old,width,palette,before);
+        glyph_row(&now,width,palette,after);
+        unsigned col=0;
+        while (col<width) {
+            while (col<width && before[col]==after[col]) col++;
+            unsigned start=col;
+            while (col<width && before[col]!=after[col]) col++;
+            if (col>start) lcd_blit_rect(x+start,y+r,col-start,1,after+start);
         }
-        if (run) lcd_fill_rect(x + width - run, y + row, run, 1, colour);
     }
 }
 
@@ -277,6 +311,7 @@ uint16_t font_update_string_box(uint16_t x, uint16_t y, uint16_t w,
         if (a >= font->num_glyphs || b >= font->num_glyphs ||
             font->advances[a] != font->advances[b] ||
             font->widths[a] != font->widths[b] ||
+            font->widths[b] > FONT_BAND_PX/2 ||
             font->widths[b] > font->advances[b])
             goto repaint;
         tw += font->advances[b];

@@ -49,6 +49,7 @@ void lcd_fill_rect(unsigned short x, unsigned short y, unsigned short w, unsigne
 }
 
 #include "font.h"
+#include <assert.h>
 
 static int tests_run = 0;
 static int tests_passed = 0;
@@ -232,32 +233,88 @@ static void test_string_column(void)
     ASSERT(font_string_column("8", 2, &font_xlarge) == 0u, "tall font should return 0");
 }
 
-/* Every glyph of every font, drawn opaque, matches its bitmap pixel for
- * pixel, gap columns included.
- *
- * 2026-12-16 (EXP-95): opaque glyphs went from one lcd_write_data() per
- * pixel to bands of rows expanded in RAM and blitted. The reference decode
- * here is independent of font.c's: row-major, MSB first, (w + 7) / 8 bytes a
- * row. Drawn at an odd x so no alignment is assumed, with a colour pair that
- * is neither 0 nor 0xFFFF. The negative control decodes LSB first and must
- * disagree, so the comparison can see a bit-order mistake; the 70-row meter
- * digits must take more than one band, so the band seam is covered. */
-static unsigned glyph_mismatch(const font_t *f, uint8_t idx, unsigned x0, unsigned y0,
-                               unsigned short fg, unsigned short bg, int lsb_first)
+/* Independent reference. Decode one glyph into a coverage array, then
+ * compare every pixel, including gaps and the seams between LCD bands. */
+static uint16_t reference_color(uint16_t bg, uint16_t fg, unsigned a)
 {
-    unsigned w = f->widths[idx], adv = f->advances[idx], bpr = (w + 7u) / 8u, bad = 0;
-    const uint8_t *g = &f->data[f->offsets[idx]];
-    for (unsigned r = 0; r < f->height; r++)
-        for (unsigned c = 0; c < adv; c++) {
-            unsigned short want = bg;
-            if (c < w) {
-                uint8_t b = g[r * bpr + c / 8u];
-                unsigned bit = lsb_first ? (b >> (c % 8u)) & 1u : (b >> (7u - c % 8u)) & 1u;
-                want = bit ? fg : bg;
-            }
-            if (fb[y0 + r][x0 + c] != want) bad++;
+    unsigned v=0;
+    const unsigned shifts[]={0,5,11};
+    for (unsigned i=0;i<3;i++) {
+        unsigned shift=shifts[i], mask=i==1 ? 63 : 31;
+        double t=a/15.0;
+        double channel=((bg>>shift)&mask)*(1-t)+((fg>>shift)&mask)*t;
+        v|=(unsigned)(channel+0.5)<<shift;
+    }
+    return v;
+}
+
+uint16_t lcd_shadow_pixel(uint16_t x, uint16_t y) { return fb[y][x]; }
+
+static void reference_alpha(const font_t *f, unsigned idx, uint8_t *alpha)
+{
+    const uint8_t *p=f->data+f->offsets[idx];
+    unsigned w=f->widths[idx], n=w*f->height;
+    if (f->rle) {
+        for (unsigned pos=0;pos<n;) {
+            unsigned run=1+(*p>>4);
+            assert(run<=n-pos);
+            memset(alpha+pos,*p++&15,run);
+            pos+=run;
+        }
+    } else {
+        for (unsigned i=0;i<n;i++) {
+            unsigned x=i%w, y=i/w;
+            uint8_t pair=p[y*((w+1)/2)+x/2];
+            alpha[i]=(x&1) ? pair&15 : pair>>4;
+        }
+    }
+}
+
+static unsigned glyph_mismatch(const font_t *f, uint8_t idx, unsigned x0, unsigned y0,
+                               unsigned short fg, unsigned short bg, int binary)
+{
+    unsigned w=f->widths[idx], bad=0;
+    uint8_t alpha[80*80];
+    assert(idx<f->aa_count && w*f->height<=sizeof alpha);
+    reference_alpha(f,idx,alpha);
+    for (unsigned r=0;r<f->height;r++)
+        for (unsigned c=0;c<f->advances[idx];c++) {
+            unsigned a=c<w ? alpha[r*w+c] : 0;
+            if (binary) a=a>=8 ? 15 : 0;
+            if (fb[y0+r][x0+c]!=reference_color(bg,fg,a)) bad++;
         }
     return bad;
+}
+
+static void test_overlay(void)
+{
+    const font_t *fonts[]={&font_small,&font_medium,&font_large};
+    for (unsigned k=0;k<3;k++) {
+        const font_t *f=fonts[k];
+        unsigned count=0;
+        for (unsigned ch=32;ch<=126;ch++) {
+            unsigned i=f->charmap[ch-32], w=f->widths[i];
+            uint8_t alpha[32*32];
+            assert(w*f->height<=sizeof alpha);
+            reference_alpha(f,i,alpha);
+            for (unsigned r=0;r<f->height;r++)
+                for (unsigned x=0;x<w;x++) fb[r][x]=(x+r)%2 ? 0x31c8 : 0xa928;
+            char s[]={(char)ch,0};
+            font_draw_char(0,0,ch,0xf7de,0xf7de,f);
+            for (unsigned x=0;x<w;x++) {
+                uint8_t column[32];
+                font_column_alpha(s,x,f,column);
+                for (unsigned r=0;r<f->height;r++) {
+                    unsigned a=alpha[r*w+x];
+                    assert(column[r]==a);
+                    assert(fb[r][x]==reference_color((x+r)%2 ? 0x31c8 : 0xa928,0xf7de,a));
+                    if (a && a<15) count++;
+                }
+            }
+        }
+        TEST("FFT columns and transparent edges over two backgrounds");
+        ASSERT(count>0,"no antialiased edge");
+    }
 }
 
 static void test_opaque_pixels(void)
@@ -269,9 +326,9 @@ static void test_opaque_pixels(void)
     const unsigned short fg = 0x5AA5, bg = 0x1234;
     const unsigned x0 = 7, y0 = 3;
     char buf[96];
-    unsigned long lsb_bad = 0, huge_blits = 0;
+    unsigned long huge_blits = 0;
     for (unsigned f = 0; f < 6; f++) {
-        unsigned bad = 0, glyphs = 0, set = 0;
+        unsigned bad = 0, glyphs = 0, set = 0, binary_bad = 0;
         for (unsigned code = fonts[f]->first_char; code <= fonts[f]->last_char; code++) {
             uint8_t idx = fonts[f]->charmap[code - fonts[f]->first_char];
             if (idx == 0xFF || idx >= fonts[f]->num_glyphs) continue;
@@ -280,17 +337,15 @@ static void test_opaque_pixels(void)
             uint8_t adv = font_draw_char((uint16_t)x0, (uint16_t)y0, (char)code, fg, bg, fonts[f]);
             glyphs++;
             bad += glyph_mismatch(fonts[f], idx, x0, y0, fg, bg, 0);
-            lsb_bad += glyph_mismatch(fonts[f], idx, x0, y0, fg, bg, 1);
+            binary_bad += glyph_mismatch(fonts[f], idx, x0, y0, fg, bg, 1);
             for (unsigned r = 0; r < fonts[f]->height; r++)
                 for (unsigned c = 0; c < adv; c++) set += (fb[y0 + r][x0 + c] == fg);
             if (fonts[f] == &font_huge && blits > huge_blits) huge_blits = blits;
         }
         snprintf(buf, sizeof(buf), "%s: %u glyphs pixel-exact (%u fg px)", fnames[f], glyphs, set);
         TEST(buf);
-        ASSERT(bad == 0 && glyphs > 0 && set > 0, "opaque glyph differs from its bitmap");
+        ASSERT(bad == 0 && glyphs > 0 && set > 0 && binary_bad > 0, "opaque glyph differs from its bitmap");
     }
-    TEST("negative control: LSB-first decode disagrees");
-    ASSERT(lsb_bad > 0, "comparison cannot see a bit-order mistake");
     snprintf(buf, sizeof(buf), "font_huge glyphs span bands (max %lu blits)", huge_blits);
     TEST(buf);
     ASSERT(huge_blits > 1, "the band seam was never exercised");
@@ -320,6 +375,7 @@ int main(void)
 
     printf("\n[Opaque pixels]\n");
     test_opaque_pixels();
+    test_overlay();
 
     printf("\n[Column extraction]\n");
     test_string_column();

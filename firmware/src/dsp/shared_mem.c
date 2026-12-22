@@ -9,7 +9,7 @@
 #include <string.h>
 
 /* The shared buffer lives in .bss. */
-static uint8_t pool[SHMEM_POOL_SIZE] __attribute__((aligned(4)));
+static uint8_t pool[SHMEM_POOL_SIZE] __attribute__((aligned(8)));
 static shmem_owner_t current_owner = SHMEM_OWNER_NONE;
 static uint32_t transitions = 0;
 
@@ -24,6 +24,7 @@ static const char *owner_names[SHMEM_OWNER_COUNT] = {
     "Bode",
     "Module",
     "Display",
+    "CAN",
 };
 
 /* RAM needs per owner */
@@ -37,6 +38,7 @@ static const uint32_t owner_needs[SHMEM_OWNER_COUNT] = {
     SHMEM_NEED_BODE,
     0, /* Module — variable, not known at compile time */
     SHMEM_NEED_DISPLAY,
+    SHMEM_POOL_SIZE,
 };
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -45,6 +47,9 @@ static const uint32_t owner_needs[SHMEM_OWNER_COUNT] = {
 
 uint8_t *shared_mem_acquire(shmem_owner_t owner)
 {
+    /* The CAN receiver writes asynchronously from DMA, including while
+     * a redraw is pending. Other users must never evict it. */
+    if (current_owner==SHMEM_OWNER_CAN && owner!=SHMEM_OWNER_CAN) return NULL;
     if (current_owner != owner) {
         /* New owner — zero the pool so stale data doesn't cause issues */
         memset(pool, 0, SHMEM_POOL_SIZE);
@@ -56,7 +61,12 @@ uint8_t *shared_mem_acquire(shmem_owner_t owner)
 
 void shared_mem_release(void)
 {
-    current_owner = SHMEM_OWNER_NONE;
+    if (current_owner!=SHMEM_OWNER_CAN) current_owner = SHMEM_OWNER_NONE;
+}
+
+void shared_mem_release_can(void)
+{
+    if (current_owner==SHMEM_OWNER_CAN) current_owner=SHMEM_OWNER_NONE;
 }
 
 shmem_owner_t shared_mem_owner(void)

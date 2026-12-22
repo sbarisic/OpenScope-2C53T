@@ -75,6 +75,9 @@ void fft_init(const fft_config_t *cfg);
 
 /* Deinitialize FFT engine. Releases shared memory pool. */
 void fft_deinit(void);
+#ifdef CAN_LISTEN
+void fft_restore_after_can(void);
+#endif
 
 /* Check if FFT engine is initialized (has pool ownership). */
 bool fft_is_initialized(void);

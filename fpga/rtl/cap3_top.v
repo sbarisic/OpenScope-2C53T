@@ -159,7 +159,9 @@ module cap3_top #(parameter WBITS = 20, parameter HOLD = 4950000) (
     localparam [15:0] LAST_BIT = 16'd1027 * 16'd8 - 16'd1;
 
     // ======================= SCLK domain: protocol ==========================
-    reg [15:0] cnt;
+    // Longest SPI read is 1027 bytes (8216 bits). Avoid a redundant
+    // pair of counter stages and wide decode gates on this small FPGA.
+    reg [13:0] cnt;
     initial cnt = 16'd0;                          // GSR value; CSN never rises before frame 1
     // M63: the async clear goes through one LUT. csn arrives on a clock-capable
     // pin, so nextpnr routes it straight off the IBUF on long-wire segments, and
@@ -225,7 +227,8 @@ module cap3_top #(parameter WBITS = 20, parameter HOLD = 4950000) (
     // PLL counter results (osc domain, below), read quasi-statically
     reg        lock_s, lock_lost;
     reg [5:0] win = 0;
-    reg [15:0] f_osc = 0;
+    reg [WBITS-10:0] f_osc = 0;
+    wire [15:0] osc_result = f_osc;
     // osc-domain diagnostics, read quasi-statically in the 0x05 window
     reg [7:0] d_r, seen1, seen0, fills, d2_r, seen1b, seen0b;
     initial begin d_r = 8'h00; seen1 = 8'h00; seen0 = 8'h00; fills = 8'h00;
@@ -294,6 +297,13 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     // The SPI clock can stop. Generate PC0 from osc-domain ownership, not
     // from an SPI edge. Tags remain stable from publication through release.
     reg stream = 0, pattern = 0, re = 0, re2 = 0, test_src = 0;
+    // Monitor control is programmed with production stopped. Write 32 (low),
+    // 33 (high), 34 (bit 0 differential, 1 use CH2, 2 inverted polarity),
+    // then 30 05. Values remain stable until 30 00 and the next setup.
+    reg [7:0] can_low = 0, can_high = 0;
+    reg [2:0] can_src = 0;
+    reg can_sel = 0;
+    reg [1:0] clipped = 0;
     reg wr_bank = 0, rd_bank = 0, valid_bank = 0;
     reg [1:0] published = 0, ps1 = 0, ps2 = 0, released = 0, rs1 = 0, rs2 = 0;
     reg [15:0] tag0 = 0, tag1 = 0, block_no = 0;
@@ -305,7 +315,15 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
         if (!csn && cnt == 15 && op == 8'h30) begin
             stream <= si;
             pattern <= sr[0];
+            can_sel <= sr[1];
             if (!si) begin released <= 0; rd_bank <= 0; end
+        end
+        if (!csn && !stream && cnt == 15) begin
+            case (op)
+                8'h32: can_low <= {sr,si};
+                8'h33: can_high <= {sr,si};
+                8'h34: can_src <= {sr[1:0],si};
+            endcase
         end
         // A truncated transaction does not free or advance the bank.
         if (!csn && stream && op == 8'h31 && cnt == 4159 && valid_bank) begin
@@ -354,8 +372,10 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
                  // Stream design marker; clock verification uses a known tone.
                  13'd14:  diag_q <= 8'h53;
                  13'd15:  diag_q <= 8'h01;
-                 13'd22:  diag_q <= f_osc[15:8];
-                 13'd23:  diag_q <= f_osc[7:0];
+                 13'd16:  diag_q <= 8'hCA;
+                 13'd17:  diag_q <= 8'h01;
+                 13'd22:  diag_q <= osc_result[15:8];
+                 13'd23:  diag_q <= osc_result[7:0];
                  13'd24:  diag_q <= npost[15:8];
                  13'd25:  diag_q <= {npost[7:1], 1'b0};
                  13'd26:  diag_q <= {5'b10000, reg0a};
@@ -370,6 +390,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             3: str_q <= valid_bank && stream ? 8'hD3 : 8'h00;
             4: str_q <= tag[7:0];
             5: str_q <= tag[15:8];
+            6: str_q <= {7'd0,can_sel && clipped[rd_bank]};
             default: str_q <= 0;
         endcase
     end
@@ -666,13 +687,30 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     wire [6:0] diff50 = trial - 7'd50;
     wire busy = published[wr_bank] != rs2[wr_bank];
     wire discard = column == 0 ? busy : skip;
-    wire push = re2 && steps == 1 && !discard;
-    wire [7:0] sample8 = test_src ? column[7:0] ^ block_no[7:0] ^ {7'd0,column[8]} : quotient[7:0];
+    // d2_r and d_r are the registered CH1/CH2 values before the 50-sample
+    // audio averager. Never subtract unsigned codes at 8 bits: negative
+    // differences would wrap into the dominant range. The selected threshold
+    // depends on the previous level, giving hysteresis on noisy edges.
+    wire [7:0] sense = can_src[1] ? d_r : d2_r;
+    wire [8:0] delta = {1'b0,sense} - {1'b0,can_src[0] ? d_r : 8'd0};
+    reg above = 0;
+    wire high_now = !delta[8] && delta[7:0] >= (above ? can_low : can_high);
+    wire rail = (&sense || ~|sense) || (can_src[0] && (&d_r || ~|d_r));
+    reg [2:0] bitpos = 0;
+    reg [7:0] pack8 = 0;
+    reg clip_seen = 0;
+    // Mode bits are stable before the double synchronized enable arrives.
+    // Commit the octet on the intervening osc tick after its last bit.
+    reg pack_valid = 0;
+    wire put_byte = can_sel ? (!s_en && bitpos == 0 && pack_valid) : steps == 1;
+    wire push = re2 && put_byte && !discard;
+    wire [7:0] sample8 = can_sel ? pack8 : test_src ? column[7:0] ^ block_no[7:0] ^ {7'd0,column[8]} : quotient[7:0];
     always @(posedge osc) begin
         re <= stream; re2 <= re; test_src <= pattern;
         rs1 <= released; rs2 <= rs1;
         if (!re2) begin
             phase50 <= 0; sum50 <= 25; steps <= 0;
+            bitpos <= 0; above <= 0; pack_valid <= 0; clip_seen <= 0;
             column <= 0; wr_bank <= 0; published <= 0; block_no <= 0;
         end else begin
             if (s_en) begin
@@ -683,13 +721,22 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             if (steps != 0) steps <= steps - 1'b1;
             if (steps > 1)
                 quotient <= {trial < 50 ? trial[5:0] : diff50[5:0], quotient[6:0], trial >= 50};
-            if (steps == 1) begin
+            if (s_en && can_sel) begin
+                above <= high_now;
+                pack8 <= {pack8[6:0],!(high_now ^ can_src[2])};
+                clip_seen <= clip_seen | rail;
+                bitpos <= bitpos + 1'b1;
+                pack_valid <= 1;
+            end
+            if (put_byte) begin
                 if (column == 0) skip <= busy;
                 column <= column + 1'b1;
                 if (&column) begin
+                    clip_seen <= 0;
                     block_no <= block_no + 1'b1;
                     if (!discard) begin
                         if (wr_bank) tag1 <= block_no; else tag0 <= block_no;
+                        clipped[wr_bank] <= clip_seen;
                         published[wr_bank] <= ~published[wr_bank];
                         wr_bank <= ~wr_bank;
                     end
@@ -731,7 +778,9 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     rdiv1024 u_r4 (.clk(osc), .msb(d_osc));
     reg [WBITS-1:0] wcnt = 0;
     reg [2:0] s4 = 0;
-    reg [15:0] c_osc = 0;
+    // A window of 2**WBITS contains only 2**(WBITS-10) divider
+    // pulses. Include the top bit of the final count (1024 at WBITS=20).
+    reg [WBITS-10:0] c_osc = 0;
     wire e4 = s4[1] & ~s4[2];
     always @(posedge osc) begin
         s4 <= {s4[1:0],d_osc};
@@ -874,6 +923,11 @@ module fastcap (
     reg  [6:0]  wh;
     reg  [7:0]  pre;
     reg  [12:0] rh;
+    // Register the borrow with rhz. The counter changes at most once in
+    // eight record steps, and the arm + hit pipeline guarantees a settling
+    // clock after loading rem0. Splitting the decrement shortens the fast
+    // critical path without changing trigger position or counter width.
+    reg rh_borrow = 0;
     reg         pc, pz, rz, rhz;                  // pl == 7, pre == 0, rl == 0, rh == 0
     // st: a step of the record, en of a fill that is not full. wc: st, and
     // wl == 7. Both are registers: a counter enabled by logic on this clock
@@ -887,6 +941,7 @@ module fastcap (
                   rl = 0; rh = 0; rz = 0; rhz = 0; end
     always @(posedge clk) begin
         pz <= pre == 8'd0; rhz <= rh == 13'd0;
+        rh_borrow <= rh[7:0] == 0;
         st <= stn; wc <= stn && (st ? wl == 3'd6 : wl == 3'd7);
         if (st) wl <= wl + 3'd1;
         if (wc) wh <= wh + 7'd1;
@@ -902,7 +957,10 @@ module fastcap (
             if (!fr && qp && armed && !hit) asked <= 1'b1;
             if (hit) begin
                 rl <= rl - 3'd1; rz <= rl == 3'd1;
-                if (rz) rh <= rh - 13'd1;
+                if (rz) begin
+                    rh[7:0] <= rh[7:0] - 8'd1;
+                    if (rh_borrow) rh[12:8] <= rh[12:8] - 5'd1;
+                end
             end
             if (last) full <= 1'b1;
         end

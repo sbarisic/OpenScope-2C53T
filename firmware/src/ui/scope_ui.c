@@ -13,6 +13,7 @@
 #include "ui.h"
 #include "lcd.h"
 #include "font.h"
+#include "font_blend.h"
 #include "theme.h"
 #include "scope_state.h"
 #include "scope_geom.h"
@@ -2551,7 +2552,7 @@ static float fft_display_ref(const fft_config_t *cfg, const float *data,
  *
  * 2026-12-16: each column is COMPOSED in RAM (fft_col) -- black, the bar,
  * grid dots, max-hold, and the pixels of every label, marker and tag that
- * covers it (font_string_column()) -- and then sent in ONE address window.
+ * covers it (font_column_alpha()) -- and then sent in ONE address window.
  * Every pixel is written once per frame with its final value, so nothing on
  * screen is ever erased: the dB scale, the peak tags and the axis labels no
  * longer blink as the columns under them are repainted (seen on unit #1).
@@ -2604,12 +2605,13 @@ static void fft_ovl_column(const fft_overlay_t *o, uint16_t x, uint16_t *col,
             col[o->y - 2u - col_top] = COLOR_RED;
         return;
     }
-    const uint32_t bits = font_string_column(o->text, (uint16_t)(x - o->x), &font_small);
+    uint8_t alpha[32];
+    font_column_alpha(o->text, (uint16_t)(x - o->x), &font_small, alpha);
     for (uint8_t r = 0; r < font_small.height; r++) {
         const uint16_t row = (uint16_t)(o->y + r);
         if (row < col_top || row >= col_bot) continue;
-        if (bits & (1u << r))                       col[row - col_top] = o->fg;
-        else if (o->kind == FFT_OVL_TEXT_OPAQUE)    col[row - col_top] = COLOR_BLACK;
+        uint16_t bg = o->kind == FFT_OVL_TEXT_OPAQUE ? COLOR_BLACK : col[row-col_top];
+        col[row-col_top] = font_blend(bg, o->fg, alpha[r]);
     }
 }
 

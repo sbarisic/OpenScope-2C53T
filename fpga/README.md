@@ -90,6 +90,16 @@ Stock's own registers keep their meaning; the rest are ours.
 | `0F xx` | fast rates only, boots 03. Bits 0 and 1: take CH1 / CH2 on the falling clock edge |
 | `0D xx` | bits 2..0: ADC clock, 0 = 12.5 MHz at the slow rates, 4 = 125 MHz always, 3 = stopped. Bit 3: raw capture. Bit 4: stock's ~200 ms pause |
 
+The [CAN monitor](../docs/design/can_monitor.md) shares the two CH1 stream
+banks. Check diagnostic bytes 16–17 for CA 01 before using it. While stopped
+(30 00), write the low and high comparator thresholds to 32 and 33. Register
+34 selects differential on bit 0, CH2 on bit 1 and inverted polarity on bit 2.
+Use 30 05 to start packed capture at the 12.5 MHz input clock. Opcode 31
+reads a complete 520-byte bank. Bytes 1–3 are C3 31 D3, 4–5 hold the
+little-endian sequence number, and bit 0 of byte 6 flags ADC clipping.
+Bytes 8–519 contain 4,096 decisions, earliest first in the MSB. A short read
+leaves the bank pending. The ordinary stream still uses 30 01 or 30 03.
+
 Opcodes `04` and `05` read the two channels. With averaging on, `14` and `15` read
 the fractions of those samples, in 1/256 counts; read them before the `05`, which
 ends the handover. `03` reads a status, and `0E` reads
@@ -123,7 +133,7 @@ Before this, the design knew only codes `0D` to `12` and ran every other one at
 ## Size
 
 The stream variant reuses CH1 capture RAM. Its routed resource report is
-1,757 LUTs, 1,077 flip-flops and four block RAMs. It retains the oscillator
+1,809 LUTs, 1,102 flip-flops and four block RAMs with CAN packing enabled. It retains the oscillator
 divider check, replacing the four experimental PLL frequency counters at
 diagnostic bytes 14–21 with a design marker and reserved bytes. See the
 [streaming contract](../docs/design/ch1_streaming.md).

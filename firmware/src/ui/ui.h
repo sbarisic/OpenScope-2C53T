@@ -123,7 +123,9 @@ extern volatile bool          math_enabled;
 extern volatile uint8_t       math_op;        /* math_op_t cast */
 extern volatile bool          persist_enabled;
 
-#ifdef CH1_STREAM
+#ifdef CAN_LISTEN
+#define SETTINGS_ITEM_COUNT     14
+#elif defined(CH1_STREAM)
 #define SETTINGS_ITEM_COUNT     13
 #else
 #define SETTINGS_ITEM_COUNT     12

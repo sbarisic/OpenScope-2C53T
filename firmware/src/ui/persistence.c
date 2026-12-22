@@ -10,7 +10,9 @@ static persist_mode_t current_mode = PERSIST_OFF;
 
 void persist_init(void)
 {
-    memset(shared_mem_acquire(SHMEM_OWNER_PERSISTENCE), 0, PERSIST_WIDTH * PERSIST_HEIGHT);
+    uint8_t *pool=shared_mem_acquire(SHMEM_OWNER_PERSISTENCE);
+    if (!pool) return;
+    memset(pool, 0, PERSIST_WIDTH * PERSIST_HEIGHT);
     current_mode = PERSIST_OFF;
 }
 

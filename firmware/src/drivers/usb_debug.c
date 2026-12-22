@@ -11,6 +11,9 @@
 
 #include "usb_debug.h"
 #include "stream.h"
+#ifdef CAN_LISTEN
+#include "can_listen.h"
+#endif
 #include "at32f403a_407.h"
 #include "usbd_core.h"
 #include "usbd_int.h"
@@ -8905,6 +8908,9 @@ static void shell_feed(const uint8_t *bytes, uint16_t len, bool echo)
 {
 #ifdef CH1_STREAM
     if (stream_active()) return;
+#ifdef CAN_LISTEN
+    if (cl_active()) { cmd_pos=0; return; }
+#endif
 #endif
     for (uint16_t i = 0; i < len; i++) {
         char c = (char)bytes[i];

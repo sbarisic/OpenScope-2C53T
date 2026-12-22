@@ -39,6 +39,7 @@ typedef enum {
     SHMEM_OWNER_BODE,
     SHMEM_OWNER_MODULE,      /* External loaded module */
     SHMEM_OWNER_DISPLAY,
+    SHMEM_OWNER_CAN,
     SHMEM_OWNER_COUNT
 } shmem_owner_t;
 
@@ -147,6 +148,7 @@ uint8_t *shared_mem_acquire(shmem_owner_t owner);
 
 /* Release the pool. Safe to call if not owned. */
 void shared_mem_release(void);
+void shared_mem_release_can(void);
 
 /* Check current owner */
 shmem_owner_t shared_mem_owner(void);
