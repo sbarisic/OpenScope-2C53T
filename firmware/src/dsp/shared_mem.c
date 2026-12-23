@@ -26,6 +26,7 @@ static const char *const owner_names[SHMEM_OWNER_COUNT] = {
     "Display",
     "CAN",
     "Time traces",
+    "Settings app",
 };
 
 /* RAM needs per owner */
@@ -41,6 +42,7 @@ static const uint32_t owner_needs[SHMEM_OWNER_COUNT] = {
     SHMEM_NEED_DISPLAY,
     SHMEM_POOL_SIZE,
     SHMEM_NEED_TRACE,
+    APP_RAM,
 };
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -54,6 +56,9 @@ uint8_t *shared_mem_acquire(shmem_owner_t owner)
     /* The CAN receiver writes asynchronously from DMA, including while
      * a redraw is pending. Other users must never evict it. */
     if (current_owner==SHMEM_OWNER_CAN && owner!=SHMEM_OWNER_CAN) return NULL;
+    if (current_owner == SHMEM_OWNER_APP && owner != SHMEM_OWNER_APP) return NULL;
+    if (owner == SHMEM_OWNER_APP && current_owner != SHMEM_OWNER_NONE &&
+        current_owner != owner) return NULL;
     if (current_owner != owner) {
         /* New owner — zero the pool so stale data doesn't cause issues */
         memset(pool, 0, SHMEM_POOL_SIZE);
@@ -65,7 +70,13 @@ uint8_t *shared_mem_acquire(shmem_owner_t owner)
 
 void shared_mem_release(void)
 {
-    if (current_owner!=SHMEM_OWNER_CAN) current_owner = SHMEM_OWNER_NONE;
+    if (current_owner != SHMEM_OWNER_CAN && current_owner != SHMEM_OWNER_APP)
+        current_owner = SHMEM_OWNER_NONE;
+}
+
+void shared_mem_release_app(void)
+{
+    if (current_owner == SHMEM_OWNER_APP) current_owner = SHMEM_OWNER_NONE;
 }
 
 void shared_mem_release_can(void)

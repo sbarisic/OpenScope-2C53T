@@ -1392,11 +1392,14 @@ static void skv_view(char *b, uint8_t n)
 {
     snprintf(b, n, "%s", meter_view_names[meter_layout < METER_LAYOUT_COUNT ? meter_layout : 0]);
 }
-static void skp_view(void)
+static void meter_view_step(int dir, bool allow_switch)
 {
     uint8_t i = 0;
     while (i < METER_LAYOUT_COUNT && meter_view_order[i] != meter_layout) i++;
-    meter_layout = meter_view_order[(i + 1) % METER_LAYOUT_COUNT];
+    do {
+        i = (i + METER_LAYOUT_COUNT + dir) % METER_LAYOUT_COUNT;
+    } while (!allow_switch && meter_submode != 0 && meter_view_order[i] == METER_LAYOUT_FUSE);
+    meter_layout = meter_view_order[i];
     if (meter_layout == METER_LAYOUT_FUSE && meter_submode != 0) {
         meter_function_set(0);                          /* the fuse tester reads a DC drop */
         scope_show_popup("Fuse tester: DC V");
@@ -1406,6 +1409,9 @@ static void skp_view(void)
         if (e && !limits_valid_now(e)) (void)limits_init_from_reading(e);
     }
 }
+
+static void skp_view(void) { meter_view_step(1, true); }
+void meter_layout_step(int dir) { meter_view_step(dir, false); }
 
 static void skv_low(char *b, uint8_t n)
 {

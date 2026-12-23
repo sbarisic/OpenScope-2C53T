@@ -200,7 +200,7 @@ jobs:
           else
             echo "::notice::guest-stream unverified on this run. Dispatch Gate to synthesize scope.fs."
           fi
-          make -C firmware BUILD_DIR=build-memory-tests test-shmem-layout test-trig-edge test-stream test-stream-slots test-fuse test-font test-can-listen test-fft-live test-measure-refresh test-presenter test-spectrum-history
+          make -C firmware BUILD_DIR=build-memory-tests test-keys test-shmem-layout test-trig-edge test-stream test-stream-slots test-fuse test-font test-can-listen test-fft-live test-measure-refresh test-presenter test-spectrum-history
 
       - name: Collect images and SHA256SUMS
         if: ${{ !cancelled() }}

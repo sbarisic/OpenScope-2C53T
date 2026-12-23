@@ -1,3 +1,4 @@
+#include <stdlib.h>
 /*
  * OpenScope 2C53T - Oscilloscope UI
  *
@@ -357,11 +358,56 @@ static void draw_trigger_indicator(const scope_state_t *ss, const theme_t *th,
  * Ground reference markers (left edge)
  * ═══════════════════════════════════════════════════════════════════ */
 
+/* Session-only offsets. The channel position fields are also used in
+ * FPGA commands. Never change those registers to scroll captured data. */
+static volatile int16_t pan_x, pan_y[2], aligned_start;
+static volatile uint32_t pan_revision;
+
+bool scope_pan_pending(void)
+{
+    static uint32_t painted;
+    uint32_t latest = pan_revision;
+    if (painted == latest) return false;
+    painted = latest;
+    return true;
+}
+
+void scope_pan(int dx, int dy, bool reset)
+{
+    if (reset) {
+        pan_x = pan_y[0] = pan_y[1] = 0;
+    } else {
+        int base = aligned_start;
+        if (dx) {
+            int start = pan_start(base, pan_x, FPGA_ADC_BUF_SIZE, LCD_WIDTH);
+            pan_x = pan_start(start, dx, FPGA_ADC_BUF_SIZE, LCD_WIDTH) - base;
+        }
+        unsigned ch = active_channel == 1;
+        if (dy) pan_y[ch] = pan_limit(pan_y[ch] + dy, -SCOPE_H, SCOPE_H);
+    }
+    ++pan_revision;
+}
+
+static bool display_source_ch2(const scope_state_t *ss)
+{
+#ifdef DISPLAY_PIPELINE
+    if (screen.id && !ss->running) return screen.source == 1;
+#endif
+    return ss->trigger.source == TRIG_SRC_CH2;
+}
+
+static int ground_row(int ch, bool dual)
+{
+    int top = dual && ch ? SCOPE_MID_Y + 1 : SCOPE_TOP;
+    int bot = dual && !ch ? SCOPE_MID_Y - 1 : SCOPE_BOT;
+    return pan_limit((top + bot) / 2 + pan_y[ch], top + 2, bot - 3);
+}
+
 static void draw_ground_markers(const scope_state_t *ss, const theme_t *th)
 {
     /* CH1 ground marker — small right-pointing arrow with "1" */
     if (ss->ch1.enabled) {
-        int16_t ch1_y = SCOPE_MID_Y - ss->ch1.position;
+        int16_t ch1_y = ground_row(0, ss->ch1.enabled && ss->ch2.enabled);
         if (ch1_y >= SCOPE_TOP + 2 && ch1_y <= SCOPE_BOT - 3) {
             lcd_set_pixel(0, (uint16_t)ch1_y, th->ch1);
             lcd_set_pixel(1, (uint16_t)ch1_y, th->ch1);
@@ -378,7 +424,7 @@ static void draw_ground_markers(const scope_state_t *ss, const theme_t *th)
 
     /* CH2 ground marker */
     if (ss->ch2.enabled) {
-        int16_t ch2_y = SCOPE_MID_Y - ss->ch2.position;
+        int16_t ch2_y = ground_row(1, ss->ch1.enabled && ss->ch2.enabled);
         if (ch2_y >= SCOPE_TOP + 2 && ch2_y <= SCOPE_BOT - 3) {
             lcd_set_pixel(0, (uint16_t)ch2_y, th->ch2);
             lcd_set_pixel(1, (uint16_t)ch2_y, th->ch2);
@@ -850,6 +896,7 @@ static void trace_map_prep(trace_map_t *a, const volatile uint8_t *buf,
     if (mode != GRATICULE_AUTO && !scope_cal_true_scale_ok(mask_ch + 1, range))
         mode = GRATICULE_AUTO;
     *a = trace_map_make(mode, y_top, y_bot, SCOPE_H, mn, mx, fr);
+    if (mask_ch >= 0 && mask_ch < 2) a->origin_y += pan_y[mask_ch];
 #ifdef CH1_STREAM
     if (mode == GRATICULE_TRUE && mask_ch >= 0)
         trace_map_zero(a, fpga_factory_zero_q8((uint8_t)mask_ch), (int)FPGA_ADC_OFFSET);
@@ -923,7 +970,7 @@ static int16_t trigger_marker_y_full(const scope_state_t *ss)
     const volatile uint8_t *b2 = view_ch2();
     if (!view_ready() || b1 == NULL || b2 == NULL)
         return trigger_marker_y(ss, NULL);
-    const bool src2 = (ss->trigger.source == TRIG_SRC_CH2);
+    const bool src2 = display_source_ch2(ss);
     const bool c1 = ss->ch1.enabled, c2 = ss->ch2.enabled;
     const volatile uint8_t *src = src2 ? b2 : b1;
     uint16_t toff = scope_soft_trigger_offset(ss, src);
@@ -1116,7 +1163,7 @@ void scope_trig_x_set(int32_t tx)
 /* The writer can calculate an offset without mutating the marker being
  * painted from an older capture. Both use the same seam guard and edge. */
 typedef struct { int32_t x_actual,x_true,side,anchor; } alignment_t;
-static uint16_t trace_offset(const scope_state_t *ss,const volatile uint8_t *src_buf,
+static uint16_t aligned_offset(const scope_state_t *ss,const volatile uint8_t *src_buf,
                              bool aligned,uint8_t source,alignment_t *out)
 {
     out->x_actual = -1;
@@ -1227,6 +1274,37 @@ static uint16_t trace_offset(const scope_state_t *ss,const volatile uint8_t *src
     return (uint16_t)(a - tx);
 }
 
+static uint16_t trace_offset(const scope_state_t *ss, const volatile uint8_t *src,
+                             bool ordered, uint8_t source, alignment_t *out, bool display)
+{
+    uint16_t base = aligned_offset(ss, src, ordered, source, out);
+#ifdef DISPLAY_PIPELINE
+    /* Retain the alignment of the published record on STOP. Changing
+     * trigger settings then configures the next capture, not this event. */
+    if ((uintptr_t)src - (uintptr_t)screen.sample < sizeof screen.sample) {
+        static uint32_t generation;
+        static uint16_t saved_base;
+        static alignment_t saved;
+        if (!ss->running && generation && generation == screen.id) {
+            base = saved_base;
+            *out = saved;
+        } else {
+            generation = screen.id;
+            saved_base = base;
+            saved = *out;
+        }
+    }
+#endif
+    if (display) aligned_start = base;
+    int start = pan_start(base, pan_x, FPGA_ADC_BUF_SIZE, LCD_WIDTH);
+    if (out->anchor) {
+        out->x_true += (int)base - start;
+        out->side = out->x_true < 0 ? -1 : out->x_true >= (int)LCD_WIDTH ? 1 : 0;
+        out->x_actual = out->side ? -1 : (int16_t)out->x_true;
+    }
+    return (uint16_t)start;
+}
+
 static uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
                                           const volatile uint8_t *src_buf)
 {
@@ -1239,7 +1317,7 @@ static uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
         source=screen.source;
     }
 #endif
-    uint16_t start=trace_offset(ss,src_buf,ordered,source,&result);
+    uint16_t start=trace_offset(ss,src_buf,ordered,source,&result,true);
     g_trig_x_actual=result.x_actual;
     g_trig_x_true=result.x_true;
     g_trig_side=result.side;
@@ -1307,7 +1385,7 @@ void draw_demo_waveform(uint32_t frame)
          * shift both channels' render windows by the same offset, so the trace
          * stops free-running (dancing) while staying time-aligned. */
         const volatile uint8_t *trig_src =
-            (ss->trigger.source == TRIG_SRC_CH2 && ch2_buf) ? ch2_buf :
+            (display_source_ch2(ss) && ch2_buf) ? ch2_buf :
             (ch1_buf ? ch1_buf : ch2_buf);
         uint16_t toff = scope_soft_trigger_offset(ss, trig_src);
         mask_overlay_begin();
@@ -1360,7 +1438,7 @@ void draw_demo_waveform(uint32_t frame)
 
     /* CH1: sine wave — scale based on vdiv index */
     if (ss->ch1.enabled) {
-        int16_t ch1_center = SCOPE_MID_Y - ss->ch1.position;
+        int16_t ch1_center = SCOPE_MID_Y - ss->ch1.position + pan_y[0];
         int16_t amplitude = 40 - (int16_t)(ss->ch1.vdiv_idx * 2);
         if (amplitude < 10) amplitude = 10;
 
@@ -1377,7 +1455,7 @@ void draw_demo_waveform(uint32_t frame)
 
     /* CH2: square wave */
     if (ss->ch2.enabled) {
-        int16_t ch2_center = SCOPE_MID_Y + 50 - ss->ch2.position;
+        int16_t ch2_center = SCOPE_MID_Y + 50 - ss->ch2.position + pan_y[1];
 
         for (uint16_t x = 0; x < LCD_WIDTH; x++) {
             uint8_t phase = (uint8_t)((x * 4 + draw_frame) & 0x3F);
@@ -2428,6 +2506,9 @@ static uint32_t trace_key(const scope_state_t *ss)
     h=h*31u+(uint32_t)ss->trigger.level;
     h=h*31u+ss->trigger.fine;
     h=h*31u+(uint32_t)scope_trig_x();
+    h=h*31u+(uint16_t)pan_x;
+    h=h*31u+(uint16_t)pan_y[0];
+    h=h*31u+(uint16_t)pan_y[1];
     return h*257u+SCOPE_H;
 }
 
@@ -2446,7 +2527,7 @@ void display_history_capture(void)
     alignment_t alignment;
     uint16_t off=trace_offset(ss,ss->trigger.source==TRIG_SRC_CH2 ?
         fpga_get_ch2_buf():fpga_get_ch1_buf(),fpga_acq_record_time_ordered(),
-        fpga_acq_trig_source_get(),&alignment);
+        fpga_acq_trig_source_get(),&alignment,false);
     for (unsigned ch=0;ch<2;ch++) {
         if (!projection[ch].on) continue;
         const volatile uint8_t *b=(ch?fpga_get_ch2_buf():fpga_get_ch1_buf())+off;
@@ -2554,7 +2635,7 @@ void draw_scope_live_frame(void)
      * channels shift by the same amount to stay time-aligned. */
     {
         const volatile uint8_t *trig_src =
-            (ss->trigger.source == TRIG_SRC_CH2) ? b2 : b1;
+            display_source_ch2(ss) ? b2 : b1;
         uint16_t toff = scope_soft_trigger_offset(ss, trig_src);
         b1 += toff;
         b2 += toff;
@@ -2579,9 +2660,7 @@ void draw_scope_live_frame(void)
      * top, so matching its geometry means matching its y_bot, not its visible
      * extent.
      *
-     * The channel position offset is deliberately NOT applied. The full path
-     * ignores it, and against a centered trace it has no meaning — keeping
-     * it here is what let the two paths disagree in the first place. */
+     * trace_map_prep applies the same per-channel pan in both paths. */
     const bool en1 = ss->ch1.enabled;
     const bool en2 = ss->ch2.enabled;
 
@@ -2604,7 +2683,7 @@ void draw_scope_live_frame(void)
 
     /* Trigger dotted line, placed exactly as the full path places it: on the
      * trigger source's projection, at the record code where the hardware fires. */
-    int16_t trig_y = trigger_marker_y(ss, (ss->trigger.source == TRIG_SRC_CH2) ? &a2 : &a1);
+    int16_t trig_y = trigger_marker_y(ss, display_source_ch2(ss) ? &a2 : &a1);
     if (trig_y < SCOPE_TOP + 2) trig_y = SCOPE_TOP + 2;
     if (trig_y > SCOPE_BOT - 3) trig_y = SCOPE_BOT - 3;
     const uint16_t trig_step = scope_trig_level_focus ? 1u : 3u;   /* dot mask */
@@ -2622,7 +2701,11 @@ void draw_scope_live_frame(void)
 #ifdef DISPLAY_PIPELINE
     const uint8_t style=(en1?1:0)|(en2?2:0)|(trig_step<<2)|(g_mask_ov_on?16:0)|(display_quality?32:0);
     const int16_t anchor=g_trig_x_actual+g_trig_side*512;
-    const bool patch=previous_valid && !g_mask_ov_on && !g_mask_bounds_on &&
+    static int16_t old_ground[2];
+    bool same_ground = old_ground[0] == pan_y[0] && old_ground[1] == pan_y[1];
+    old_ground[0] = pan_y[0];
+    old_ground[1] = pan_y[1];
+    const bool patch=same_ground && previous_valid && !g_mask_ov_on && !g_mask_bounds_on &&
         prev_style==style && prev_hole==hole && prev_bottom==band_bot &&
         prev_trigger==trig_y && prev_anchor==anchor;
     previous_valid=false;
@@ -2766,7 +2849,11 @@ void draw_scope_live_frame(void)
             /* Z-order matches the full path: CH2 painted after CH1 there,
              * so CH2 wins here; trace over trigger line over grid. */
             const int mr = (int)y - (int)SCOPE_TOP;
-            if (mr >= mk_lo && mr < mk_hi)
+            if (x < 4 && en1 && abs((int)y - ground_row(0, en2)) <= 3-(int)x)
+                c = th->ch1;
+            else if (x < 4 && en2 && abs((int)y - ground_row(1, en1)) <= 3-(int)x)
+                c = th->ch2;
+            else if (mr >= mk_lo && mr < mk_hi)
                 c = th->trigger;
             else if (mstrip && y >= band_bot - MASK_STRIP_H &&
                      (!mdot || ((x + y) & 1u) == 0u))
@@ -3430,6 +3517,8 @@ void draw_split_screen(uint32_t frame)
      * height — one screen column is still one sample. */
     const volatile uint8_t *b1 = view_ch1();
     bool trace_live = view_ready() && b1 != NULL;
+    int wave_start = pan_start(SCOPE_RECORD_HEAD_SKIP, pan_x, FPGA_ADC_BUF_SIZE, LCD_WIDTH);
+    aligned_start = SCOPE_RECORD_HEAD_SKIP;
 
     static const int8_t sin_lut[64] = {
          0, 10, 19, 29, 38, 47, 56, 63, 71, 77, 83, 88, 92, 96, 98, 99,
@@ -3449,9 +3538,9 @@ void draw_split_screen(uint32_t frame)
         int16_t wy = -1;
         if (trace_live) {
             /* Start past sample 0 (scope_record.h), like the trace. */
-            if (x + SCOPE_RECORD_HEAD_SKIP < FPGA_ADC_BUF_SIZE)
-                wy = (int16_t)scope_mid -
-                     (int16_t)(((int16_t)b1[x + SCOPE_RECORD_HEAD_SKIP] - 128) * band_h / 256);
+            if (x + wave_start < FPGA_ADC_BUF_SIZE)
+                wy = (int16_t)scope_mid + pan_y[0] -
+                     (int16_t)(((int16_t)b1[x + wave_start] - 128) * band_h / 256);
         } else if (SCOPE_DEMO_REACHABLE) {
             uint8_t idx = (uint8_t)((x * 4 + frame) & 0x3F);
             wy = (int16_t)(scope_mid - (sin_lut[idx] * 25 / 100));

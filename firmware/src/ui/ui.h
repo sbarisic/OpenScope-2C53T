@@ -123,17 +123,24 @@ extern volatile bool          math_enabled;
 extern volatile uint8_t       math_op;        /* math_op_t cast */
 extern volatile bool          persist_enabled;
 
-#if defined(DISPLAY_PIPELINE) && defined(CAN_LISTEN)
-#define SETTINGS_ITEM_COUNT 15
-#elif defined(DISPLAY_PIPELINE)
-#define SETTINGS_ITEM_COUNT 14
-#elif defined(CAN_LISTEN)
-#define SETTINGS_ITEM_COUNT     14
-#elif defined(CH1_STREAM)
-#define SETTINGS_ITEM_COUNT     13
-#else
-#define SETTINGS_ITEM_COUNT     12
+void meter_layout_step(int dir);
+void scope_pan(int dx, int dy, bool reset);
+bool scope_pan_pending(void);
+enum {
+    SET_OSC, SET_SOUND, SET_SHUTDOWN, SET_THEME, SET_MATH, SET_COMPONENT,
+    SET_BODE, SET_STARTUP, SET_ABOUT, SET_SPI, SET_UPDATE, SET_RESET,
+#ifdef CH1_STREAM
+    SET_STREAM,
+#ifdef CAN_LISTEN
+    SET_CAN,
 #endif
+#endif
+#ifdef DISPLAY_PIPELINE
+    SET_RENDER,
+#endif
+    SET_FLIGHT, SET_TEAPOT, SETTINGS_ITEM_COUNT
+};
+enum { DEPTH_FLIGHT = 7, DEPTH_TEAPOT };
 #define SETTINGS_OSC_ITEM_COUNT 9
 #define SETTINGS_ABOUT_LINES    5
 #define METER_SUBMODE_COUNT     11

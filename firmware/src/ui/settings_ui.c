@@ -45,6 +45,8 @@ static const char *settings_items[SETTINGS_ITEM_COUNT] = {
 #ifdef DISPLAY_PIPELINE
     "Rendering",
 #endif
+    "Pulse Flight",
+    "Utah Teapot",
 };
 
 /* Math / Persistence sub-menu items */
@@ -168,7 +170,7 @@ static void draw_settings_top(void)
 
         /* Dynamic values for certain items */
 #ifdef DISPLAY_PIPELINE
-        if (i==SETTINGS_ITEM_COUNT-1) value=display_quality ? "Quality" : "Performance";
+        if (i==SET_RENDER) value=display_quality ? "Quality" : "Performance";
 #endif
         if (i == 0) value = ">";        /* Has sub-menu */
         if (i == 2) value = auto_off_label();  /* Auto Shutdown */
@@ -180,6 +182,7 @@ static void draw_settings_top(void)
         if (i == 8) value = ">";        /* About: has detail screen */
         if (i == 10) value = "DFU";     /* Firmware Update: reboot to bootloader */
 
+        if (i == SET_FLIGHT || i == SET_TEAPOT) value = ">";
         draw_menu_item(i, scroll, selected, settings_items[i], value, th);
     }
 }

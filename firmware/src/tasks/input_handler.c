@@ -2,8 +2,8 @@
  * OpenScope 2C53T - Input Handler
  *
  * All button-to-action mapping logic lives here.
- * The input task (in main.c) handles GPIO polling and debounce,
- * then calls input_handle_button() for the actual logic.
+ * The input task feeds debounced snapshots to the gesture dispatcher.
+ * Solo actions still use the same path as synthetic taps.
  *
  * Integrated features from 4 agent worktrees:
  *   - Cursor measurement mode (TRIGGER toggles, arrows move cursors)
@@ -14,6 +14,7 @@
 
 #include "../ui/scope_mask.h"
 #include "input_handler.h"
+#include "settings_apps.h"
 #include "stream.h"
 #ifdef CAN_LISTEN
 #include "can_listen.h"
@@ -52,8 +53,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* MENU is bit 9 in the raw button-scan state (button_scan.c). */
-#define BTN_SCAN_MENU_MASK  0x0200u
+
 
 /* ── Settings persistence hooks ──────────────────────────────────────
  * The input task is the only thing that changes settings, so it is also what
@@ -122,34 +122,34 @@ void input_handle_settings_ok(void)
 
     if (settings_depth == 0) {
         switch (settings_selected) {
-        case 0: /* Oscilloscope Settings -- enter sub-menu */
+        case SET_OSC: /* Oscilloscope Settings -- enter sub-menu */
             settings_depth = 1;
             settings_sub_selected = 0;
             break;
-        case 2: /* Auto Shutdown -- cycle Off/5/10/15/30/60 min */
+        case SET_SHUTDOWN: /* Auto Shutdown -- cycle Off/5/10/15/30/60 min */
             auto_off_step(1);
             break;
-        case 3: /* Display Mode -- cycle theme */
+        case SET_THEME: /* Display Mode -- cycle theme */
             theme_cycle();
             break;
-        case 4: /* Math Channel -- enter math sub-menu */
+        case SET_MATH: /* Math Channel -- enter math sub-menu */
             settings_depth = 3;
             settings_sub_selected = 0;
             break;
-        case 5: /* Component Tester -- enter component test screen */
+        case SET_COMPONENT: /* Component Tester -- enter component test screen */
             settings_depth = 4;
             comp_test_init();
             break;
-        case 6: /* Bode Plot -- enter bode screen */
+        case SET_BODE: /* Bode Plot -- enter bode screen */
             settings_depth = 6;
             break;
-        case 7: /* Startup on Boot -- cycle target mode */
+        case SET_STARTUP: /* Startup on Boot -- cycle target mode */
             startup_mode_adjust(1);
             break;
-        case 8: /* About -- display info screen */
+        case SET_ABOUT: /* About -- display info screen */
             settings_depth = 2;
             break;
-        case 9: /* FPGA SPI Scanner -- brute-force activation sweep */
+        case SET_SPI: /* FPGA SPI Scanner -- brute-force activation sweep */
             {
                 extern void fpga_scanner_run(void);
                 fpga_scanner_run();
@@ -157,20 +157,20 @@ void input_handle_settings_ok(void)
             break;
 #ifdef CH1_STREAM
 #ifdef CAN_LISTEN
-        case 13:
+        case SET_CAN:
             cl_enter();
             break;
 #endif
-        case 12:
+        case SET_STREAM:
             stream_enter();
             break;
 #endif
 #ifdef DISPLAY_PIPELINE
-        case SETTINGS_ITEM_COUNT-1:
+        case SET_RENDER:
             display_change_profile();
             break;
 #endif
-        case 10: /* Firmware Update -- reboot into DFU bootloader */
+        case SET_UPDATE: /* Firmware Update -- reboot into DFU bootloader */
             {
                 extern void dfu_request_reboot(void);
                 /* Deliberate boundary: we are about to reboot, so anything
@@ -178,6 +178,10 @@ void input_handle_settings_ok(void)
                 (void)settings_store_flush(settings_now_ms());
                 dfu_request_reboot();
             }
+            break;
+        case SET_FLIGHT:
+        case SET_TEAPOT:
+            settings_app_open(settings_selected == SET_FLIGHT ? DEPTH_FLIGHT : DEPTH_TEAPOT);
             break;
         default:
             break;
@@ -571,12 +575,12 @@ static void trig_level_text(const char *what, char *pb, size_t n)
 }
 
 /* UP/DOWN on the level: one ADC code a press (an eighth while averaging),
- * faster while held. */
+ * one step per repeat. Timing comes from keys.c. */
 static void trig_level_key(int dir, char *pb, size_t n)
 {
-    static trig_level_run_t run;
     const uint32_t now = (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
-    const int32_t q4 = trig_level_step(&run, fpga_acq_trig_q4_get(), dir, fpga_acq_fine_level(), now);
+    trig_level_run_t single = {0};
+    const int32_t q4 = trig_level_step(&single, fpga_acq_trig_q4_get(), dir, fpga_acq_fine_level(), now);
     trig_level_text(fpga_apply_trigger_q4(q4) ? "Trig level " : NULL, pb, n);
 }
 
@@ -814,7 +818,7 @@ void input_auto_off_service(QueueHandle_t dq)
  * Main button dispatcher
  * ═══════════════════════════════════════════════════════════════════ */
 
-uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
+static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool recovery)
 {
     scope_state_t *ss = scope_state_get();
     uint8_t cmd = DCMD_REDRAW_ALL;
@@ -849,10 +853,13 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         return DCMD_REDRAW_ALL;
     }
 #endif
-    /* Softkeys (docs/specs/platform/softkey-ui.md): in the meter, the four
-     * buttons under the screen do what the bar above them says. Caught here,
-     * before the per-button cases, so the meter never falls into another
-     * mode's meaning for MOVE/SELECT/TRIGGER/PRM. */
+    if (settings_app_active() && button != BTN_POWER) {
+        settings_app_key(button);
+        cmd = button == BTN_MENU ? DCMD_REDRAW_ALL : DCMD_DRAW_SETTINGS;
+        send_cmd(dq, cmd);
+        return cmd;
+    }
+    /* Meter softkeys and the function picker own their input. */
     if (current_mode == MODE_MULTIMETER) {
         int8_t sk = softkey_slot_for_button(button);
         bool picking = meter_picker_active() && button != BTN_POWER;
@@ -1454,7 +1461,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     case BTN_OK:
         if (current_mode == MODE_SETTINGS) {
 #ifdef DISPLAY_PIPELINE
-            if (!settings_depth && settings_selected==SETTINGS_ITEM_COUNT-1)
+            if (!settings_depth && settings_selected==SET_RENDER)
                 cmd=DCMD_DRAW_SETTINGS;
 #endif
             input_handle_settings_ok();
@@ -1509,9 +1516,10 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
              * POWER alone hit the shutdown countdown and MENU+POWER froze.
              * The bootloader draws its own "firmware upgrade" screen, so no
              * delay/message here — reset immediately while MENU is still down. */
-            if (button_scan_get_raw() & BTN_SCAN_MENU_MASK) {
+            if (recovery && button_scan_power_pair()) {
                 /* Reboot boundary — same reasoning as the DFU entry above. */
                 (void)settings_store_flush(settings_now_ms());
+                if (!button_scan_power_pair()) break;
                 __DSB();
                 NVIC_SystemReset();
                 while (1) { }
@@ -1577,4 +1585,176 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     }
 
     return cmd;
+}
+
+/* Physical gestures are resolved here before the ordinary single-tap
+ * dispatch. The display task alone paints the non-modal guide. */
+static key_state_t keys;
+static volatile uint32_t guide;
+
+static key_policy_t key_policy(void)
+{
+    key_policy_t p = { .vertical = NAV, .horizontal = NAV };
+    uint32_t context = current_mode;
+    bool exclusive = false;
+#ifdef CH1_STREAM
+    exclusive = stream_active();
+#ifdef CAN_LISTEN
+    exclusive |= cl_active();
+#endif
+#endif
+    if (exclusive) context |= 1u << 12;
+    else if (settings_app_active()) {
+        p.layer = APP_KEYS;
+        p.horizontal = p.vertical = ONCE;
+    } else if (current_mode == MODE_MULTIMETER) {
+        if (!meter_picker_active()) {
+            p.layer = METER_KEYS;
+            p.horizontal = ONCE;
+        }
+    } else if (current_mode == MODE_SETTINGS) {
+        /* Changing the selected row must not retarget a held horizontal
+         * adjustment to another option or relay. */
+        p.horizontal = ONCE;
+    } else if (current_mode == MODE_OSCILLOSCOPE) {
+        const scope_state_t *ss = scope_state_get();
+        bool time = true;
+#ifdef FEATURE_FFT
+        time = scope_view == SCOPE_VIEW_TIME;
+        context |= (uint32_t)scope_view << 8;
+#endif
+#ifdef FEATURE_FFT
+        if (scope_view == SCOPE_VIEW_SPLIT) p.layer = SCOPE_KEYS;
+#endif
+        if (time) {
+            p.layer = SCOPE_KEYS;
+            if (ss->cursor.mode == CURSOR_OFF && !mask_focus_active()) {
+                p.horizontal = scope_hpos_focus ? TRIG : TIMEBASE;
+                p.vertical = scope_trig_level_focus ? TRIG : RANGE;
+            }
+        }
+        context |= (uint32_t)active_channel << 13;
+        context |= (uint32_t)scope_menu_get() << 16;
+    }
+    if (current_mode == MODE_SETTINGS) context |= (uint32_t)settings_depth << 4;
+    p.context = context | ((uint32_t)p.layer << 20) |
+                ((uint32_t)p.horizontal << 24) | ((uint32_t)p.vertical << 28);
+    return p;
+}
+
+static void shortcut(button_id_t key, const key_actions_t *a, QueueHandle_t dq)
+{
+    int dir = (key == BTN_RIGHT || key == BTN_UP) ? 1 : -1;
+    bool horiz = key == BTN_LEFT || key == BTN_RIGHT;
+    if (current_mode == MODE_MULTIMETER) {
+        meter_layout_step(dir);
+        send_cmd(dq, DCMD_DRAW_METER);
+    } else if (a->modifier == BTN_PRM) {
+        scope_pan(horiz ? dir * ((a->repeated & KEY(key)) ? 4 : 1) : 0,
+                  horiz ? 0 : -dir, key == BTN_SELECT);
+        /* Display task picks up the latest offsets on its next frame. */
+    } else {
+        const scope_state_t *ss = scope_state_get();
+        char pb[32] = {0};
+        if (key == BTN_SELECT) scope_key_trig_50();
+        else if (key == BTN_CH1 || key == BTN_CH2) {
+            bool second = key == BTN_CH2;
+            if (!(second ? ss->ch2.enabled : ss->ch1.enabled))
+                scope_show_popup("Channel off");
+            else if (!trig_source_to(second)) scope_show_popup("Source unchanged");
+        } else if (horiz) trig_position_move(dir, pb, sizeof pb);
+        else trig_level_key(dir, pb, sizeof pb);
+        if (pb[0]) scope_show_popup(pb);
+        send_cmd(dq, DCMD_DRAW_SCOPE);
+    }
+    settings_store_note_change(settings_now_ms());
+}
+
+static void update_guide(QueueHandle_t dq)
+{
+    uint32_t next = keys.guide ? (1u << 16) | keys.modified : 0;
+    if (next != guide) {
+        guide = next;
+        if (!next) {
+#ifdef DISPLAY_PIPELINE
+            display_repaint = true;
+#else
+            send_cmd(dq, DCMD_REDRAW_ALL);
+#endif
+        }
+        (void)dq;
+    }
+}
+
+uint32_t input_key_wait(uint32_t now) { return keys_wait(&keys, now); }
+
+void input_key_resync(uint16_t held, QueueHandle_t dq)
+{
+    keys_cancel(&keys, held);
+    update_guide(dq);
+}
+
+void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
+{
+    key_policy_t policy = key_policy();
+    if (e && e->tap) {
+        if (!input_auto_off_activity(dq))
+            input_handle_button((button_id_t)e->tap, dq, false);
+        if (key_policy().context != policy.context) input_key_resync(keys.held, dq);
+        return;
+    }
+    key_actions_t a = keys_step(&keys, policy, e ? e->held : keys.held,
+                                e ? e->blocked : 0, e ? e->ms : now, !e);
+    if ((a.press || a.chord || (e && e->held)) && input_auto_off_activity(dq)) {
+        input_key_resync(keys.held, dq);
+        return;
+    }
+    update_guide(dq);
+    for (unsigned i = 1; i <= BTN_POWER; ++i) {
+        if (a.chord & KEY(i)) shortcut((button_id_t)i, &a, dq);
+        else if (a.press & KEY(i)) input_handle_button((button_id_t)i, dq, a.recovery);
+        else continue;
+        if (key_policy().context != policy.context) {
+            input_key_resync(keys.held, dq);
+            break;
+        }
+    }
+}
+
+void input_guide_draw(void)
+{
+    uint32_t g = guide;
+    if (!g || ui_modal_active) return;
+    bool scope = current_mode == MODE_OSCILLOSCOPE;
+    if (!scope && current_mode != MODE_MULTIMETER) return;
+    const theme_t *t = theme_get();
+    const uint16_t bg = 0x08e5;
+    /* Cover the readout and softkeys. Opaque text boxes repaint each
+     * line directly, so the guide needs no full-screen clear. */
+    const uint16_t height = font_small.height;
+    const uint16_t rows = scope ? 4 : 2;
+    uint16_t y = LCD_HEIGHT - rows * height - 4;
+    lcd_fill_rect(0, y, LCD_WIDTH, 2, t->ch1);
+    y += 2;
+    if (scope) {
+        font_draw_string_box(0, y, 160, "PRM   L/R  Pan both",
+            g & (KEY(BTN_LEFT)|KEY(BTN_RIGHT)) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
+        font_draw_string_box(160, y, 160, "U/D  Move channel",
+            g & (KEY(BTN_UP)|KEY(BTN_DOWN)) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
+        y += height;
+        font_draw_string_box(0, y, 320, "SELECT  Reset positions",
+            g & KEY(BTN_SELECT) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
+        y += height;
+        font_draw_string_box(0, y, 320, "TRIGGER   L/R  Position     U/D  Level",
+            t->ch2, bg, &font_small, FONT_ALIGN_CENTER);
+        y += height;
+        font_draw_string_box(0, y, 320, "CH1/CH2  Source     SELECT  Midpoint",
+            t->ch2, bg, &font_small, FONT_ALIGN_CENTER);
+    } else {
+        font_draw_string_box(0, y, 320, "PRM   Meter views", t->ch1, bg, &font_small, FONT_ALIGN_CENTER);
+        y += height;
+        font_draw_string_box(0, y, 320, "LEFT  Previous     RIGHT  Next",
+            g & (KEY(BTN_LEFT)|KEY(BTN_RIGHT)) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
+    }
+    lcd_fill_rect(0, LCD_HEIGHT-2, LCD_WIDTH, 2, bg);
 }

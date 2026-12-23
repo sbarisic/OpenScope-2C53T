@@ -205,6 +205,22 @@ int main(void)
     race=0;
     present();
     assert(display_capture_id()==fpga_acq_frame_generation());
+    /* Pan the same STOP record in both directions. The original impulse
+     * must return to the same pixel without another acquisition. */
+    ss->running=false;
+    uint32_t frozen=display_capture_id();
+    memcpy(reference,sim_panel,sizeof reference);
+    scope_pan(100,-12,false);
+    present();
+    assert(display_capture_id()==frozen);
+    assert(memcmp(reference,sim_panel,sizeof reference));
+    scope_pan(1000,0,false);
+    present();
+    assert(scope_ui_soft_trigger_offset(fpga_get_ch1_buf())==704);
+    scope_pan(0,0,true);
+    present();
+    assert(!memcmp(reference,sim_panel,sizeof reference));
+    ss->running=true;
     unsigned long patch=0,all=0;
     for (unsigned i=0;i<100;i++) {
         record((i*119u)&255);

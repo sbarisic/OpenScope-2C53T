@@ -27,7 +27,20 @@ void power_off(void)          { halt(); }
 void dfu_request_reboot(void) { halt(); }
 void NVIC_SystemReset(void)   { halt(); }
 
-uint16_t button_scan_get_raw(void) { return 0; }
+bool button_scan_power_pair(void) { return false; }
+bool button_scan_recover(uint16_t *held) { (void)held; return false; }
+bool button_scan_inject(uint8_t id)
+{
+    key_event_t e = { .tap = id };
+    return xQueueSend(xInputQueue, &e, 0) == pdTRUE;
+}
+
+/* Already debounced button_id_t mask for native and browser tests. */
+EXPORT int sim_held(unsigned bits)
+{
+    key_event_t e = { .held = (uint16_t)bits, .ms = xTaskGetTickCount() };
+    return xQueueSend(xInputQueue, &e, 0) == pdTRUE;
+}
 void     button_scan_start(void)   {}
 
 EXPORT void sim_boot(void)
@@ -45,7 +58,7 @@ EXPORT void sim_boot(void)
     startup_mode = STARTUP_SCOPE;
     sim_hw_init();
     xDisplayQueue = xQueueCreate(20, sizeof(uint8_t));
-    xInputQueue   = xQueueCreate(15, sizeof(button_id_t));
+    xInputQueue   = xQueueCreate(15, sizeof(key_event_t));
     xTaskCreate(vDisplayTask, "display", 768, NULL, 1, &xDisplayTaskHandle);
     xTaskCreate(vInputTask,   "key",     384, NULL, 4, &xInputTaskHandle);
     health_slot_display = health_register("display", xDisplayTaskHandle);

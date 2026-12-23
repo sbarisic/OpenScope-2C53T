@@ -8394,6 +8394,12 @@ static void cmd_btn(const char *args)
         {"right", BTN_RIGHT}, {"ok", BTN_OK},
     };
     while (*args == ' ') args++;
+    if (!strcmp(args, "stats")) {
+        usb_debug_printf("keys scans=%lu max_cycles=%lu losses=%lu ticks=%lu\r\n",
+                         (unsigned long)key_scans, (unsigned long)key_max_cycles,
+                         (unsigned long)key_losses, (unsigned long)xTaskGetTickCount());
+        return;
+    }
     size_t len = 0;
     while (args[len] && args[len] != ' ') len++;
     uint32_t n = 1;
@@ -8777,6 +8783,7 @@ static const shell_cmd_t shell_cmds[] = {
     CMD_A("fpga scope edge", cmd_fpga_scope_edge, 0,
           "fpga scope edge [rising|falling] Trigger edge (display soft trigger + MCU edge filter)\r\n"),
     CMD_A("btn", cmd_btn, SC_NEEDARGS,
+          "btn stats                      Key scanner timing and queue losses\r\n"
           "btn <name> [n]                  Inject a button press (not power) into the UI\r\n"),
     CMD_A("mask", cmd_mask, 0,
           "mask [status]                   Waveform pass/fail: state, counts, last verdict\r\n"

@@ -1,6 +1,6 @@
 # OpenScope 2C53T - Button & Navigation Manual
 
-Physical buttons: **MENU**, **AUTO**, **SAVE**, **CH1**, **CH2**, **PRM**, **SELECT**, **UP**, **DOWN**, **LEFT**, **RIGHT**, **OK**, **MOVE**
+Physical buttons include **POWER**, **TRIGGER**, **MENU**, **AUTO**, **SAVE**, **CH1**, **CH2**, **PRM**, **SELECT**, **UP**, **DOWN**, **LEFT**, **RIGHT**, **OK**, **MOVE**
 
 Emulator (`emulator/run_emulator.sh`, see `emulator/README.md`): click the key panel under the LCD, or type `M`=MENU, `A`=AUTO, `S`=SAVE (also saves a viewer screenshot), `1`=CH1, `2`=CH2, `P`=PRM, `Space`=SELECT, `T`=TRIGGER, `V`=MOVE, Arrows, `Enter`=OK. POWER has no key there.
 
@@ -19,6 +19,47 @@ Oscilloscope  -->  Multimeter  -->  Signal Generator  -->  Settings
 If you're inside a Settings sub-menu, **MENU** goes back to the top-level Settings list first, then cycles to Oscilloscope on the next press.
 
 ---
+
+## Shortcuts and held keys
+
+Hold **PRM** for 300 ms to show the guide in Scope Time, Split or Meter.
+Press the modifier first or together with the other key. Shortcuts work
+before the guide appears. Releasing either key stops movement. A short
+solo tap still operates the normal softkey on release. Viewing the guide
+alone leaves settings unchanged.
+
+| Mode | Hold | Press | Result |
+| --- | --- | --- | --- |
+| Scope | PRM | LEFT or RIGHT | Move both traces to earlier or later samples |
+| Scope | PRM | UP or DOWN | Shift the selected channel vertically |
+| Scope | PRM | SELECT | Reset both vertical offsets and the shared time offset |
+| Scope | TRIGGER | LEFT or RIGHT | Adjust the requested trigger position |
+| Scope | TRIGGER | UP or DOWN | Adjust the trigger level |
+| Scope | TRIGGER | CH1 or CH2 | Select an enabled trigger source |
+| Scope | TRIGGER | SELECT | Set the level halfway between the source minimum and maximum |
+| Meter | PRM | LEFT or RIGHT | Previous or next view, skipping Fuse outside DC voltage |
+
+Panning works in RUN and STOP and survives the change between them.
+A horizontal tap moves one sample. Holding the key moves four samples
+per repeat. The window stops at the record edges. The edge indicator
+shows when a known trigger point is off screen. Split shows only CH1
+above the spectrum. Panning leaves the analysis and stored samples alone.
+Offsets reset at boot.
+
+| Arrow action | First repeat | Subsequent repeats |
+| --- | --- | --- |
+| Pan the waveform | 300 ms | 20 ms |
+| Adjust the trigger | 300 ms | 50 ms |
+| Navigate a list or cycle Meter views | 300 ms | 80 ms |
+| Change timebase | 300 ms | 100 ms |
+| Change voltage range | 400 ms | 200 ms |
+| Switch Meter function or fly | Fresh press | None |
+
+The scanner targets 1,000 scans per second. It confirms both transitions
+after ten stable samples. Three or more matrix keys can produce an
+ambiguous rectangle. Release the affected keys to use them again.
+USB and ESP button commands remain individual taps. Run `btn stats` twice
+to compare scan and tick counts, maximum scan cycles and queue losses.
 
 ## Oscilloscope Mode
 
@@ -57,7 +98,7 @@ absolute 0 V reference yet, so the strip has no Max/Min/Mean in volts.
 |--------|-----------|--------------|--------------|----------------|
 | **MOVE** | **Arrows**: what the arrow keys adjust (table below) | **Mode**: Auto -> Normal -> Single | **Cursors**: Off -> Time -> Volt -> Both | **Coupling**: DC <-> AC (the relay, read back) |
 | **SELECT** | **Measure >**: open the Measure menu | **Slope**: CH1 ^ -> CH1 v -> CH2 ^ -> CH2 v (source and edge; a channel that is off is skipped) | **Mask**: Off -> Teach -> Stop (hold on a fail) -> On (keep testing) -> Off; pressed while teaching, cancels | **Probe**: 1X <-> 10X |
-| **TRIGGER** | **Trigger >**: open the Trigger menu | **Level**: the arrows set it while this menu is open, one converter step a press and faster while held (1/8 step in Average); press = 50% (the middle of the trigger source's signal) | **Readout**: Basic -> Levels -> Timing | — |
+| **TRIGGER** | **Trigger >**: open the Trigger menu | **Level**: the arrows set it while this menu is open, one converter step per press or repeat (1/8 step in Average); press = 50% (the middle of the trigger source's signal) | **Readout**: Basic -> Levels -> Timing | — |
 | **PRM** | **View**: Time -> FFT -> Split -> Waterfall -> X-Y | **< Back** | **< Back** | **< Back** |
 
 FFT, Split and Waterfall views show **Window** (FFT window function) on SELECT,
@@ -278,7 +319,31 @@ Sine -> Square -> Triangle -> Sawtooth -> Full-Rect Sine -> Half-Rect Sine -> Pu
   FPGA SPI Scanner
   Firmware Update          [USB HID bootloader]
   Factory Reset
+  USB Streaming            [stream builds]
+  CAN Monitor              [CAN builds]
+  Rendering                [display pipeline builds]
+  Pulse Flight
+  Utah Teapot
 ```
+
+### Pulse Flight
+
+Tap **UP** to launch the signal pulse. Tap again to boost. Guide the
+bright head through the gaps between components to earn one point per
+gap. The fading tail can cross obstacles. **OK** pauses or resumes.
+After a collision tap **UP** to retry. Best score lasts until power-off.
+**MENU** returns to the highlighted Pulse Flight row.
+
+### Utah Teapot
+
+The wireframe spins once every eight seconds. The counter shows completed
+frames per second. **MENU** returns to the highlighted Utah Teapot row.
+Auto shutdown still applies to both apps.
+
+The wire grid is generated offline from the
+[freeglut 3.6.0 patch data](https://raw.githubusercontent.com/freeglut/freeglut/566cd459201ae29003ef5686c06506d8646e55c6/src/fg_teapot_data.h).
+Run `python3 scripts/teapot_mesh.py path/to/fg_teapot_data.h` from the
+repository root to reproduce the checked-in table and license notice.
 
 ### Navigation
 

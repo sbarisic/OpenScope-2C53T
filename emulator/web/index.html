@@ -139,11 +139,11 @@ const LEFT = [
   { id:15, name:'power', label:'POWER', icon:POWER, key:null, hint:'hold' },
 ];
 const ARROWS = [
-  { id:10, name:'up', label:'Up', icon:'▲', key:'ArrowUp', hint:'↑', rep:1 },
-  { id:12, name:'left', label:'Left', icon:'◀', key:'ArrowLeft', hint:'←', rep:1 },
+  { id:10, name:'up', label:'Up', icon:'▲', key:'ArrowUp', hint:'↑' },
+  { id:12, name:'left', label:'Left', icon:'◀', key:'ArrowLeft', hint:'←' },
   { id:14, name:'ok', label:'OK, run or stop', icon:RUN_STOP, key:'Enter', hint:'Enter' },
-  { id:13, name:'right', label:'Right', icon:'▶', key:'ArrowRight', hint:'→', rep:1 },
-  { id:11, name:'down', label:'Down', icon:'▼', key:'ArrowDown', hint:'↓', rep:1 },
+  { id:13, name:'right', label:'Right', icon:'▶', key:'ArrowRight', hint:'→' },
+  { id:11, name:'down', label:'Down', icon:'▼', key:'ArrowDown', hint:'↓' },
 ];
 const RIGHT = [
   { id:2, name:'ch2', label:'CH2', key:'2', cls:'ch2' },
@@ -209,17 +209,19 @@ function down(k) {
   k.el.classList.add('down');
   if (sim._sim_is_off()) { held.set(k, 0); restart(); return; }
   if (k.name === 'power') sim._sim_power_held(1);
-  sim._sim_key(k.id);
-  // Arrow repeat as button_scan.c does it: 500 ms, then every 150 ms.
-  const again = () => { sim._sim_key(k.id); held.set(k, setTimeout(again, 150)); };
-  held.set(k, k.rep ? setTimeout(again, 500) : 0);
+  held.set(k, true);
+  updateHeld();
+}
+function updateHeld() {
+  let bits = 0;
+  for (const k of held.keys()) bits |= 1 << k.id;
+  sim?._sim_held(bits);
 }
 function up(k) {
-  if (!held.has(k)) return;
-  clearTimeout(held.get(k));
-  held.delete(k);
+  if (!held.delete(k)) return;
+  updateHeld();
   k.el.classList.remove('down');
-  if (k.name === 'power') sim._sim_power_held(0);
+  if (k.name === 'power') sim?._sim_power_held(0);
 }
 
 function build(row, list) {
@@ -241,6 +243,7 @@ build($('left'), LEFT);
 build($('arrows'), ARROWS);
 build($('right'), RIGHT);
 
+const pressedKeys = new Map();
 addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey || /SELECT|INPUT|^A$/.test(e.target.tagName)) return;
   // Enter and Space on a focused button that is not an instrument key act on it.
@@ -249,10 +252,10 @@ addEventListener('keydown', e => {
   const k = own && (e.key === 'Enter' || e.key === ' ') ? own : KEYS.find(k => k.key === e.key || k.key === e.key.toLowerCase());
   if (!k) return;
   e.preventDefault();
-  if (!e.repeat) down(k);
+  if (!e.repeat) { pressedKeys.set(e.code, k); down(k); }
 });
-addEventListener('keyup', () => { for (const k of [...held.keys()]) up(k); });
-addEventListener('blur', () => { for (const k of [...held.keys()]) up(k); });
+addEventListener('keyup', e => { up(pressedKeys.get(e.code)); pressedKeys.delete(e.code); });
+addEventListener('blur', () => { pressedKeys.clear(); for (const k of [...held.keys()]) up(k); });
 
 // The screen is in the address (#trigger), so a link can point at one.
 function fromHash() {

@@ -32,6 +32,7 @@ extern void system_clock_config(void);
 #include "scope_state.h"
 #include "scope_cal.h"
 #include "input_handler.h"
+#include "settings_apps.h"
 #include "theme.h"
 #include "math_channel.h"
 #include "component_test.h"
@@ -716,8 +717,22 @@ static void vDisplayTask(void *pvParameters)
          * The overlay owner ends with DCMD_REDRAW_ALL, which repaints
          * everything a dropped command would have. */
 #ifndef DISPLAY_PIPELINE
-        const bool got_cmd = xQueueReceive(xDisplayQueue, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
+        bool got_cmd = xQueueReceive(xDisplayQueue, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
 #endif
+        if (settings_app_active()) {
+            health_checkin(health_slot_display);
+            if (ui_modal_active) continue;
+            bool repaint = got_cmd && cmd == DCMD_REDRAW_ALL;
+#ifdef DISPLAY_PIPELINE
+            if (due || repaint)
+#endif
+                settings_app_draw(xTaskGetTickCount(), repaint);
+            continue;
+        }
+        if (settings_app_close_if_needed()) {
+            got_cmd = true;
+            cmd = DCMD_REDRAW_ALL;
+        }
 #ifdef CAN_LISTEN
         static bool was_can;
         if (cl_active()) {
@@ -879,7 +894,7 @@ static void vDisplayTask(void *pvParameters)
         }
         {
 #ifdef DISPLAY_PIPELINE
-            if (!due) continue;
+            if (!due) { input_guide_draw(); continue; }
 #endif
             uint32_t ib = info_bar_epoch();
             if (ib != g_info_bar_epoch) {
@@ -889,6 +904,14 @@ static void vDisplayTask(void *pvParameters)
         }
         if (current_mode == MODE_OSCILLOSCOPE) {
             const scope_state_t *ss_anim = scope_state_get();
+            /* Collapse fast pan repeats to the newest position at the next
+             * presentation. STOP has no periodic redraw of its own. */
+            if (scope_pan_pending() && !layout_changed) {
+                scope_render(frame, scope_incremental_available(ss_anim)
+                                   ? REDRAW_INCREMENTAL : REDRAW_FULL);
+                input_guide_draw();
+                continue;
+            }
             /* The softkey bar came or went. In the time view it covers the
              * plot, so showing it is just drawing it; every other change
              * repaints the plot. Outside `running`: a stopped scope's bar
@@ -1024,7 +1047,7 @@ static void vDisplayTask(void *pvParameters)
                 if (scope_view!=SCOPE_VIEW_TIME || display_trace==TRACE_PERSIST)
                     q.new_data=true;
                 if (got_cmd && (cmd==DCMD_REDRAW_ALL || cmd==DCMD_DRAW_SCOPE ||
-                                cmd==DCMD_DRAW_FFT)) continue;
+                                cmd==DCMD_DRAW_FFT)) { input_guide_draw(); continue; }
 #endif
                 redraw_action_t act = redraw_gate_step(&scope_gate, &q);
                 if (act == REDRAW_SKIP)
@@ -1120,6 +1143,7 @@ static void vDisplayTask(void *pvParameters)
             }
         }
 #endif
+        input_guide_draw();
         g_screen_painted = false;
 
         frame++;
@@ -1129,8 +1153,7 @@ static void vDisplayTask(void *pvParameters)
 /*
  * Input Task (Priority 4 — highest user task, matches original firmware)
  *
- * Receives hardware-debounced button presses from the TMR3 matrix scan
- * driver (button_scan.c), then delegates to input_handle_button() for
+ * Receives debounced snapshots or synthetic taps and delegates to input_keys() for
  * all action logic.
  *
  * The old GPIO polling code was replaced after hardware testing confirmed
@@ -1150,7 +1173,7 @@ static void vInputTask(void *pvParameters)
     button_scan_start();
 
     for (;;) {
-        button_id_t pressed;
+        key_event_t event;
 #ifdef EMULATOR_BUILD
         if (g_emu_key != 0u) {
             const uint8_t k = (uint8_t)(g_emu_key - 1u);
@@ -1162,13 +1185,11 @@ static void vInputTask(void *pvParameters)
         }
 #endif
 
-        /* Block until TMR3 ISR confirms a debounced button press */
-        if (xQueueReceive(xInputQueue, &pressed, pdMS_TO_TICKS(100)) == pdTRUE) {
-            /* Every press is activity for the auto power-off. A key that
-             * cancels its countdown does only that. */
-            if (!input_auto_off_activity(xDisplayQueue))
-                input_handle_button(pressed, xDisplayQueue);
-        }
+        uint32_t wait = input_key_wait(xTaskGetTickCount());
+        bool got = xQueueReceive(xInputQueue, &event, wait) == pdTRUE;
+        uint16_t held;
+        if (button_scan_recover(&held)) input_key_resync(held, xDisplayQueue);
+        else input_keys(got ? &event : NULL, xTaskGetTickCount(), xDisplayQueue);
 
         /* Auto power-off: countdown for the last 30 s, then off. */
 #ifdef CH1_STREAM
@@ -1200,8 +1221,7 @@ static float probe_factor_from_state(uint8_t ch)
  * `btn` command; returns false if the queue is full or not yet created. */
 bool input_inject_button(button_id_t b)
 {
-    if (xInputQueue == NULL) return false;
-    return xQueueSend(xInputQueue, &b, 0) == pdTRUE;
+    return button_scan_inject((uint8_t)b);
 }
 
 /* The full repaint a MODE press ends with, for code that changes
@@ -1552,11 +1572,11 @@ int main(void)
 
     /* Create queues */
     xDisplayQueue = xQueueCreate(20, sizeof(uint8_t));
-    xInputQueue   = xQueueCreate(15, sizeof(button_id_t));
+    xInputQueue   = xQueueCreate(15, sizeof(key_event_t));
 
     continuity_buzzer_init();
 
-    /* Initialize button matrix scan driver (TMR3 ISR at 500Hz).
+    /* Initialize button matrix scan driver (TMR3 ISR at nominal 1 kHz).
      * This replaces the old passive GPIO reads that didn't work on hardware.
      * The driver handles all GPIO config for the 4x3 matrix + 3 passive pins. */
     button_scan_init(xInputQueue);

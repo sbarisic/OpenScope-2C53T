@@ -85,7 +85,11 @@ $(B)/native/test_trace_present.o: test_trace_present.c $(B)/main_ui.c Makefile
 $(B)/trace_present: $(filter-out $(B)/native/shots.o $(B)/native/scope_ui.o $(B)/native/scope_strip.o,$(NATIVE_O)) $(B)/native/strip_pipeline.o $(B)/native/scope_pipeline.o $(B)/native/test_trace_present.o
 	$(CC) $^ $(LIBS) -Wl,--wrap=fpga_acq_frame_generation,--wrap=xTaskGetTickCount,--wrap=fft_process -o $@
 
-test: $(B)/trace_present native $(B)/routing $(B)/meter_refresh $(B)/continuity_fast $(B)/meter_picker
+$(B)/keys_ui: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/test_keys_ui.o
+	$(CC) $^ $(LIBS) -o $@
+
+test: $(B)/keys_ui $(B)/trace_present native $(B)/routing $(B)/meter_refresh $(B)/continuity_fast $(B)/meter_picker
+	$(B)/keys_ui
 	$(B)/meter_picker
 	$(B)/continuity_fast
 	$(B)/routing

@@ -42,7 +42,7 @@ C_SOURCES += src/ui/scope_layout.c
 C_SOURCES += src/ui/drawstat.c src/ui/presenter.c src/ui/display_runtime.c src/ui/spectrum_history.c
 C_SOURCES += src/ui/fuse_model.c
 C_SOURCES += src/ui/siggen_ui.c
-C_SOURCES += src/ui/settings_ui.c
+C_SOURCES += src/ui/settings_ui.c src/ui/settings_apps.c src/ui/pulse_flight.c src/ui/utah_teapot.c
 C_SOURCES += src/ui/component_ui.c
 C_SOURCES += src/ui/resistor_calc_ui.c
 C_SOURCES += src/ui/bode_ui.c
@@ -62,7 +62,7 @@ C_SOURCES += src/drivers/flash_regions_w25q.c
 C_SOURCES += src/drivers/esp_comm.c
 C_SOURCES += src/drivers/stream.c
 C_SOURCES += src/drivers/watchdog.c
-C_SOURCES += src/drivers/button_scan.c
+C_SOURCES += src/drivers/button_scan.c src/tasks/keys.c
 C_SOURCES += src/drivers/continuity_buzzer.c
 C_SOURCES += src/drivers/buzzer_pwm.c
 C_SOURCES += src/drivers/dfu_boot.c
@@ -809,6 +809,12 @@ $(BUILD_DIR)/test_lcd_shadow: tests/test_lcd_shadow.c src/drivers/lcd.c src/driv
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -Isrc/drivers $< -o $@
 
 .PHONY: test-presenter
+.PHONY: test-keys
+test-keys: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/tasks -Isrc/ui -Isrc/dsp tests/test_keys.c \
+	    src/tasks/keys.c src/ui/pulse_flight.c src/ui/utah_teapot.c src/dsp/shared_mem.c -lm -o $(BUILD_DIR)/test_keys
+	$(BUILD_DIR)/test_keys
+
 test-presenter: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/ui tests/test_presenter.c src/ui/presenter.c -o $(BUILD_DIR)/test_presenter
 	$(BUILD_DIR)/test_presenter

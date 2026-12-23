@@ -51,6 +51,17 @@ static inline void trace_map_zero(trace_map_t *a, uint16_t raw_q8, int offset)
     if (raw_q8) a->origin_q8 = raw_q8 + offset * 256;
 }
 
+/* Pure display transforms. Keep origins separate from acquisition position. */
+static inline int pan_limit(int n, int lo, int hi)
+{
+    return n < lo ? lo : n > hi ? hi : n;
+}
+
+static inline int pan_start(int aligned, int offset, int record, int width)
+{
+    return pan_limit(aligned + offset, 0, record > width ? record - width : 0);
+}
+
 static inline int16_t trace_y_fine(const trace_map_t *a, int value_q8)
 {
     int dy = (value_q8 - a->origin_q8) * a->h;

@@ -10,6 +10,7 @@
 #define INPUT_HANDLER_H
 
 #include "ui.h"
+#include "keys.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 
@@ -22,7 +23,10 @@
  *
  * Returns the display command sent (or 0 if none).
  */
-uint8_t input_handle_button(button_id_t button, QueueHandle_t display_queue);
+uint32_t input_key_wait(uint32_t now);
+void input_key_resync(uint16_t held, QueueHandle_t dq);
+void input_keys(const key_event_t *event, uint32_t now, QueueHandle_t dq);
+void input_guide_draw(void);
 
 /*
  * Handle OK press in settings menu (top-level and sub-menus).
