@@ -19,6 +19,23 @@
 #include <string.h>
 
 #define LCD_HOST_BUS 1
+#ifdef DISPLAY_PIPELINE
+#include "presenter.h"
+typedef void *TaskHandle_t;
+static struct { uint32_t ctrl,paddr,maddr,dtcnt; } channel;
+static struct { uint32_t sts,clr,CYCCNT; } bus;
+#define DMA2_CHANNEL1 (&channel)
+#define DMA2 (&bus)
+#define DWT (&bus)
+#define __DSB() ((void)0)
+#define __get_IPSR() 0
+#define xTaskGetCurrentTaskHandle() ((void *)1)
+#define crm_periph_clock_enable(a,b) ((void)0)
+volatile present_stats_t display_stats;
+volatile bool display_no_dma,display_force_dma;
+static unsigned error;
+static void lcd_host_dma_complete(const uint16_t *src,unsigned n);
+#endif
 void delay_ms(uint32_t ms) { (void)ms; }
 #include "../src/drivers/lcd.c"
 
@@ -59,6 +76,15 @@ void lcd_host_bus_dat(uint16_t v)
     }
 }
 
+#ifdef DISPLAY_PIPELINE
+static void lcd_host_dma_complete(const uint16_t *src,unsigned n)
+{
+    if (channel.ctrl!=0x4591u || channel.paddr!=0x60020000u || n>320 || !n) abort();
+    for (unsigned i=0;i<(error?n/2:n);++i) lcd_host_bus_dat(src[i]);
+    bus.sts=error ? 8u : 2u;
+}
+#endif
+
 /* ── reference frame: the obvious semantics of each call ──────────────── */
 static uint16_t ref[LCD_HEIGHT][LCD_WIDTH];
 
@@ -82,6 +108,9 @@ static unsigned long checked_px;
 
 static int check(const char *what, int step)
 {
+#ifdef DISPLAY_PIPELINE
+    lcd_dma_drain();
+#endif
     int bad_panel = 0, bad_shadow = 0;
     for (int y = 0; y < LCD_HEIGHT; y++) {
         for (int x = 0; x < LCD_WIDTH; x++) {
@@ -186,6 +215,9 @@ static void reset_all(void)
 
 int main(void)
 {
+#ifdef DISPLAY_PIPELINE
+    lcd_dma_enable(1);
+#endif
     printf("=== LCD fast paths: panel + shadow vs a naive frame ===\n");
 
     /* The fault screen bypasses the normal font renderer. Check both the
@@ -232,6 +264,37 @@ int main(void)
     printf("  column sweep: %lu commands for 320 windows (CASET+RAMWR each, RASET once)\n", sent);
     if (sent != 320u * 2u + 1u) { printf("  FAIL: expected %u\n", 320u * 2u + 1u); fails++; }
 
+#ifdef DISPLAY_PIPELINE
+    static uint16_t colors[256],rgb[LCD_WIDTH];
+    static uint8_t idx[256],row[LCD_WIDTH];
+    for (int i=0;i<256;i++) colors[i]=i*213;
+    lcd_index_palette(colors,idx);
+    for (int i=0;i<LCD_WIDTH;i++) {
+        row[i]=(uint8_t)(i*137);
+        rgb[i]=colors[row[i]];
+    }
+    lcd_index_rows(238,4,row,colors,idx);
+    ref_blit(0,238,LCD_WIDTH,1,rgb);
+    ref_blit(0,239,LCD_WIDTH,1,rgb);
+    check("clipped indexed waterfall",0);
+    for (unsigned h=3;h<=24;h*=2) {
+        lcd_index_rows(18,h,row,colors,idx);
+        for (unsigned y=18;y<18+h;y++) ref_blit(0,y,LCD_WIDTH,1,rgb);
+        check("adaptive indexed waterfall",0);
+    }
+    memset(col,0x24,sizeof col);
+    lcd_blit_rect(15,9,1,100,col);
+    ref_blit(15,9,1,100,col);
+    check("flat column",0);
+    display_force_dma=true;
+    if (!display_stats.dma || display_stats.faults) fails++;
+    error=1;
+    lcd_blit_rect(50,0,1,100,col);
+    ref_blit(50,0,1,100,col);
+    memset(col,0,sizeof col); /* the asynchronous transfer owns a copy */
+    check("partial DMA recovery",0);
+    if (display_stats.faults!=1 || tx.owner) fails++;
+#endif
     printf("  %lu pixel comparisons, %lu panel writes\n", checked_px, p_writes);
     printf("=== %s ===\n", fails ? "FAILED" : "all passed");
     return fails ? 1 : 0;

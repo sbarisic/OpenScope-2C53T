@@ -18,6 +18,7 @@
 #ifdef CAN_LISTEN
 #include "can_listen.h"
 #endif
+#include "presenter.h"
 #include "ui.h"
 #include "softkey.h"
 #include "scope_softkey.h"
@@ -164,6 +165,11 @@ void input_handle_settings_ok(void)
             stream_enter();
             break;
 #endif
+#ifdef DISPLAY_PIPELINE
+        case SETTINGS_ITEM_COUNT-1:
+            display_change_profile();
+            break;
+#endif
         case 10: /* Firmware Update -- reboot into DFU bootloader */
             {
                 extern void dfu_request_reboot(void);
@@ -212,6 +218,10 @@ void input_handle_settings_ok(void)
                 math_op = 0;
             }
         } else if (settings_sub_selected == 1) {
+#ifdef DISPLAY_PIPELINE
+            display_trace=(display_trace+1)%3;
+            persist_enabled=display_trace==TRACE_PERSIST;
+#else
             /* Persistence: toggle on/off with pool lifecycle */
             persist_enabled = !persist_enabled;
             if (persist_enabled) {
@@ -223,6 +233,7 @@ void input_handle_settings_ok(void)
             } else {
                 persist_deinit();
             }
+#endif
         } else if (settings_sub_selected == 2) {
             /* Back */
             settings_depth = 0;
@@ -644,6 +655,9 @@ void scope_key_readout(void)
 #ifdef FEATURE_FFT
 void scope_key_view(void)
 {
+#ifdef DISPLAY_PIPELINE
+    spectrum_request(SPEC_VIEW);
+#else
     scope_view_t prev_view = scope_view;
     scope_view = (scope_view_t)((scope_view + 1) % SCOPE_VIEW_COUNT);
 
@@ -666,15 +680,20 @@ void scope_key_view(void)
         /* Returning to time-domain — release pool */
         fft_deinit();
     }
+#endif
 }
 
 void scope_key_fft_window(void)
 {
+#ifdef DISPLAY_PIPELINE
+    spectrum_request(SPEC_WINDOW);
+#else
     static const char *const names[] = { "Rect", "Hann", "Hamming", "Blackman-Harris", "Flat top" };
     char pb[24];
     unsigned w = (unsigned)fft_cycle_window();
     snprintf(pb, sizeof(pb), "Window: %s", (w < 5u) ? names[w] : "?");
     scope_show_popup(pb);
+#endif
 }
 #else
 void scope_key_view(void) { }
@@ -685,13 +704,22 @@ void scope_key_fft_window(void) { }
  * Orderly power-off: the POWER hold and the auto power-off end here.
  * ═══════════════════════════════════════════════════════════════════ */
 
+static void claim_overlay(void)
+{
+#ifdef DISPLAY_PIPELINE
+    display_takeover();
+#else
+    ui_modal_active = true;
+#endif
+}
+
 static void input_power_off(void) __attribute__((noreturn));
 static void input_power_off(void)
 {
     const theme_t *th = theme_get();
     const uint16_t bg = 0x0010;     /* the POWER countdown's background */
 
-    ui_modal_active = true;
+    claim_overlay();
     lcd_fill_rect(60, 80, 200, 80, bg);
     font_draw_string_center(160, 110, "Goodbye!",
                             th->success, bg, &font_large);
@@ -764,7 +792,7 @@ void input_auto_off_service(QueueHandle_t dq)
         const uint32_t secs = (left_ms + 999u) / 1000u;
         if (!s_auto_off_shown) {
             /* Claim the screen; let a frame already in flight finish. */
-            ui_modal_active = true;
+            claim_overlay();
             vTaskDelay(pdMS_TO_TICKS(120));
             s_auto_off_shown = true;
             s_auto_off_secs = 0u;
@@ -791,6 +819,14 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     scope_state_t *ss = scope_state_get();
     uint8_t cmd = DCMD_REDRAW_ALL;
     char pb[24];
+#ifdef DISPLAY_PIPELINE
+    display_input_tick=xTaskGetTickCount();
+    if (display_pattern) {
+        display_pattern=false;
+        display_repaint=true;
+        if (button!=BTN_POWER) return DCMD_REDRAW_ALL;
+    }
+#endif
 
 #ifdef CH1_STREAM
 #ifdef CAN_LISTEN
@@ -1003,6 +1039,9 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         } else if (current_mode == MODE_OSCILLOSCOPE) {
 #ifdef FEATURE_FFT
             if (scope_view != SCOPE_VIEW_TIME) {
+#ifdef DISPLAY_PIPELINE
+                spectrum_request(SPEC_AUTO);
+#else
                 /* Auto-configure the spectrum view on what it actually
                  * analyses: the live CH1 record (head skipped, as the views
                  * do) when there is one, the demo signal only otherwise —
@@ -1025,6 +1064,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
                                          1000.0f, 0.0f, 0.8f);
                     fft_auto_configure(sbuf, FFT_SIZE);
                 }
+#endif
 #endif
                 send_cmd(dq, cmd);
                 break;
@@ -1110,7 +1150,11 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 #ifdef FEATURE_FFT
         else if (current_mode == MODE_OSCILLOSCOPE &&
                  scope_view != SCOPE_VIEW_TIME) {
+#ifdef DISPLAY_PIPELINE
+            spectrum_request(SPEC_UP);
+#else
             fft_adjust_ref_level(5.0f);
+#endif
             send_cmd(dq, cmd);
         }
 #endif
@@ -1187,7 +1231,11 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 #ifdef FEATURE_FFT
         else if (current_mode == MODE_OSCILLOSCOPE &&
                  scope_view != SCOPE_VIEW_TIME) {
+#ifdef DISPLAY_PIPELINE
+            spectrum_request(SPEC_DOWN);
+#else
             fft_adjust_ref_level(-5.0f);
+#endif
             send_cmd(dq, cmd);
         }
 #endif
@@ -1281,7 +1329,11 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 #ifdef FEATURE_FFT
         else if (current_mode == MODE_OSCILLOSCOPE &&
             scope_view != SCOPE_VIEW_TIME) {
+#ifdef DISPLAY_PIPELINE
+            spectrum_request(SPEC_IN);
+#else
             fft_zoom_in();
+#endif
             send_cmd(dq, cmd);
         }
 #endif
@@ -1358,7 +1410,11 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 #ifdef FEATURE_FFT
         else if (current_mode == MODE_OSCILLOSCOPE &&
             scope_view != SCOPE_VIEW_TIME) {
+#ifdef DISPLAY_PIPELINE
+            spectrum_request(SPEC_OUT);
+#else
             fft_zoom_out();
+#endif
             send_cmd(dq, cmd);
         }
 #endif
@@ -1397,6 +1453,10 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 
     case BTN_OK:
         if (current_mode == MODE_SETTINGS) {
+#ifdef DISPLAY_PIPELINE
+            if (!settings_depth && settings_selected==SETTINGS_ITEM_COUNT-1)
+                cmd=DCMD_DRAW_SETTINGS;
+#endif
             input_handle_settings_ok();
             send_cmd(dq, cmd);
         } else if (current_mode == MODE_SIGNAL_GEN) {
@@ -1463,7 +1523,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
              * 2026-08-20). ui_modal_active makes the display task drop all
              * rendering; the short delay lets a frame already in flight
              * finish before we paint over it. */
-            ui_modal_active = true;
+            claim_overlay();
             vTaskDelay(pdMS_TO_TICKS(120));
 
             /* Countdown 3..2..1 while POWER button held. The full overlay is

@@ -16,6 +16,12 @@ int main(void)
             const int n = ns[k];
             const float pre = n < 1024 ? (1024 - n) / fs * 1000.f : 0.f;
             const uint32_t slow = acq_force_wait_ms(fs, n, false, 0), quick = acq_force_wait_ms(fs, n, true, 0);
+            uint32_t fast=acq_display_wait_ms(fs,n,true,0);
+            CHECK(fast==((fs>=1250000.f && n<=1024)?acq_force_wait_ms(fs,n,true,12):quick),
+                  "wrong display floor at %g, n=%d",fs,n);
+            CHECK(acq_display_wait_ms(fs,n,false,0)==slow, "changed trigger grace");
+            CHECK(acq_display_wait_ms(fs,n,true,100)==acq_force_wait_ms(fs,n,true,100),
+                  "overrode explicit delay");
             CHECK(quick >= pre + 30.f, "%g S/s n=%d: free run waits only %u ms", fs, n, quick);
             CHECK(slow >= pre + 550.f && slow > quick, "%g S/s n=%d: waits %u ms, %u in free run", fs, n, slow, quick);
             CHECK(slow <= pre + 1000.f + 1024.f / fs * 1000.f + 2.f, "%g S/s n=%d: waits %u ms", fs, n, slow);

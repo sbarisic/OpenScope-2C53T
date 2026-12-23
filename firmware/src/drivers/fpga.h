@@ -801,7 +801,14 @@ const volatile uint8_t *fpga_get_ch2_buf(void);
  * The commit window is two 1 KB memcpys (~10 µs), so one retry almost
  * always suffices; bound the loop anyway. Stuck at 0 = staging alloc
  * failed and writes are in-place (pre-fix behavior). */
+#ifdef DISPLAY_PIPELINE
+uint32_t fpga_acq_frame_tick(uint32_t gen);
+uint8_t fpga_acq_frame_rate(void);
+#endif
 uint32_t fpga_acq_frame_generation(void);
+#ifdef DISPLAY_PIPELINE
+bool fpga_has_staging(void);
+#endif
 
 extern volatile bool     fpga_meter_adc_sampler_enabled;
 extern volatile bool     fpga_meter_adc_use_preacq;

@@ -71,11 +71,26 @@ $(B)/continuity_fast: $(B)/native/test_continuity_fast.o
 $(B)/meter_picker: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/test_meter_picker.o
 	$(CC) $^ $(LIBS) -o $@
 
-test: native $(B)/routing $(B)/meter_refresh $(B)/continuity_fast $(B)/meter_picker
+# Exercise just the production time-view renderer against the simulated
+# panel. Hardware acquisition and DMA remain emulated by the harness.
+$(B)/native/scope_pipeline.o: $(SRC)/ui/scope_ui.c $(B)/main_ui.c Makefile
+	$(CC) -c $(CF) -g -MMD -DDISPLAY_PIPELINE '-D__DMB()=((void)0)' $< -o $@
+
+$(B)/native/strip_pipeline.o: $(SRC)/ui/scope_strip.c $(B)/main_ui.c Makefile
+	$(CC) -c $(CF) -g -MMD -DDISPLAY_PIPELINE $< -o $@
+
+$(B)/native/test_trace_present.o: test_trace_present.c $(B)/main_ui.c Makefile
+	$(CC) -c $(CF) -g -MMD -DDISPLAY_PIPELINE $< -o $@
+
+$(B)/trace_present: $(filter-out $(B)/native/shots.o $(B)/native/scope_ui.o $(B)/native/scope_strip.o,$(NATIVE_O)) $(B)/native/strip_pipeline.o $(B)/native/scope_pipeline.o $(B)/native/test_trace_present.o
+	$(CC) $^ $(LIBS) -Wl,--wrap=fpga_acq_frame_generation,--wrap=xTaskGetTickCount,--wrap=fft_process -o $@
+
+test: $(B)/trace_present native $(B)/routing $(B)/meter_refresh $(B)/continuity_fast $(B)/meter_picker
 	$(B)/meter_picker
 	$(B)/continuity_fast
 	$(B)/routing
 	$(B)/meter_refresh
+	$(B)/trace_present
 	python3 test_sim.py
 	@if [ -f $(B)/site/sim.js ]; then node check_translations.mjs; \
 	else echo "translations NOT CHECKED: no browser build"; fi

@@ -136,6 +136,8 @@ typedef struct {
  * samples/n may be NULL/0 — the result is then simply invalid, all fields
  * zero. Never reads outside [0, n).
  */
+/* Same amplitude results, without crossings, duty and edge scans. */
+void scope_measure_levels(const uint8_t *samples, uint16_t n, scope_measure_t *out);
 void scope_measure_record(const uint8_t *samples, uint16_t n,
                           scope_measure_t *out);
 

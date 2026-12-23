@@ -82,8 +82,15 @@ void fft_restore_after_can(void);
 /* Check if FFT engine is initialized (has pool ownership). */
 bool fft_is_initialized(void);
 
-/* Get the FFT sample scratch buffer (FFT_SIZE int16s, lives in shared pool).
+/* Get the FFT sample scratch buffer (FFT_INPUT_CAPACITY int16s, lives in shared pool).
  * Returns NULL if FFT is not initialized. Fill this, then pass to fft_process(). */
+#if defined(DISPLAY_PIPELINE) && defined(FPGA_WARM_HANDOFF_TEST) && FPGA_WARM_HANDOFF_TEST
+/* Only this display consumes the live scratch. Demo and general engines
+ * retain the full FFT_SIZE sample API. */
+#define FFT_INPUT_CAPACITY 1024
+#else
+#define FFT_INPUT_CAPACITY FFT_SIZE
+#endif
 int16_t *fft_get_sample_buf(void);
 
 /* Process int16 ADC samples into frequency domain result. */

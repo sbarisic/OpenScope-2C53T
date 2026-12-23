@@ -208,6 +208,17 @@ static const softkey_bar_t bar_main = {{
 /* FFT, Split and Waterfall: the arrows set reference level and zoom there
  * (input_handler.c), so there is no Arrows key to offer; cursors and the
  * mask are time-view tools. */
+#ifdef DISPLAY_PIPELINE
+#include "presenter.h"
+static void skv_span(char *b,uint8_t n) { snprintf(b,n,"%u s",waterfall_seconds); }
+static void next_span(void) { spectrum_request(SPEC_SPAN); }
+static const softkey_bar_t bar_waterfall = {{
+    { "Span", skv_span, next_span, NULL },
+    { "Window", skv_window, scope_key_fft_window, NULL },
+    { "Trigger", skv_trigger, skp_trigger, NULL },
+    VIEW_KEY,
+}};
+#endif
 static const softkey_bar_t bar_fft = {{
     { NULL, NULL, NULL, NULL },
     { "Window",  skv_window,  scope_key_fft_window, NULL },
@@ -273,6 +284,9 @@ const softkey_bar_t *const *scope_softkey_all_bars(void)
         &bar_main,
 #ifdef FEATURE_FFT
         &bar_fft,
+#ifdef DISPLAY_PIPELINE
+        &bar_waterfall,
+#endif
 #endif
         &bar_xy, &bar_trigger, &bar_measure,
         &bar_ch1, &bar_ch2, &bar_ch1_acq, &bar_ch2_acq, NULL
@@ -294,6 +308,9 @@ const softkey_bar_t *scope_softkey_bar(void)
     }
     if (scope_view == SCOPE_VIEW_XY) return &bar_xy;
 #ifdef FEATURE_FFT
+#ifdef DISPLAY_PIPELINE
+    if (scope_view==SCOPE_VIEW_WATERFALL) return &bar_waterfall;
+#endif
     if (!time_view()) return &bar_fft;
 #endif
     return &bar_main;

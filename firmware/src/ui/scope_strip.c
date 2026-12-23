@@ -317,6 +317,11 @@ bool scope_strip_cell_fits(const scope_strip_cell_t *c)
     return CELL_PAD_L + lw + CELL_GAP + vw + CELL_PAD_R <= SCOPE_STRIP_CELL_W;
 }
 
+#ifdef DISPLAY_PIPELINE
+static scope_strip_cache_t *cache;
+void scope_strip_cache_use(scope_strip_cache_t *value) { cache=value; }
+#endif
+
 void scope_strip_draw_row(uint8_t ch, const scope_strip_input_t *in,
                           uint8_t cells, const theme_t *th)
 {
@@ -336,6 +341,9 @@ void scope_strip_draw_row(uint8_t ch, const scope_strip_input_t *in,
     const uint16_t w_all = (uint16_t)(cells * SCOPE_STRIP_CELL_W);
 
     if (!in->enabled) {
+#ifdef DISPLAY_PIPELINE
+        if (cache) cache->count[ch]=0;
+#endif
         font_draw_string_box(SCOPE_STRIP_CELL_X0, y, w_all, "off",
                              th->text_secondary, bg, &font_small, FONT_ALIGN_LEFT);
         return;
@@ -355,12 +363,30 @@ void scope_strip_draw_row(uint8_t ch, const scope_strip_input_t *in,
     {
         scope_strip_cells(g_preset, in, c);
     }
+#ifdef DISPLAY_PIPELINE
+    bool patch=cache && cache->theme[ch]==th && cache->count[ch]==cells;
+    if (cache) {
+        cache->theme[ch]=th;
+        cache->count[ch]=cells;
+    }
+#endif
     const uint16_t pad = compact ? 2 : CELL_PAD_R;
     uint16_t x = SCOPE_STRIP_CELL_X0;
     for (uint8_t i = 0; i < cells; i++) {
         uint16_t width = SCOPE_STRIP_CELL_W;
 #ifdef CH1_STREAM
         if (compact) width = scope_strip_dc_width(i);
+#endif
+#ifdef DISPLAY_PIPELINE
+        if (cache) {
+            scope_strip_cell_t *old=&cache->cells[ch][i];
+            if (patch && old->label==c[i].label && old->tone==c[i].tone &&
+                !strcmp(old->value,c[i].value)) {
+                x+=width;
+                continue;
+            }
+            *old=c[i];
+        }
 #endif
         const uint16_t vc = (c[i].tone == SCOPE_STRIP_TONE_CLIP ||
                              c[i].tone == SCOPE_STRIP_TONE_FS_LOW) ? th->warning

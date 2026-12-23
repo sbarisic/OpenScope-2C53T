@@ -22,6 +22,8 @@ extern void system_clock_config(void);
 /* Include our drivers and UI */
 #include "lcd.h"
 #include "ui.h"
+#include "presenter.h"
+#include "profile_record.h"
 #include "scope_softkey.h"
 #include "scope_geom.h"
 #include "scope_layout.h"
@@ -140,13 +142,24 @@ static bool startup_record_valid(void)
 
 static bool startup_mode_save(startup_mode_t mode)
 {
+#ifdef DISPLAY_PIPELINE
+    bool quality=display_quality;
+#else
+    bool quality=false;
+#endif
     const uint32_t words[] = { STARTUP_SETTINGS_MAGIC, STARTUP_SETTINGS_VERSION,
-                               (uint32_t)mode, startup_settings_checksum(mode) };
+                               (uint32_t)mode, startup_settings_checksum(mode),
+                               QUALITY_V1, ~QUALITY_V1 };
     /* Never erase unrecognized data. Skip erasure entirely on first use.
      * A partial v1 write may be retried if it stopped between words. */
     unsigned used = 0;
     while (used < 4 && startup_page[used] != UINT32_MAX) ++used;
+#ifdef DISPLAY_PIPELINE
+    if (used==4 && !profile_writable(startup_page,STARTUP_PAGE_WORDS)) return false;
+    for (unsigned i = used==4 ? 6 : used; i < STARTUP_PAGE_WORDS; ++i)
+#else
     for (unsigned i = used; i < STARTUP_PAGE_WORDS; ++i)
+#endif
         if (startup_page[i] != UINT32_MAX) return false;
     if ((used >= 1 && startup_page[0] != STARTUP_SETTINGS_MAGIC) ||
         (used >= 2 && startup_page[1] != STARTUP_SETTINGS_VERSION) ||
@@ -157,18 +170,24 @@ static bool startup_mode_save(startup_mode_t mode)
      * Lock bank 2 on every exit and verify through volatile reads. */
     flash_bank2_unlock();
     bool ok = used == 0 || flash_sector_erase(STARTUP_SETTINGS_ADDR) == FLASH_OPERATE_DONE;
-    for (unsigned i = 0; ok && i < 4; ++i)
+    for (unsigned i = 0; ok && i < (quality ? 6u : 4u); ++i)
         ok = flash_word_program(STARTUP_SETTINGS_ADDR + 4u * i, words[i]) == FLASH_OPERATE_DONE;
     flash_bank2_lock();
-    return ok && startup_record_valid() && startup_page[2] == (uint32_t)mode;
+    return ok && startup_record_valid() && startup_page[2] == (uint32_t)mode &&
+           (quality ? profile_quality(startup_page) :
+            (startup_page[4]==UINT32_MAX && startup_page[5]==UINT32_MAX));
 }
 #endif
 
 static void startup_mode_load(void)
 {
 #ifdef STARTUP_SETTINGS_ADDR
-    if (startup_record_valid())
+    if (startup_record_valid()) {
         startup_mode = (startup_mode_t)startup_page[2];
+#ifdef DISPLAY_PIPELINE
+        display_quality=profile_quality(startup_page);
+#endif
+    }
 #endif
 }
 
@@ -194,6 +213,23 @@ void startup_mode_set(startup_mode_t mode)
     (void)xTaskResumeAll();
 #endif
 }
+
+#ifdef DISPLAY_PIPELINE
+void display_change_profile(void)
+{
+    if (current_mode!=MODE_SETTINGS || stream_active()) return;
+    vTaskSuspendAll();
+    uint8_t prior=display_quality;
+    display_quality=!prior;
+#ifdef STARTUP_SETTINGS_ADDR
+    if (!startup_mode_save(startup_mode)) {
+        display_quality=prior;
+        scope_show_popup("Save failed");
+    }
+#endif
+    (void)xTaskResumeAll();
+}
+#endif
 
 void startup_mode_adjust(int dir)
 {
@@ -492,11 +528,37 @@ static void scope_render(uint32_t frame, redraw_action_t action)
     drawstat_mark_t m;
     drawstat_begin(&m);
     scope_render_inner(frame, action);
+#ifdef DISPLAY_PIPELINE
+    lcd_dma_drain();
+#endif
 #ifndef EMULATOR_BUILD
     if (fpga_wrong_design()) draw_fpga_design_notice();
 #endif
     drawstat_end(k, &m);
 }
+
+#ifdef FEATURE_FFT
+/* Auxiliary views update the readout immediately after a view or bar
+ * change. Reformatting it cost 12-23 ms per pass on the 2C53T. */
+#ifdef DISPLAY_PIPELINE
+#include "measure_stats.h"
+volatile measure_stats_t measure_stats;
+static bool force_readout;
+static bool readout_due;
+#endif
+static void aux_readout(void)
+{
+#ifdef DISPLAY_PIPELINE
+    if (!force_readout && !readout_due) return;
+    force_readout=false;
+    readout_due=false;
+#endif
+    drawstat_mark_t mark;
+    drawstat_begin(&mark);
+    scope_ui_strip_refresh();
+    drawstat_end(DS_STRIP,&mark);
+}
+#endif
 
 static void scope_render_inner(uint32_t frame, redraw_action_t action)
 {
@@ -509,13 +571,13 @@ static void scope_render_inner(uint32_t frame, redraw_action_t action)
     /* The measurement strip below the plot belongs to every view: it
      * measures the record, whatever the plot shows of it. */
     if (scope_view == SCOPE_VIEW_FFT)       { ui_scope_full_draws++;
-                                              draw_fft_screen();        scope_ui_strip_refresh(); return; }
+                                              draw_fft_screen();        aux_readout(); return; }
     if (scope_view == SCOPE_VIEW_SPLIT)     { ui_scope_full_draws++;
-                                              draw_split_screen(frame); scope_ui_strip_refresh(); return; }
+                                              draw_split_screen(frame); aux_readout(); return; }
     if (scope_view == SCOPE_VIEW_WATERFALL) { ui_scope_full_draws++;
-                                              draw_waterfall_screen();  scope_ui_strip_refresh(); return; }
+                                              draw_waterfall_screen();  aux_readout(); return; }
     if (scope_view == SCOPE_VIEW_XY)        { ui_scope_full_draws++;
-                                              draw_xy_screen();         scope_ui_strip_refresh(); return; }
+                                              draw_xy_screen();         aux_readout(); return; }
 #endif
 #ifndef EMULATOR_BUILD
     if (action == REDRAW_INCREMENTAL) {
@@ -563,6 +625,56 @@ static void vDisplayTask(void *pvParameters)
     }
 
     for (;;) {
+#ifdef DISPLAY_PIPELINE
+        display_tick_end();
+        /* Preserve the legacy 50 ms animation time base even if the
+         * display task wakes for a command or a calibration sample. */
+        uint32_t wait=display_wait();
+#ifdef FEATURE_FFT
+        if (wait>1 && spectrum_spare(display_clock.next)) wait=1;
+#endif
+        bool got_cmd=xQueueReceive(xDisplayQueue,&cmd,wait)==pdTRUE;
+        bool due=display_due();
+        health_checkin(health_slot_display);
+        if (ui_modal_active) continue;
+        if (!got_cmd && !due) {
+#ifdef FEATURE_FFT
+            if (spectrum_spare(display_clock.next)) spectrum_extra(display_clock.next);
+#endif
+            continue;
+        }
+#ifdef FEATURE_FFT
+        spectrum_service();
+        display_history_pause();
+#endif
+        frame=xTaskGetTickCount()/50u;
+        static uint8_t prior_view=255;
+        uint8_t view=current_mode==MODE_OSCILLOSCOPE ? scope_view : 255;
+        if (prior_view!=view) {
+            display_history_reset();
+            scope_timing_reset();
+            prior_view=view;
+        }
+        if (view==255 && current_mode!=MODE_SETTINGS) settings_display_invalidate();
+        if (display_pattern && view==SCOPE_VIEW_TIME) {
+            if (due) display_pattern_draw();
+            continue;
+        }
+        if (display_repaint) {
+            display_repaint=false;
+            got_cmd=true;
+            cmd=DCMD_REDRAW_ALL;
+        }
+        if (view!=255 && !display_snapshot()) {
+            if (got_cmd) display_repaint=true;
+            (void)fpga_service_requests();
+            continue;
+        }
+#endif
+#ifdef DISPLAY_PIPELINE
+        if (view != 255 && !scope_popup_active() && scope_readout_due()) readout_due = true;
+        bool meter_fresh = current_mode == MODE_MULTIMETER && meter_observe();
+#endif
         /* Track mode transitions: for SPI3 acquisition warmup, and to
          * invalidate both redraw gates. Entering a screen must always
          * repaint it, even when that screen's own state is unchanged
@@ -603,7 +715,9 @@ static void vDisplayTask(void *pvParameters)
          * which is exactly the countdown flicker this flag exists to stop.
          * The overlay owner ends with DCMD_REDRAW_ALL, which repaints
          * everything a dropped command would have. */
+#ifndef DISPLAY_PIPELINE
         const bool got_cmd = xQueueReceive(xDisplayQueue, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
+#endif
 #ifdef CAN_LISTEN
         static bool was_can;
         if (cl_active()) {
@@ -615,6 +729,9 @@ static void vDisplayTask(void *pvParameters)
         }
         if (was_can) {
             was_can=false;
+#ifdef DISPLAY_PIPELINE
+            settings_display_invalidate();
+#endif
             lcd_clear(COLOR_BLACK);
             draw_status_bar();
             draw_info_bar();
@@ -622,6 +739,10 @@ static void vDisplayTask(void *pvParameters)
         }
 #endif
         const bool layout_changed = scope_layout_service();
+#if defined(DISPLAY_PIPELINE) && defined(FEATURE_FFT)
+        if (layout_changed || got_cmd) force_readout=true;
+        if (layout_changed || (got_cmd && cmd==DCMD_REDRAW_ALL)) spectrum_invalidate();
+#endif
         if (got_cmd) {
             if (ui_modal_active)
                 cmd = DCMD_NONE_MODAL_DROP;
@@ -640,6 +761,9 @@ static void vDisplayTask(void *pvParameters)
                  * gate-able repaints send their own DCMD_DRAW_* instead. */
                 drawstat_mark_t ra_mark;
                 drawstat_begin(&ra_mark);
+#ifdef DISPLAY_PIPELINE
+                settings_display_invalidate();
+#endif
                 lcd_clear(COLOR_BLACK);
                 status_bar_invalidate();
                 draw_status_bar();
@@ -708,8 +832,7 @@ static void vDisplayTask(void *pvParameters)
 #ifdef FEATURE_FFT
             case DCMD_DRAW_FFT:
                 if (current_mode == MODE_OSCILLOSCOPE) {
-                    ui_scope_full_draws++;
-                    draw_fft_screen();
+                    scope_render(frame,REDRAW_FULL);
                     redraw_gate_mark(&scope_gate,
                                      scope_ui_epoch(scope_state_get()),
                                      frame, REDRAW_FULL);
@@ -755,6 +878,9 @@ static void vDisplayTask(void *pvParameters)
             continue;
         }
         {
+#ifdef DISPLAY_PIPELINE
+            if (!due) continue;
+#endif
             uint32_t ib = info_bar_epoch();
             if (ib != g_info_bar_epoch) {
                 draw_info_bar();
@@ -797,17 +923,11 @@ static void vDisplayTask(void *pvParameters)
                 }
             }
 #ifndef EMULATOR_BUILD
-            /* Measurement strip: refresh at most every 250 ms, only when a
-             * new capture has been committed, never on a heartbeat frame.
-             * The 2026-08-14 attempt ran this at the capture rate from the
-             * compositor and stalled acquisition; this is ~4 Hz, and it is
-             * the same work every full repaint already does. Every view
-             * since the strip moved below the plot (2026-12-16). */
+#ifndef DISPLAY_PIPELINE
             {
                 static uint32_t g_badge_gen;
                 const uint32_t gen = fpga_acq_frame_generation();
-                if (ss_anim->running
-                    && (frame % 5) == 2 && (frame % 7) != 0
+                if (ss_anim->running && (frame % 5) == 2 && (frame % 7) != 0
                     && (frame - scope_entered_frame) >= 10
                     && (gen & 1u) == 0u && gen != g_badge_gen
                     && fpga_data_ready() && !scope_popup_active()) {
@@ -818,6 +938,7 @@ static void vDisplayTask(void *pvParameters)
                     g_badge_gen = gen;
                 }
             }
+#endif
 #endif
             if (ss_anim->running) {
                 /* ── Scope heartbeat / acquisition re-arm ───────────
@@ -851,10 +972,16 @@ static void vDisplayTask(void *pvParameters)
                  * overwrite the band and need erasing afterward), cursors
                  * (drawn only by the full path), the demo/pre-data state,
                  * and all button-driven DCMD redraws. */
+#ifdef DISPLAY_PIPELINE
+                static uint32_t last_id;
+                bool new_data=display_capture_id()!=last_id;
+                last_id=display_capture_id();
+#else
                 static uint16_t last_spi3_ok = 0;
                 uint16_t spi3_now = fpga.spi3_ok_count;
                 bool new_data = (spi3_now != last_spi3_ok);
                 last_spi3_ok = spi3_now;
+#endif
 
                 redraw_query_t q;
                 q.frame            = frame;
@@ -889,6 +1016,16 @@ static void vDisplayTask(void *pvParameters)
                 q.idle_tick_frames = q.incremental_ok ? SCOPE_IDLE_LIVE_FRAMES
                                                       : SCOPE_IDLE_FULL_FRAMES;
 
+#ifdef DISPLAY_PIPELINE
+                /* The presenter already enforces a deadline. Cursor and
+                 * pre-data clears retain their old floor. Keep the final
+                 * single/mask record current even when no further IRQ comes. */
+                if (scope_view!=SCOPE_VIEW_TIME) q.full_min_frames=0;
+                if (scope_view!=SCOPE_VIEW_TIME || display_trace==TRACE_PERSIST)
+                    q.new_data=true;
+                if (got_cmd && (cmd==DCMD_REDRAW_ALL || cmd==DCMD_DRAW_SCOPE ||
+                                cmd==DCMD_DRAW_FFT)) continue;
+#endif
                 redraw_action_t act = redraw_gate_step(&scope_gate, &q);
                 if (act == REDRAW_SKIP)
                     ui_scope_skipped++;
@@ -908,6 +1045,9 @@ static void vDisplayTask(void *pvParameters)
                     redraw_gate_mark(&scope_gate, scope_ui_epoch(ss_anim), frame, REDRAW_FULL);
                 }
             }
+#ifdef DISPLAY_PIPELINE
+            if (readout_due && !scope_popup_active()) aux_readout();
+#endif
         } else if (current_mode == MODE_SIGNAL_GEN) {
             /* Siggen UI is static: no animation, no live data. It is
              * drawn only from queue commands, and those are gated on the
@@ -927,6 +1067,10 @@ static void vDisplayTask(void *pvParameters)
             /* Big patches changed glyphs. Show the newest reading on the
              * next tick. Keep the 4 Hz cap for the more expensive views. */
             bool enough_time = meter_layout == METER_LAYOUT_BIG ||
+#ifdef DISPLAY_PIPELINE
+                               meter_layout == METER_LAYOUT_CHART ||
+                               meter_layout == METER_LAYOUT_STATS ||
+#endif
                                (frame - last_meter_frame) >= 5;
             bool periodic_due = meter_screen_needs_periodic_redraw() &&
                                 ((frame - last_meter_frame) >= 20);
@@ -934,7 +1078,11 @@ static void vDisplayTask(void *pvParameters)
             bool tone_changed = meter_submode == 7 && meter_continuity_fast() &&
                                 continuity_buzzer_pc3_active() != (meter_screen_last_continuity_flash != 0);
             if (!auto_select_running && !meter_picker_active() &&
-                (tone_changed || submode_changed || ((uc != last_meter_update) && enough_time) ||
+                (tone_changed || submode_changed ||
+#ifdef DISPLAY_PIPELINE
+                 (meter_fresh && enough_time) ||
+#endif
+                 ((uc != last_meter_update) && enough_time) ||
                  periodic_due)) {
                 draw_meter_screen();
                 last_meter_update = meter_screen_last_reading_display_update;
@@ -964,7 +1112,13 @@ static void vDisplayTask(void *pvParameters)
             }
         }
 #ifdef CH1_STREAM
-        if (stream_active() && frame%5==0) draw_settings_screen();
+        if (stream_active()) {
+            static uint32_t stream_status_tick;
+            if (xTaskGetTickCount()-stream_status_tick>=250u) {
+                stream_status_tick=xTaskGetTickCount();
+                draw_settings_screen();
+            }
+        }
 #endif
         g_screen_painted = false;
 
@@ -1225,7 +1379,7 @@ int main(void)
         /* EXMC config. Write timing: stock's 0x202 is a 17 ns write at
          * HCLK 240 MHz, the ST7789V needs >= 66 ns (LCD_EXMC_WRITE_TIMING). */
         *(volatile uint32_t *)0xA0000000 = 0x00005010;
-        *(volatile uint32_t *)0xA0000004 = 0x02020424;
+        *(volatile uint32_t *)0xA0000004 = LCD_EXMC_READ_TIMING;
         *(volatile uint32_t *)0xA0000104 = LCD_EXMC_WRITE_TIMING;
         *(volatile uint32_t *)0xA0000000 |= 0x0001;
         delay_ms(50);
@@ -1426,6 +1580,9 @@ int main(void)
     usb_debug_create_task();
     continuity_buzzer_create_task();
     meter_autoselect_create_task();
+#ifdef DISPLAY_PIPELINE
+    scope_timing_init();
+#endif
 
     if (current_mode == MODE_MULTIMETER) {
         /* As the mode key does it (input_handler.c, BTN_MENU): the meter

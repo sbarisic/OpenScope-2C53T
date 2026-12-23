@@ -179,7 +179,7 @@ static bool analyse(const uint8_t *s, uint16_t n, float *bin, float *sharp)
     return true;
 }
 
-bool scope_freq_estimate(const uint8_t *samples, uint16_t n,
+static bool estimate(const uint8_t *samples, uint16_t n,
                          float sample_rate_hz, scope_freq_t *out)
 {
     if (out == NULL)
@@ -252,4 +252,23 @@ bool scope_freq_estimate(const uint8_t *samples, uint16_t n,
     out->hz = bin * sample_rate_hz / (float)n;
     out->why = SCOPE_FREQ_WHY_OK;
     return true;
+}
+
+/* USB diagnostics can preempt the display or the background estimator.
+ * Never spin against a preempted owner of the two FFT scratch arrays. */
+bool scope_freq_estimate(const uint8_t *samples, uint16_t n,
+                         float fs, scope_freq_t *out)
+{
+#ifdef DISPLAY_PIPELINE
+    static uint8_t busy;
+    if (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) {
+        if (out) *out = (scope_freq_t){ .why = SCOPE_FREQ_WHY_TORN };
+        return false;
+    }
+    bool ok = estimate(samples, n, fs, out);
+    __atomic_clear(&busy, __ATOMIC_RELEASE);
+    return ok;
+#else
+    return estimate(samples, n, fs, out);
+#endif
 }

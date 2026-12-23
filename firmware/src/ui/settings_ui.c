@@ -8,6 +8,7 @@
  */
 
 #include "ui.h"
+#include "presenter.h"
 #include "stream.h"
 #include "lcd.h"
 #include "font.h"
@@ -41,13 +42,20 @@ static const char *settings_items[SETTINGS_ITEM_COUNT] = {
     "CAN Monitor",
 #endif
 #endif
+#ifdef DISPLAY_PIPELINE
+    "Rendering",
+#endif
 };
 
 /* Math / Persistence sub-menu items */
 #define MATH_SUB_ITEMS  3
 static const char *math_sub_labels[MATH_SUB_ITEMS] = {
     "Math Channel",
+#ifdef DISPLAY_PIPELINE
+    "Trace",
+#else
     "Persistence",
+#endif
     "Back",
 };
 
@@ -119,31 +127,49 @@ static void draw_settings_math(void)
             }
         }
         if (i == 1) {
+#ifdef DISPLAY_PIPELINE
+            val = display_trace==TRACE_PERSIST ? "Persistence" :
+                  display_trace==TRACE_ENVELOPE ? "Envelope" : "Normal";
+#else
             val = persist_enabled ? "On" : "Off";
+#endif
         }
 
         draw_menu_item(i, 0, settings_sub_selected, math_sub_labels[i], val, th);
     }
 }
 
+#ifdef DISPLAY_PIPELINE
+static present_view_t list_view;
+static bool stream_valid;
+void settings_display_invalidate(void) { list_view.valid=false; stream_valid=false; }
+#endif
+
 static void draw_settings_top(void)
 {
-    const theme_t *th = theme_get();
-
-    lcd_fill_rect(0, 16, LCD_WIDTH, LCD_HEIGHT - 32, th->background);
-
-    font_draw_string_center(LCD_WIDTH / 2, 20, "Settings",
-                            th->text_primary, th->background, &font_large);
-
-    /* Compute scroll offset so selected item is always visible */
-    int scroll = 0;
-    if (settings_selected >= MENU_VISIBLE)
-        scroll = settings_selected - MENU_VISIBLE + 1;
-
+    const theme_t *th=theme_get();
+    int selected=settings_selected;
+    int scroll=selected>=MENU_VISIBLE ? selected-MENU_VISIBLE+1 : 0;
+    uint32_t rows=UINT32_MAX;
+#ifdef DISPLAY_PIPELINE
+    rows=present_rows(&list_view,(uint32_t)theme_get_id(),scroll,selected);
+#endif
+    if (rows==UINT32_MAX) {
+        lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-32,th->background);
+        font_draw_string_center(LCD_WIDTH/2,20,"Settings",
+                                th->text_primary,th->background,&font_large);
+    }
     for (int i = 0; i < SETTINGS_ITEM_COUNT; i++) {
+        if (!(rows & (1u<<i))) continue;
+        if (rows!=UINT32_MAX && i!=selected)
+            lcd_fill_rect(MENU_LEFT-4,MENU_TOP+(i-scroll)*MENU_ITEM_H,
+                          MENU_WIDTH+8,MENU_ITEM_H-2,th->background);
         const char *value = NULL;
 
         /* Dynamic values for certain items */
+#ifdef DISPLAY_PIPELINE
+        if (i==SETTINGS_ITEM_COUNT-1) value=display_quality ? "Quality" : "Performance";
+#endif
         if (i == 0) value = ">";        /* Has sub-menu */
         if (i == 2) value = auto_off_label();  /* Auto Shutdown */
         if (i == 3) value = th->name;   /* Display Mode: theme name */
@@ -154,7 +180,7 @@ static void draw_settings_top(void)
         if (i == 8) value = ">";        /* About: has detail screen */
         if (i == 10) value = "DFU";     /* Firmware Update: reboot to bootloader */
 
-        draw_menu_item(i, scroll, settings_selected, settings_items[i], value, th);
+        draw_menu_item(i, scroll, selected, settings_items[i], value, th);
     }
 }
 
@@ -264,12 +290,31 @@ static void draw_settings_about(void)
 
 void draw_settings_screen(void)
 {
+#ifdef DISPLAY_PIPELINE
+    if (settings_depth) settings_display_invalidate();
+    if (stream_active()) list_view.valid=false;
+    else stream_valid=false;
+#endif
 #ifdef CH1_STREAM
     if (stream_active()) {
         const theme_t *th=theme_get();
         stream_view_t v=stream_view();
         char line[48];
-        lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-32,th->background);
+#ifdef DISPLAY_PIPELINE
+        static stream_view_t prev;
+        static uint32_t last;
+        uint32_t now=xTaskGetTickCount();
+        bool fresh=!stream_valid || now-last>500 || v.mode!=prev.mode;
+        stream_valid=true;
+        last=now;
+        if (!fresh && v.source==prev.source && v.range==prev.range &&
+            v.ac==prev.ac && v.drops==prev.drops && v.faults==prev.faults) return;
+        if (!fresh && (v.source!=prev.source || v.range!=prev.range || v.ac!=prev.ac))
+            lcd_fill_rect(0,95,LCD_WIDTH,font_small.height,th->background);
+        prev=v;
+        if (fresh)
+#endif
+            lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-32,th->background);
         font_draw_string_center(160,28,"USB STREAMING",th->text_primary,th->background,&font_large);
         const char *status=v.mode==STR_LIVE?"Connected":v.mode==STR_ERROR?"Stream error":"Waiting for PC";
         font_draw_string_center(160,65,status,th->text_primary,th->background,&font_small);
@@ -280,6 +325,9 @@ void draw_settings_screen(void)
                 snprintf(line,sizeof line,"CH1   250 kS/s   Range %u   %s",v.range,v.ac?"AC":"DC");
             font_draw_string_center(160,95,line,th->text_primary,th->background,&font_small);
         }
+#ifdef DISPLAY_PIPELINE
+        lcd_fill_rect(0,130,LCD_WIDTH,font_small.height,th->background);
+#endif
         snprintf(line,sizeof line,"Lost samples %lu   Faults %lu",(unsigned long)v.drops,(unsigned long)v.faults);
         font_draw_string_center(160,130,line,th->text_primary,th->background,&font_small);
         font_draw_string_center(160,190,"[ OK ]  Stop and return",th->text_primary,th->background,&font_small);

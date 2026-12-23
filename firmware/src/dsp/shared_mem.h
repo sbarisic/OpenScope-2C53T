@@ -40,6 +40,7 @@ typedef enum {
     SHMEM_OWNER_MODULE,      /* External loaded module */
     SHMEM_OWNER_DISPLAY,
     SHMEM_OWNER_CAN,
+    SHMEM_OWNER_TRACE,
     SHMEM_OWNER_COUNT
 } shmem_owner_t;
 

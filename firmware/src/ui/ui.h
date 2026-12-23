@@ -123,7 +123,11 @@ extern volatile bool          math_enabled;
 extern volatile uint8_t       math_op;        /* math_op_t cast */
 extern volatile bool          persist_enabled;
 
-#ifdef CAN_LISTEN
+#if defined(DISPLAY_PIPELINE) && defined(CAN_LISTEN)
+#define SETTINGS_ITEM_COUNT 15
+#elif defined(DISPLAY_PIPELINE)
+#define SETTINGS_ITEM_COUNT 14
+#elif defined(CAN_LISTEN)
 #define SETTINGS_ITEM_COUNT     14
 #elif defined(CH1_STREAM)
 #define SETTINGS_ITEM_COUNT     13
@@ -184,6 +188,13 @@ void scope_ui_mask_slot_refresh(void);
 /* Repaint the measurement strip below the plot (main.c: after every full
  * scope render, and throttled on new frames). */
 void scope_ui_strip_refresh(void);
+#ifdef DISPLAY_PIPELINE
+unsigned scope_timing_stack(void);
+void scope_timing_init(void);
+bool scope_readout_due(void);
+void scope_timing_reset(void);
+bool meter_observe(void);
+#endif
 uint8_t scope_ui_trig_anchor(void);
 extern fft_result_t     fft_result;
 #endif

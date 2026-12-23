@@ -65,6 +65,15 @@ typedef struct {
     uint8_t     tone;             /* scope_strip_tone_t */
 } scope_strip_cell_t;
 
+#ifdef DISPLAY_PIPELINE
+typedef struct {
+    scope_strip_cell_t cells[2][SCOPE_STRIP_CELLS+1];
+    const theme_t *theme[2];
+    uint8_t count[2];
+} scope_strip_cache_t;
+void scope_strip_cache_use(scope_strip_cache_t *cache);
+#endif
+
 /* Everything one row needs, gathered by the caller. */
 typedef struct {
     bool  enabled;                /* channel on */

@@ -135,7 +135,19 @@ typedef struct {
     const char *unit_suffix;
     uint8_t  frame[12];
     uint8_t  raw_digits[4];
+#ifdef DISPLAY_PIPELINE
+    uint32_t received;
+    float value;
+    uint8_t range;
+#endif
 } meter_frame_history_t;
+
+#ifdef DISPLAY_PIPELINE
+extern volatile uint32_t meter_rx_dropped;
+extern volatile uint32_t meter_report_count;
+void meter_data_process_at(const volatile uint8_t *frame, uint8_t submode, uint32_t received);
+bool meter_next_report(uint32_t *cursor, meter_frame_history_t *out, uint32_t *lost);
+#endif
 
 /* Global meter reading (defined in meter_data.c) */
 extern meter_reading_t meter_reading;

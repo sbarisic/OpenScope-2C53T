@@ -25,6 +25,7 @@ static const char *owner_names[SHMEM_OWNER_COUNT] = {
     "Module",
     "Display",
     "CAN",
+    "Time traces",
 };
 
 /* RAM needs per owner */
@@ -39,6 +40,7 @@ static const uint32_t owner_needs[SHMEM_OWNER_COUNT] = {
     0, /* Module — variable, not known at compile time */
     SHMEM_NEED_DISPLAY,
     SHMEM_POOL_SIZE,
+    71680, /* packed trace history or envelope */
 };
 
 /* ═══════════════════════════════════════════════════════════════════

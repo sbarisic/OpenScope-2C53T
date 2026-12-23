@@ -15,7 +15,7 @@
 #include <math.h>
 #include <string.h>
 
-void scope_measure_record(const uint8_t *samples, uint16_t n,
+void scope_measure_levels(const uint8_t *samples, uint16_t n,
                           scope_measure_t *out)
 {
     if (out == NULL)
@@ -28,14 +28,12 @@ void scope_measure_record(const uint8_t *samples, uint16_t n,
 
     /* ── Pass 1: extrema and the two integer accumulators ──────────────
      *
-     * Integer accumulation is exact here and cheap: with n <= 65535 and
-     * samples <= 255, sum <= 1.6e7 (fits uint32) and sum_sq <= 4.3e9, which
-     * needs the uint64. Doing this in float would lose bits at the top of
-     * the range for long records (24-bit mantissa vs sum_sq up to 2^32). */
+     * 65535 * 255^2 = 4,261,413,375 < UINT32_MAX. Keep the
+     * variance products below in double to avoid cancellation. */
     uint8_t  smin = samples[0];
     uint8_t  smax = samples[0];
-    uint64_t sum = 0;
-    uint64_t sum_sq = 0;
+    uint32_t sum = 0;
+    uint32_t sum_sq = 0;
     uint16_t hist[256];
     memset(hist, 0, sizeof(hist));
 
@@ -44,7 +42,7 @@ void scope_measure_record(const uint8_t *samples, uint16_t n,
         if (s < smin) smin = s;
         if (s > smax) smax = s;
         sum    += s;
-        sum_sq += (uint64_t)s * (uint64_t)s;
+        sum_sq += (uint32_t)s * s;
         hist[s]++;
     }
 
@@ -97,9 +95,16 @@ void scope_measure_record(const uint8_t *samples, uint16_t n,
      * pp_robust stayed 2 in all 40, and no real signal in the fixtures has
      * pp_robust below 10. */
     out->level_valid = (out->pp_robust >= SCOPE_MEASURE_MIN_PP);
-    if (!out->level_valid)
+}
+
+void scope_measure_record(const uint8_t *samples, uint16_t n, scope_measure_t *out)
+{
+    scope_measure_levels(samples, n, out);
+    if (!out || !out->level_valid)
         return;                     /* duty/cycles would be counting noise */
 
+    const uint8_t smin = out->min, smax = out->max;
+    const uint8_t rob_lo = out->lo_robust, rob_hi = out->hi_robust;
     /* ── Pass 2: duty cycle ────────────────────────────────────────────
      *
      * Fraction of the record spent above the mid-level, mid = (min+max)/2.

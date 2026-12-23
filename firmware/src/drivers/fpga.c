@@ -113,6 +113,9 @@ static QueueHandle_t     spi3_acq_queue  = NULL;  /* 1-byte trigger mode */
 
 typedef struct {
     uint8_t frame[FPGA_RX_FRAME_SIZE];
+#ifdef DISPLAY_PIPELINE
+    uint32_t received;
+#endif
     uint32_t frame_count;
     uint32_t tx_count;
     uint32_t echo_count;
@@ -2504,8 +2507,18 @@ void USART2_IRQHandler(void)
                 if (meter_rx_queue != NULL &&
                     xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
                     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+#ifdef DISPLAY_PIPELINE
+                    /* Timestamp the completed 12-byte data frame, never
+                     * the 10-byte echo. This bounds software latency only,
+                     * excluding the isolated meter's conversion time. */
+                    event.received = xTaskGetTickCountFromISR();
+                    if (xQueueSendFromISR(meter_rx_queue, &event,
+                                         &xHigherPriorityTaskWoken) != pdTRUE)
+                        ++meter_rx_dropped;
+#else
                     (void)xQueueSendFromISR(meter_rx_queue, &event,
                                             &xHigherPriorityTaskWoken);
+#endif
                     portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
                 }
 
@@ -2648,7 +2661,11 @@ static void fpga_usart_rx_task(void *pv)
          * its frames belong to the commanded function. */
         meter_data_set_function_confirmed(fpga.meter_soc_wake_ms != 0xFFFFu &&
                                           fpga.meter_selector_confirmed != 0U);
+#ifdef DISPLAY_PIPELINE
+        meter_data_process_at(event.frame, parse_submode, event.received);
+#else
         meter_data_process_frame(event.frame, parse_submode);
+#endif
 
         /*
          * Range feedback is intentionally not driven from the parsed number.
@@ -3086,6 +3103,16 @@ static volatile bool acq_pause_ack = false;
  * (validity gate, hw-timeout refusal) no longer touch the published buffers
  * at all. If staging allocation ever failed, writes fall back in place —
  * old behavior, generation counter simply never advances. */
+#ifdef DISPLAY_PIPELINE
+#include "presenter.h"
+#endif
+#ifdef DISPLAY_PIPELINE
+/* Availability time, not the ADC trigger time. Read inside the pair seqlock. */
+static volatile uint32_t frame_ticks[8];
+static volatile uint8_t frame_rate;
+uint32_t fpga_acq_frame_tick(uint32_t gen) { return frame_ticks[(gen>>1)&7]; }
+uint8_t fpga_acq_frame_rate(void) { return frame_rate; }
+#endif
 static volatile uint32_t acq_frame_gen = 0;
 static uint8_t *acq_stage_ch1 = NULL;
 static uint8_t *acq_stage_ch2 = NULL;
@@ -3137,14 +3164,22 @@ const volatile int8_t *fpga_acq_frac(const volatile uint8_t *p)
 /* And where its trigger is (M68): 512 unless our own FPGA was told otherwise. */
 static volatile int32_t acq_stage_trig_idx = 512;
 static volatile int32_t acq_pub_trig_idx = 512;
+#ifdef DISPLAY_PIPELINE
+bool fpga_has_staging(void) { return acq_stage_ch1 && acq_stage_ch2; }
+#endif
 
 static void fpga_acq_frames_commit(void)
 {
     if (acq_stage_ch1 == NULL || acq_stage_ch2 == NULL)
         return;   /* in-place fallback: nothing to copy */
     acq_frame_gen++;                                   /* odd: committing */
+    __DMB();
     memcpy((void *)fpga.ch1_buf, acq_stage_ch1, FPGA_ADC_BUF_SIZE);
     memcpy((void *)fpga.ch2_buf, acq_stage_ch2, FPGA_ADC_BUF_SIZE);
+#ifdef DISPLAY_PIPELINE
+    frame_ticks[((acq_frame_gen+1)>>1)&7]=xTaskGetTickCount();
+    frame_rate=fpga_acq_rate_idx_get();
+#endif
     acq_pub_ordered = acq_stage_ordered;
     acq_pub_peak = acq_stage_peak;
 #if defined(FPGA_HW_EDGE_SELECT) && FPGA_HW_EDGE_SELECT
@@ -3152,6 +3187,7 @@ static void fpga_acq_frames_commit(void)
     acq_pub_avg = acq_stage_avg;
 #endif
     acq_pub_trig_idx = acq_stage_trig_idx;
+    __DMB();
     acq_frame_gen++;                                   /* even: stable */
 }
 
@@ -3622,7 +3658,14 @@ static volatile uint16_t acq_pair_gap_ms = 0;
  * the task's reads (0..7 = /2../256; 0xFF = leave whatever is set) — shell
  * reads at /256 yield an edge every time. */
 static volatile uint16_t acq_post_edge_ms = 0;
-static volatile uint16_t acq_poll_gap_ms = 30;   /* EXP-54: poll cadence after the poll start (stock: 29 ms) */
+#ifdef DISPLAY_PIPELINE
+/* The stream core strobes PC0 during a complete 04/05 read, not before.
+ * Keep the independent fill + margin guard below. A shorter retry only
+ * probes availability. The shell poll-gap control remains an A/B override. */
+static volatile uint16_t acq_poll_gap_ms = 5;
+#else
+static volatile uint16_t acq_poll_gap_ms = 30;
+#endif   /* EXP-54: poll cadence after the poll start (stock: 29 ms) */
 static volatile bool     acq_unrotate = true;    /* 2026-09-22: seam-based (dev plan 2.3); `fpga unrotate off` for the raw record */
 static volatile int16_t  acq_unrotate_offset = 0;
 static volatile uint8_t  acq_read_br = 0xFF;
@@ -4078,6 +4121,13 @@ bool stream_hw_read(uint16_t *tag,uint8_t *samples)
 }
 void stream_hw_stop(void)
 {
+    /* A CAN DMA stop can end mid-packet. Consume any trailing received
+     * byte before spi3_xfer waits for the response to the next opcode.
+     * A stale RDBF can otherwise end CS before 30 00 is fully clocked. */
+    if (FPGA_SPI->sts & SPI_I2S_RDBF_FLAG) {
+        (void)FPGA_SPI->dt;
+        (void)FPGA_SPI->sts;
+    }
     fpga_scope_write_reg(0x30,0);
     zero_stream = false;
     fpga_reconcile_frontend_after_arm();
@@ -4586,7 +4636,11 @@ static void fpga_warmtest_acq_task(void *pv)
                 if ((int32_t)(earliest - next) > 0) next = earliest;
                 if (may_force) {
                     const uint32_t ask_at = last_handover_tick +
+#ifdef DISPLAY_PIPELINE
+                        acq_display_wait_ms(fs, n_after, free_run, acq_auto_wait_ms);
+#else
                         acq_force_wait_ms(fs, n_after, free_run, acq_auto_wait_ms);
+#endif
                     if ((int32_t)(now - ask_at) >= 0) {
                         fpga_scope_write_reg(0x0C, 0x01);
                         asked = true;
@@ -4721,6 +4775,22 @@ static void fpga_warmtest_acq_task(void *pv)
         /* A complete record was handed over; `triggered` below also means a
          * trigger made it. */
         const bool handover = triggered;
+#ifdef DISPLAY_PIPELINE
+        /* On cap3_top the 05 opcode clears the 04 strobe. A low PC0
+         * after multiple complete but unstrobing pairs means the bank
+         * producer may still own the pin. A missed 30 00 left this unit
+         * polling indefinitely after leaving Settings. Reassert release
+         * at a transaction boundary, never during an active stream/CAN. */
+        static unsigned stuck_low;
+        if (handover || (GPIOC->idt & 1u)) stuck_low=0;
+        else if (++stuck_low>=8) {
+            stuck_low=0;
+            fpga_scope_write_reg(0x30,0);
+            ++display_stats.releases;
+        }
+        ++display_stats.polls;
+        if (handover) ++display_stats.fresh;
+#endif
 #if FPGA_HW_EDGE_SELECT
         if (handover) {
             asked_again = false;
@@ -4910,6 +4980,9 @@ static void fpga_warmtest_acq_task(void *pv)
          * read yields a frame that is half real data, half fabricated 0xFF —
          * which "varies" and would pass. If spi3_hw_timeouts moved during the
          * two reads, at least one byte is fabricated: reject. */
+#ifdef DISPLAY_PIPELINE
+        if (!live || fpga.spi3_hw_timeouts!=hw_to_before) ++display_stats.rejected;
+#endif
         if (live && fpga.spi3_hw_timeouts == hw_to_before) {
             /* Dev plan 2.3: seam-based. Every record handed over is whole, so
              * sort it, also one with no trigger at 512 to line up on: of the
@@ -4927,6 +5000,11 @@ static void fpga_warmtest_acq_task(void *pv)
              * from the published buffers, in the only task that writes them. */
             scope_mask_on_commit(fpga.ch1_buf, fpga.ch2_buf, triggered,
                                  acq_stage_ordered, fpga_acq_frame_generation());
+#ifdef DISPLAY_PIPELINE
+            ++display_stats.commits;
+            if (free_run) ++display_stats.forced;
+            if (display_trace && handover) display_history_capture();
+#endif
             last_commit_tick = last_read_tick;
             fpga.spi3_ok_count++;
             fpga.spi3_timeout_count = 0;

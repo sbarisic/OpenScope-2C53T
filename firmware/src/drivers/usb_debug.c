@@ -6124,8 +6124,16 @@ static void cmd_ui_flashbench(void)
     (void)sink;
 }
 
+#ifdef DISPLAY_PIPELINE
+#include "presenter.h"
+#endif
 static void cmd_ui_lcdbench(void)
 {
+#ifdef DISPLAY_PIPELINE
+    if (ui_modal_active) { usb_debug_printf("display busy\r\n"); return; }
+    display_takeover();
+    if (display_pattern) display_pattern=false;
+#endif
     const uint16_t y0 = 18u, w = 320u, h = 168u;
     const uint32_t n = (uint32_t)w * h;
     uint32_t c0, t_fill, t_raw, t_win, t_px;
@@ -6152,6 +6160,9 @@ static void cmd_ui_lcdbench(void)
         lcd_blit_rect(x, y0, 1, h, colbuf);
     }
     t_col = DWT->CYCCNT - c0;
+#ifdef DISPLAY_PIPELINE
+    ui_modal_active=false;
+#endif
     xTaskResumeAll();
     usb_debug_printf("fill   %lu px: %lu us, %lu cyc/px\r\n", (unsigned long)n,
                      (unsigned long)(t_fill / 240u), (unsigned long)(t_fill / n));
@@ -6167,11 +6178,91 @@ static void cmd_ui_lcdbench(void)
 
 /* `ui drawstat [reset]` -- display cost per kind of repaint (drawstat.h).
  * avg/last/max in microseconds; px and win are per draw. */
+#ifdef DISPLAY_PIPELINE
+/* The USB task only publishes requests. The display task owns the bus
+ * even during the moving-pattern and GSCAN tests. */
+static void cmd_ui_present(const char *args)
+{
+    while (*args==' ') ++args;
+    if (!strcmp(args,"reset")) display_request_reset=true;
+    else if (!strcmp(args,"half")) display_half=true;
+    else if (!strcmp(args,"full")) display_half=false;
+    else if (!strcmp(args,"detail")) display_detail=true;
+    else if (!strcmp(args,"brief")) display_detail=false;
+    else if (!strcmp(args,"timer")) display_timer_only=true;
+    else if (!strcmp(args,"auto")) display_timer_only=false;
+    else if (!strcmp(args,"cpu")) { display_force_dma=false; display_no_dma=true; }
+    else if (!strcmp(args,"dma")) { display_no_dma=false; display_force_dma=true; }
+    else if (!strcmp(args,"mixed")) { display_force_dma=false; display_no_dma=false; }
+    else if (!strcmp(args,"reverse")) display_reverse=true;
+    else if (!strcmp(args,"forward")) display_reverse=false;
+    else if (!strcmp(args,"pattern") && current_mode==MODE_OSCILLOSCOPE &&
+             scope_view==SCOPE_VIEW_TIME && !ui_modal_active) display_pattern=true;
+    else if (!strcmp(args,"stop")) { display_pattern=false; display_repaint=true; }
+    else if (*args) { usb_send_str("ERR: ui present option or view\r\n"); return; }
+    present_clock_t c=display_clock;
+    const volatile present_stats_t *d=&display_stats;
+    usb_debug_printf("sync=%s period=%lu lines=%u line=%u locksamples=%u div=%u profile=%u trace=%u pattern=%u cpu=%u reverse=%u\r\n",
+        c.locked?"scan":"timer",(unsigned long)c.period,c.lines,c.line,c.good,c.divisor,
+        display_quality,display_trace,display_pattern,display_no_dma,display_reverse);
+#define DS(n) (unsigned long)d->n
+    usb_debug_printf("madctl=%u colmod=%u rawline=%u fail=%u jitter_us=%lu timer_only=%u force_dma=%u releases=%lu\r\n",
+        d->madctl,d->colmod,d->raw_scan,d->fail_reason,(unsigned long)c.jitter/240,display_timer_only,display_force_dma,DS(releases));
+    usb_debug_printf("tick=%lu slots=%lu frames=%lu late=%lu skipped=%lu resets=%lu probe_err=%lu px=%lu win=%lu\r\n",
+        (unsigned long)xTaskGetTickCount(),DS(slots),DS(frames),DS(late),DS(skipped),
+        DS(lost_sync),DS(scan_fails),DS(pixels),DS(windows));
+    usb_debug_printf("polls=%lu fresh=%lu commits=%lu forced=%lu rejected=%lu shown=%lu history=%lu retry=%lu expired=%lu\r\n",
+        DS(polls),DS(fresh),DS(commits),DS(forced),DS(rejected),DS(presented),DS(combined),DS(retries),DS(expired));
+    usb_debug_printf("draw_us=%lu max_us=%lu snapshot_us=%lu history_max_us=%lu dma=%lu faults=%lu wait_max_us=%lu stack_words=%lu input_ms=%lu\r\n",
+        DS(frame_cycles)/240,DS(worst)/240,DS(snapshot_cycles)/240,DS(history_max)/240,DS(dma),
+        DS(faults),DS(transfer_max)/240,DS(stack_words),DS(input_max));
+    const scope_state_t *ss=scope_state_get();
+    usb_debug_printf("view=%u span_s=%u tb=%u trigger=%u ch=%u heap_min=%lu half=%u detail=%u idle=%lu complete=%lu\r\n",
+        scope_view,waterfall_seconds,ss->timebase_idx,ss->trigger.mode,ss->ch1.enabled+2*ss->ch2.enabled,
+        (unsigned long)xPortGetMinimumEverFreeHeapSize(),display_half,display_detail,DS(idle),DS(complete));
+    usb_debug_printf("eligible=%lu fft_n=%lu extra=%lu reused=%lu unanalyzed=%lu extra_skip=%lu extra_late=%lu rows=%lu gaps=%lu unknown=%lu\r\n",
+        DS(eligible),DS(analyses),DS(extra),DS(reused),DS(missed_records),DS(extra_skip),DS(extra_late),
+        DS(rows),DS(gaps),DS(unknown));
+    usb_debug_printf("merge_us=%lu analysis_us=%lu bars_us=%lu waterfall_us=%lu\r\n",
+        DS(merge_max)/240,DS(math_max)/240,DS(plot_max)/240,DS(water_max)/240);
+    if (display_detail)
+        usb_debug_printf("window_us=%lu rfft_us=%lu magnitude_us=%lu db_us=%lu peaks_us=%lu\r\n",
+            DS(fft_stage[0])/240,DS(fft_stage[1])/240,DS(fft_stage[2])/240,
+            DS(fft_stage[3])/240,DS(fft_stage[4])/240);
+    usb_send_str("hist_ms");
+    for (unsigned i=0;i<12;i++) usb_debug_printf(" %lu",DS(hist[i]));
+    usb_send_str("\r\n");
+#undef DS
+}
+#endif
+
+#ifdef DISPLAY_PIPELINE
+#include "measure_stats.h"
+#endif
 static void cmd_ui_drawstat(const char *args)
 {
+#ifdef DISPLAY_PIPELINE
+    while (*args==' ') ++args;
+    if (!strcmp(args, "measure")) {
+        const volatile measure_stats_t *m = &measure_stats;
+        usb_debug_printf("levels=%lu,%lu timing=%lu,%lu deferred=%lu dropped=%lu us=%lu,%lu\r\n",
+            m->levels[0],m->levels[1],m->timing[0],m->timing[1],m->delayed,m->dropped,
+            m->voltage_us,m->timing_us);
+        usb_debug_printf("reports=%lu numeric=%lu lost=%lu rxdrop=%lu rx=%lu painted=%lu ms=%lu max=%lu bins=%lu,%lu,%lu,%lu,%lu,%lu\r\n",
+            m->reports,m->accepted,m->lost,meter_rx_dropped,m->last_rx,m->painted,
+            m->age_ms,m->worst_ms,m->latency[0],m->latency[1],m->latency[2],
+            m->latency[3],m->latency[4],m->latency[5]);
+        usb_debug_printf("data=%u echoes=%u worker=%u\r\n",
+            fpga.frame_count,fpga.echo_count,scope_timing_stack());
+        return;
+    }
+#endif
     while (*args == ' ') args++;
     if (strcmp(args, "reset") == 0) {
         drawstat_reset();
+#ifdef DISPLAY_PIPELINE
+        measure_stats = (measure_stats_t){0};
+#endif
         usb_send_str("drawstat reset\r\n");
         return;
     }
@@ -8777,8 +8868,12 @@ static const shell_cmd_t shell_cmds[] = {
           "ui lcdbench                     Time LCD primitives (draws over the plot)\r\n"),
     CMD_V("ui flashbench", cmd_ui_flashbench, SC_EXACT,
           "ui flashbench                   MCU flash read cost by address (zero-wait boundary)\r\n"),
+#ifdef DISPLAY_PIPELINE
+    CMD_A("ui present", cmd_ui_present, 0,
+          "ui present [reset|timer|auto|cpu|dma|mixed|pattern|stop|forward|reverse|half|full|detail|brief]\r\n"),
+#endif
     CMD_A("ui drawstat", cmd_ui_drawstat, 0,
-          "ui drawstat [reset|selftest]    Display cost per repaint kind (us, pixels, windows, away)\r\n"),
+          "ui drawstat [reset|selftest|measure] Display cost per repaint kind (us, pixels, windows, away)\r\n"),
     CMD_A("ui softkeys", cmd_ui_softkeys, 0,
           "ui softkeys [always|auto|off]   Scope softkey bar: always on, auto-hide, off\r\n"),
     CMD_V("ui dump", cmd_ui_dump, SC_EXACT,

@@ -43,6 +43,19 @@
  * write 0x00000202 (ADDSET 2 + DATAST 2 = 4 HCLK = 17 ns), about 4x faster.
  * 0x00000A06 = ADDSET 6 (WRX high, 25 ns) + DATAST 10 (WRX low, 42 ns)
  * = 16 HCLK = 67 ns per write. */
+/* ST7789V v1.3 table 4. A 15-clock setup and 40-clock read strobe
+ * exceed ID/register tRCS and tRDL at 240 MHz. The register helper
+ * spaces accesses with an explicit release delay (tRDH, tODH). This
+ * timing is for registers only, not RAMRD. Keep BUSTURN at 15. */
+#define LCD_EXMC_READ_TIMING 0x020F282Fu
+#ifdef DISPLAY_PIPELINE
+void lcd_dma_drain(void);
+void lcd_index_palette(const uint16_t *colors,uint8_t *shadow);
+void lcd_index_rows(uint16_t y,uint16_t h,const uint8_t *row,
+                    const uint16_t *colors,const uint8_t *shadow);
+void lcd_dma_enable(int enabled);
+unsigned lcd_read_register(unsigned cmd, unsigned count);
+#endif
 #define LCD_EXMC_WRITE_TIMING  0x00000A06u
 
 /* ST7789V RESX (active low) is on PD6. Stock drives it high-low-high at boot

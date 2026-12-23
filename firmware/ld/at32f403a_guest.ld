@@ -75,6 +75,10 @@ SECTIONS
     *button_scan.o(.text .text.*)
     *scope_ui.o(.text .text.*)
     *scope_strip.o(.text .text.*)
+    /* Full-record reductions and the background spectral estimator were
+     * above 0x08020000 in the streaming guest. Keep the existing ASSERT. */
+    *scope_measure.o(.text .text.*)
+    *scope_freq.o(.text .text.*)
     *main.o(.text .text.*)
     *fft.o(.text .text.*)
     *arm_rfft_fast_f32.o(.text .text.*)

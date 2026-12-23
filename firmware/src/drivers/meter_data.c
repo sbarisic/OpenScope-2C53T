@@ -111,11 +111,46 @@ typedef struct {
 
 static meter_stock_fsm_t meter_stock_fsm;
 
+#ifdef DISPLAY_PIPELINE
+volatile uint32_t meter_rx_dropped, meter_report_count;
+static uint32_t report_tick;
+
+/* A single display consumer drains the existing raw diagnostic ring.
+ * Read one entry per seqlock transaction to bound stack and retry cost.
+ * The producer never waits for the display. */
+bool meter_next_report(uint32_t *cursor, meter_frame_history_t *out, uint32_t *lost)
+{
+    for (unsigned attempt=0; attempt<3; attempt++) {
+        uint32_t seq = meter_reading_seq;
+        meter_data_barrier();
+        if (seq & 1u) continue;
+        uint32_t pending = meter_report_count - *cursor;
+        if (!pending) return false;
+        uint32_t skip = pending > meter_frame_history_count ? pending-meter_frame_history_count : 0;
+        unsigned index = (meter_frame_history_head + METER_FRAME_HISTORY_LEN -
+                          (pending-skip)) % METER_FRAME_HISTORY_LEN;
+        *out = meter_frame_history[index];
+        meter_data_barrier();
+        if (seq != meter_reading_seq) continue;
+        *lost = skip;
+        *cursor += skip + 1u;
+        return true;
+    }
+    return false;
+}
+#endif
+
 static void meter_record_history(void)
 {
     meter_frame_history_t *h = &meter_frame_history[meter_frame_history_head];
     const meter_reading_t *r = &meter_reading;
 
+#ifdef DISPLAY_PIPELINE
+    h->value = r->value;
+    h->received = report_tick;
+    h->range = r->range_indicator;
+    ++meter_report_count;
+#endif
     h->update_count = r->update_count;
     h->submode = r->submode;
     h->result_class = (uint8_t)r->result_class;
@@ -131,7 +166,7 @@ static void meter_record_history(void)
     h->observed_frame_family = r->observed_frame_family;
     h->reject_reason = r->reject_reason;
     h->bcd_value = r->bcd_value;
-    strncpy(h->display_str, r->display_str, sizeof(h->display_str) - 1);
+    memcpy(h->display_str, r->display_str, sizeof h->display_str);
     h->display_str[sizeof(h->display_str) - 1] = '\0';
     h->unit_suffix = r->unit_suffix ? r->unit_suffix : "";
     memcpy(h->frame, r->dbg_frame, sizeof(h->frame));
@@ -1237,6 +1272,9 @@ void meter_data_init(void)
 {
     meter_fn_confirmed = false;
     meter_reading_seq = 0;
+#ifdef DISPLAY_PIPELINE
+    meter_rx_dropped = meter_report_count = 0;
+#endif
     meter_writer_lock = 0;
     memset(&meter_reading, 0, sizeof(meter_reading));
     memset(&meter_stock_fsm, 0, sizeof(meter_stock_fsm));
@@ -1375,12 +1413,22 @@ void meter_data_invalidate(uint8_t submode)
 
 void meter_data_process_frame(const volatile uint8_t *frame, uint8_t submode)
 {
+#ifdef DISPLAY_PIPELINE
+    meter_data_process_at(frame, submode, 0);
+}
+
+void meter_data_process_at(const volatile uint8_t *frame, uint8_t submode, uint32_t received)
+{
+#endif
     meter_reading_t *r = &meter_reading;
 
     /* Validate header */
     if (frame[0] != 0x5A || frame[1] != 0xA5) return;
 
     meter_writer_lock_acquire();
+#ifdef DISPLAY_PIPELINE
+    report_tick = received;
+#endif
     bool old_valid = r->valid;
     uint8_t old_submode = r->submode;
     meter_result_class_t old_result_class = r->result_class;

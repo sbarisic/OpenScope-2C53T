@@ -18,6 +18,21 @@
 #ifdef USE_CMSIS_DSP
 #include "arm_math.h"
 static arm_rfft_fast_instance_f32 fft_instance;
+#ifdef DISPLAY_PIPELINE
+#include "at32f403a_407.h"
+#include "presenter.h"
+/* Optional wall-time maxima. Include preemption, with no logging in the
+ * timed section. The DWT free-running counter wraps in about 18 seconds. */
+static inline void stage_end(unsigned i,uint32_t *start)
+{
+    uint32_t now=DWT->CYCCNT;
+    if (now-*start>display_stats.fft_stage[i]) display_stats.fft_stage[i]=now-*start;
+    *start=now;
+}
+#define STAGE(i) do { if (detailed) stage_end(i,&stamp); } while (0)
+#else
+#define STAGE(i) ((void)0)
+#endif
 #endif
 
 #ifndef M_PI
@@ -420,7 +435,7 @@ void fft_deinit(void)
     if (!initialized)
         return;
     initialized = false;
-    shared_mem_release();
+    if (shared_mem_get(SHMEM_OWNER_FFT)) shared_mem_release();
     /* Null out pointers so accidental use after deinit is safe */
     fft_buf = 0;
     window_coeffs = 0;
@@ -432,7 +447,7 @@ void fft_deinit(void)
 
 int16_t *fft_get_sample_buf(void)
 {
-    return sample_buf;
+    return shared_mem_get(SHMEM_OWNER_FFT) ? sample_buf : NULL;
 }
 
 bool fft_is_initialized(void)
@@ -443,7 +458,8 @@ bool fft_is_initialized(void)
 void fft_process(const int16_t *samples, uint16_t num_samples,
                  fft_result_t *result)
 {
-    if (!initialized)
+    if (!initialized || !shared_mem_get(SHMEM_OWNER_FFT) ||
+        (samples==sample_buf && num_samples>FFT_INPUT_CAPACITY))
         return;
 
     uint16_t i;
@@ -469,22 +485,28 @@ void fft_process(const int16_t *samples, uint16_t num_samples,
 #ifdef USE_CMSIS_DSP
     /* ── CMSIS-DSP path ── */
 
+#ifdef DISPLAY_PIPELINE
+    const bool detailed=display_detail;
+    uint32_t stamp=DWT->CYCCNT;
+#endif
     /* Step 1: Window the real-valued input */
     for (i = 0; i < count; i++)
         fft_input[i] = (float)samples[i] * FFT_WINDOW_AT(i);
-    for (i = count; i < FFT_SIZE; i++)
-        fft_input[i] = 0.0f;
+    memset(fft_input+count,0,(FFT_SIZE-count)*sizeof *fft_input);
 
+    STAGE(0);
     /* Step 2: Real FFT */
     arm_rfft_fast_f32(&fft_instance, fft_input, fft_cmsis_output, 0);
 
+    STAGE(1);
     /* Step 3: Magnitude in dB.
      * arm_rfft_fast_f32 packs DC and Nyquist in first two elements:
      *   output[0] = DC real, output[1] = Nyquist real */
     float scale = 2.0f / (float)FFT_SIZE;
 
     arm_cmplx_mag_f32(&fft_cmsis_output[2], &magnitude_buf[1], FFT_BINS - 1);
-    arm_scale_f32(&magnitude_buf[1], scale, &magnitude_buf[1], FFT_BINS - 1);
+    STAGE(2);
+    /* Fold the exact power-of-two scale into the dB pass. */
 
     /* DC bin (no 2x factor) */
     {
@@ -495,11 +517,13 @@ void fft_process(const int16_t *samples, uint16_t num_samples,
 
     /* Convert bins 1..N/2-1 to dB */
     for (i = 1; i < FFT_BINS; i++) {
+        magnitude_buf[i] *= scale;
         if (magnitude_buf[i] < FFT_FLOOR)
             magnitude_buf[i] = FFT_FLOOR;
         magnitude_buf[i] = 20.0f * log10f(magnitude_buf[i]);
     }
 
+    STAGE(3);
 #else
     /* ── Custom radix-2 fallback ── */
 
@@ -592,6 +616,9 @@ void fft_process(const int16_t *samples, uint16_t num_samples,
         /* Label harmonics relative to fundamental */
         label_harmonics(result->peaks, result->num_peaks);
     }
+#ifdef USE_CMSIS_DSP
+    STAGE(4);
+#endif
 }
 
 const fft_config_t *fft_get_config(void)

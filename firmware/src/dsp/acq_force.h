@@ -48,6 +48,16 @@ static inline uint32_t acq_force_wait_ms(float fs, int32_t n, bool free_run, uin
     return pre + (grace > cap ? cap : grace);
 }
 
+/* With a 1.25 MS/s idle input, a 12 ms override yielded 62.55 whole
+ * handovers/s vs 29.4 at 30 ms. Only shorten established free run on
+ * fast timebases. Preserve first trigger grace, override and long delays. */
+static inline uint32_t acq_display_wait_ms(float fs, int32_t n, bool free_run, uint32_t override_ms)
+{
+    if (!override_ms && free_run && fs>=1250000.f && n<=ACQ_RECORD_LEN)
+        override_ms=12;
+    return acq_force_wait_ms(fs,n,free_run,override_ms);
+}
+
 /* From the request to the complete record, when the fill is far enough. A
  * delay (n > 1024) is cut short by the slow recorder, and takes the fast one
  * 12 ms at most; a poll that comes too early only costs another. */

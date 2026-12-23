@@ -67,6 +67,60 @@ def meter_draws(sc, seconds):
     return draws, (seen[2] - first) if seen else 0
 
 
+def presentation_sample(sc, seconds):
+    """Observe the selected view without driving the panel, keys or generator."""
+    if not 0 < seconds <= 50:
+        raise ValueError("use 0 < --seconds <= 50")
+
+    def snapshot():
+        raw = sc.cmd("ui present")
+        fields = dict(re.findall(r"(\w+)=([\w]+)", raw))
+        line = re.search(r"hist_ms +([0-9 ]+)", raw)
+        if not line or len(line.group(1).split()) != 12:
+            raise ValueError("incomplete ui present reply")
+        return {**{k: int(v) if v.isdigit() else v for k, v in fields.items()},
+                "hist": list(map(int, line.group(1).split()))}
+
+    a = snapshot()
+    time.sleep(seconds)
+    b = snapshot()
+    elapsed = ((b["tick"] - a["tick"]) & 0xFFFFFFFF) / 1000
+    if not 0 < elapsed < 60:
+        raise ValueError("clock reset or invalid duration")
+    counts = {k: (b[k] - a[k]) & 0xFFFFFFFF for k in (
+        "slots", "frames", "skipped", "late", "commits", "shown", "fresh",
+        "rejected", "polls", "history", "forced", "expired", "dma", "faults",
+        "px", "win", "resets", "probe_err")}
+    for k in ("idle", "complete", "eligible", "fft_n", "extra", "reused",
+              "unanalyzed", "extra_skip", "extra_late", "rows", "gaps", "unknown"):
+        if k in a and k in b:
+            counts[k] = (b[k] - a[k]) & 0xFFFFFFFF
+    for k in ("view", "profile", "span_s", "ch", "tb", "trigger", "half", "detail", "trace"):
+        if a.get(k) != b.get(k):
+            raise ValueError(f"{k} changed during measurement")
+    bins = [y - x for x, y in zip(a["hist"], b["hist"])]
+    if min(bins) < 0 or abs(sum(bins) - counts["frames"]) > 2:
+        raise ValueError("counters reset during measurement")
+
+    def percentile(p):
+        if not sum(bins):
+            return None
+        total = 0
+        for n, bound in zip(bins, (1, 2, 4, 6, 8, 12, 16, 17, 25, 34, 50, ">50")):
+            total += n
+            if total * 100 >= p * sum(bins):
+                return bound
+
+    return {"seconds": elapsed, "counts": counts, "sync_start": a["sync"],
+            "sync_end": b["sync"], "panel_hz_at_end": 240000000 / b["period"]
+            if b["sync"] == "scan" and b["period"] else None,
+            "per_second": {k: round(counts[k] / elapsed, 2) for k in
+                           ("frames", "fresh", "commits", "shown", "px", "rows", "fft_n",
+                            "extra", "eligible", "unanalyzed", "complete") if k in counts},
+            "draw_ms_upper_bound": {p: percentile(p) for p in (50, 95, 99)},
+            "histogram": bins, "cumulative_end": b}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--scope", default="/dev/ttyACM0")
@@ -74,9 +128,21 @@ def main():
     ap.add_argument("--seconds", type=float, default=5.0)
     ap.add_argument("--meter-seconds", type=float, default=12.0)
     ap.add_argument("--json")
+    ap.add_argument("--present", action="store_true",
+                    help="observe current view only, no mode, probe or generator changes")
     a = ap.parse_args()
 
     sc = Scope(a.scope)
+    if a.present:
+        try:
+            result = presentation_sample(sc, a.seconds)
+            print(json.dumps(result, indent=2))
+            if a.json:
+                with open(a.json, "w", encoding="utf-8") as f:
+                    json.dump(result, f, indent=2)
+            return 0
+        finally:
+            sc.close()
     if "drawstat" not in sc.cmd("help", 5):
         print("this image has no `ui drawstat` -- flash a newer build")
         return 2

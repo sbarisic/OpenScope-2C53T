@@ -96,7 +96,18 @@ static const meter_mode_info_t meter_modes[METER_SUBMODE_COUNT] = {
 
 static float meter_min_val;
 static float meter_max_val;
-static float meter_avg_accum;
+static float meter_avg_accum, meter_avg_error;
+#ifdef DISPLAY_PIPELINE
+#include "meter_filter.h"
+#include "measure_stats.h"
+#include "task.h"
+static uint32_t report_cursor, filtered_seq;
+static float filtered_value;
+static meter_filter_t smoothing;
+static const char *history_unit;
+static bool gap, reading_expired;
+static int history_decimals;
+#endif
 static uint32_t meter_avg_count;
 static uint8_t meter_stats_valid;
 
@@ -142,7 +153,8 @@ static uint32_t meter_draw_cycles_now(void)
 
     if (!dwt_ready) {
         CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-        DWT->CYCCNT = 0;
+        /* The display clock may already be timing a frame. */
+        if (!(DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk)) DWT->CYCCNT = 0;
         DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
         dwt_ready = true;
     }
@@ -199,6 +211,12 @@ static uint8_t hold_stable_count;
 
 void meter_reset_minmaxavg(void)
 {
+#ifdef DISPLAY_PIPELINE
+    report_cursor = meter_report_count;
+    smoothing.valid = false;
+    history_unit = NULL;
+    gap = reading_expired = false;
+#endif
     meter_stats_valid = 0;
     meter_min_val = 0.0f;
     meter_max_val = 0.0f;
@@ -226,17 +244,19 @@ static void meter_update_stats(float value)
         meter_min_val = value;
         meter_max_val = value;
         meter_avg_accum = value;
+        meter_avg_error = 0;
         meter_avg_count = 1;
         meter_stats_valid = 1;
     } else {
         if (value < meter_min_val) meter_min_val = value;
         if (value > meter_max_val) meter_max_val = value;
-        meter_avg_accum += value;
+        /* Compensate small additions instead of collapsing the history
+         * into a single observation every ten thousand reports. */
+        float add = value - meter_avg_error;
+        float sum = meter_avg_accum + add;
+        meter_avg_error = (sum - meter_avg_accum) - add;
+        meter_avg_accum = sum;
         meter_avg_count++;
-        if (meter_avg_count > 10000) {
-            meter_avg_accum = meter_avg_accum / (float)meter_avg_count;
-            meter_avg_count = 1;
-        }
     }
 
     /* Add to strip chart */
@@ -260,7 +280,7 @@ static void meter_update_stats(float value)
 
     /* Auto-hold stability detection */
     if (meter_hold_enabled && !meter_hold_locked) {
-        float threshold = hold_prev_value * HOLD_THRESHOLD;
+        float threshold = (hold_prev_value < 0 ? -hold_prev_value : hold_prev_value) * HOLD_THRESHOLD;
         if (threshold < 0.001f) threshold = 0.001f;
         float diff = value - hold_prev_value;
         if (diff < 0) diff = -diff;
@@ -670,7 +690,12 @@ static void draw_meter_stats(const meter_mode_info_t *m, bool repaint)
         font_draw_string(16, y + 36, "AVG", th->text_secondary, th->background, &font_small);
         font_draw_string(170, y + 36, "P-P", th->text_secondary, th->background, &font_small);
         font_draw_string(16, y + 72, "Samples:", th->text_secondary, th->background, &font_small);
-        font_draw_string(170, y + 72, m->unit, th->text_secondary, th->background, &font_small);
+#ifdef DISPLAY_PIPELINE
+        const char *unit = history_unit ? history_unit : m->unit;
+#else
+        const char *unit = m->unit;
+#endif
+        font_draw_string(170, y + 72, unit, th->text_secondary, th->background, &font_small);
     }
     bool valid = meter_stats_valid && meter_avg_count;
     float values[] = { meter_min_val, meter_max_val,
@@ -678,7 +703,11 @@ static void draw_meter_stats(const meter_mode_info_t *m, bool repaint)
                        meter_max_val - meter_min_val };
     uint16_t colors[] = { th->ch2, th->ch1, th->highlight, th->text_primary };
     for (unsigned i = 0; i < 4; i++) {
+#ifdef DISPLAY_PIPELINE
+        fmt_float(buf, sizeof buf, values[i], history_decimals);
+#else
         fmt_float(buf, sizeof buf, values[i], 3);
+#endif
         meter_field(FIELD_MIN + i, (i & 1) ? 170 : 16, y + 14 + (i / 2) * 36,
                     false, valid ? buf : "---", valid ? colors[i] : th->text_secondary,
                     &font_medium, repaint);
@@ -807,6 +836,10 @@ static bool str_is_number(const char *s)
     return digit;
 }
 
+#ifdef DISPLAY_PIPELINE
+#include "meter_observe.inc"
+#endif
+
 static float pow10_neg(int dec)
 {
     float f = 1.0f;
@@ -863,6 +896,10 @@ void meter_hold_toggle_now(void)
         scope_show_popup("HOLD: no reading");
         return;
     }
+#ifdef DISPLAY_PIPELINE
+    filtered_reading(&r);
+    if (!str_is_number(r.display_str)) { scope_show_popup("HOLD: no reading"); return; }
+#endif
     strncpy(e->held, r.display_str, sizeof(e->held) - 1);
     e->held[sizeof(e->held) - 1] = '\0';
     e->held_unit = live_unit(&meter_modes[mode], &r, mode);
@@ -1562,6 +1599,10 @@ void meter_toggle_relative(void)
         if (mode >= METER_SUBMODE_COUNT) mode = 0;
         if (meter_data_snapshot(&reading) &&
             live_reading_for_mode(&reading, mode)) {
+#ifdef DISPLAY_PIPELINE
+            filtered_reading(&reading);
+            if (!str_is_number(reading.display_str)) return;
+#endif
             meter_rel_reference = reading.value;
         } else {
             meter_rel_reference = 0.0f;
@@ -1606,7 +1647,7 @@ void draw_meter_screen(void)
     const meter_mode_info_t *m = &meter_modes[mode];
     meter_reading_t reading;
 
-    /* Meter IC polling is now handled by fpga_meter_poll_task at ~4 Hz.
+    /* Keepalive traffic is handled by fpga_meter_poll_task at ~4 Hz.
      * Previously, this function called fpga_send_cmd(0x00, 0x09) on every
      * redraw to keep FPGA data frames flowing, which coupled the data
      * acquisition cadence to the UI refresh loop — stop redrawing and the
@@ -1619,7 +1660,9 @@ void draw_meter_screen(void)
      * resistance, capacitance, etc. */
     float current_val;
     const char *value_str;
+#ifndef DISPLAY_PIPELINE
     static uint32_t last_sample;
+#endif
 
     meter_screen_draw_count++;
 
@@ -1633,8 +1676,13 @@ void draw_meter_screen(void)
     }
     /* A repaint, popup dismissal or view change can present the same
      * meter frame again. Only advance history for a new observation. */
+#ifdef DISPLAY_PIPELINE
+    if (layout == METER_LAYOUT_BIG || layout == METER_LAYOUT_STATS || layout == METER_LAYOUT_CHART)
+        filtered_reading(&reading);
+#else
     bool new_sample = !meter_stats_valid || last_sample != reading.update_count ||
                       meter_screen_last_reading_display_update != reading.display_update_count;
+#endif
     meter_screen_last_reading_display_update = reading.display_update_count;
 
     bool has_live_reading = live_reading_for_mode(&reading, mode);
@@ -1661,10 +1709,12 @@ void draw_meter_screen(void)
         }
     }
 
+#ifndef DISPLAY_PIPELINE
     if (has_live_reading && new_sample) {
         last_sample = reading.update_count;
         meter_update_stats(current_val);
     }
+#endif
 
     /* Continuity visual indicator: flash the entire background green
      * when continuity is detected (resistance < 50 ohms).
@@ -1733,7 +1783,8 @@ void draw_meter_screen(void)
      * difference with the reading's own decimals (it used 2, F42). */
     if (meter_hold_is_on() && mx && mx->held[0] && !meter_rel_enabled) {
         value_str = mx->held;
-    } else if (meter_rel_enabled || meter_hold_is_on()) {
+    } else if ((meter_rel_enabled && has_live_reading && str_is_number(value_str)) ||
+               meter_hold_is_on()) {
         static char adjusted_str[16];
         int decimals = str_decimals(has_live_reading ? reading.display_str
                                     : (mx && mx->held[0] ? mx->held : "0.00"));
@@ -1914,4 +1965,17 @@ void draw_meter_screen(void)
     }
 
     meter_record_draw_time(draw_start_cycles, full_clear);
+#ifdef DISPLAY_PIPELINE
+    static uint32_t painted;
+    if (has_live_reading && filtered_seq == reading.update_count && painted != filtered_seq &&
+        smoothing.valid && !meter_hold_is_on()) {
+        painted = filtered_seq;
+        uint32_t ms = xTaskGetTickCount() - smoothing.tick;
+        measure_stats.age_ms = ms;
+        if (ms > measure_stats.worst_ms) measure_stats.worst_ms = ms;
+        ++measure_stats.painted;
+        ++measure_stats.latency[ms<=17 ? 0 : ms<=34 ? 1 : ms<=50 ? 2 :
+                                ms<=100 ? 3 : ms<=200 ? 4 : 5];
+    }
+#endif
 }

@@ -39,7 +39,7 @@ C_SOURCES += src/ui/softkey.c
 C_SOURCES += src/ui/scope_softkey.c
 C_SOURCES += src/ui/scope_strip.c
 C_SOURCES += src/ui/scope_layout.c
-C_SOURCES += src/ui/drawstat.c
+C_SOURCES += src/ui/drawstat.c src/ui/presenter.c src/ui/display_runtime.c src/ui/spectrum_history.c
 C_SOURCES += src/ui/fuse_model.c
 C_SOURCES += src/ui/siggen_ui.c
 C_SOURCES += src/ui/settings_ui.c
@@ -235,6 +235,9 @@ CFLAGS += -std=gnu11
 CFLAGS += -Os -g
 # The packed receiver has just 327.68 us per bank with the display running.
 $(BUILD_DIR)/can_rx.o $(BUILD_DIR)/can_monitor.o: CFLAGS += -O2
+# Preserve the same float operations and 4096-point CMSIS transform.
+$(BUILD_DIR)/fft.o $(BUILD_DIR)/arm_rfft_fast_f32.o $(BUILD_DIR)/arm_cfft_f32.o \
+$(BUILD_DIR)/arm_cfft_radix8_f32.o $(BUILD_DIR)/arm_cmplx_mag_f32.o: CFLAGS += -O2
 
 # Assembler flags
 ASFLAGS = $(MCU) $(C_DEFS) $(C_INCLUDES)
@@ -514,6 +517,11 @@ soak-quick: emu
 $(BUILD_DIR)/test_meter_data: tests/test_meter_data.c src/drivers/meter_data.c src/drivers/meter_data.h src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -DMETER_DATA_HOST_TESTS -Isrc/drivers $< src/drivers/meter_data.c src/drivers/fpga_meter_plan.c -lm -pthread -o $@
 
+.PHONY: test-measure-refresh
+test-measure-refresh: | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -DDISPLAY_PIPELINE -Isrc/drivers -Isrc/ui -Isrc/dsp -Itests tests/test_measure_refresh.c src/drivers/meter_data.c src/drivers/fpga_meter_plan.c src/ui/scope_measure.c -lm -o $(BUILD_DIR)/test_measure_refresh
+	$(BUILD_DIR)/test_measure_refresh
+
 test-meter-data: $(BUILD_DIR)/test_meter_data
 	$<
 
@@ -789,6 +797,13 @@ $(BUILD_DIR)/test_lcd_shadow: tests/test_lcd_shadow.c src/drivers/lcd.c src/driv
                           src/fonts/can_font.h src/fonts/font_blend.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -Isrc/drivers $< -o $@
 
+.PHONY: test-presenter
+test-presenter: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/ui tests/test_presenter.c src/ui/presenter.c -o $(BUILD_DIR)/test_presenter
+	$(BUILD_DIR)/test_presenter
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -DDISPLAY_PIPELINE -Isrc/ui -Isrc/drivers tests/test_lcd_shadow.c -o $(BUILD_DIR)/test_lcd_dma
+	$(BUILD_DIR)/test_lcd_dma
+
 test-lcd-shadow: $(BUILD_DIR)/test_lcd_shadow
 	$<
 
@@ -803,6 +818,15 @@ $(BUILD_DIR)/test_power_boot: tests/test_power_boot.c src/drivers/power.c src/dr
 .PHONY: test-power-boot
 test-power-boot: $(BUILD_DIR)/test_power_boot
 	$<
+
+.PHONY: test-spectrum-history test-fft
+test-spectrum-history: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/ui tests/test_spectrum_history.c src/ui/spectrum_history.c -o $(BUILD_DIR)/test_spectrum_history
+	$(BUILD_DIR)/test_spectrum_history
+
+test-fft: | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp tests/test_fft.c src/dsp/fft.c src/dsp/shared_mem.c src/dsp/fft_test_signals.c -lm -o $(BUILD_DIR)/test_fft
+	$(BUILD_DIR)/test_fft
 
 # FFT on the live acquisition record (spec fft-live, S1/S3 host half):
 # head skip, bin -> Hz only from a known rate, refusal at rate 0, a tone in
@@ -1360,7 +1384,8 @@ stream-header:
 	python3 ../scripts/fs2header.py ../fpga/out/scope.fs src/drivers/fpga_bitstream_stream.h --name openscope-stream
 
 CAN_LISTEN ?= 1
-guest-stream: CFLAGS += $(if $(filter 1,$(CAN_LISTEN)),-DCAN_LISTEN) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
+DISPLAY_PIPELINE ?= 1
+guest-stream: CFLAGS += $(if $(filter 1,$(DISPLAY_PIPELINE)),-DDISPLAY_PIPELINE) $(if $(filter 1,$(CAN_LISTEN)),-DCAN_LISTEN) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
 guest-stream: LDSCRIPT = ld/at32f403a_guest.ld
 guest-stream: clean stream-header all
 

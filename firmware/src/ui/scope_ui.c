@@ -50,6 +50,98 @@
  * Layout constants
  * ═══════════════════════════════════════════════════════════════════ */
 
+#ifdef DISPLAY_PIPELINE
+#include "presenter.h"
+#include "shared_mem.h"
+
+/* The display owns this copy. fpga.c changes both arrays, format flags
+ * and trigger position in a single odd/even generation transaction.
+ * Never block SPI for an LCD transfer, including when a mask stops it. */
+static struct {
+    uint8_t sample[2][FPGA_ADC_BUF_SIZE];
+    int8_t frac[2][FPGA_ADC_BUF_SIZE];
+    uint32_t id, observed, ticks[8];
+    uint8_t rate;
+    int32_t anchor,q4;
+    uint8_t source;
+    bool averaged,peak,ordered,anchored;
+} screen;
+
+uint32_t display_capture_id(void) { return screen.id; }
+bool display_snapshot(void)
+{
+    if (!fpga_data_ready()) { screen.id=0; display_invalidate(); return true; }
+    uint32_t start=DWT->CYCCNT;
+    for (unsigned attempt=0;attempt<2 && fpga_has_staging();++attempt) {
+        screen.observed=xTaskGetTickCount();
+        uint32_t gen=fpga_acq_frame_generation();
+        if (!gen || (gen&1u)) continue;
+        if (screen.id==gen) return true;
+        screen.id=0;
+        __DMB();
+        for (unsigned j=0;j<8;j++) screen.ticks[j]=fpga_acq_frame_tick(gen-2*j);
+        screen.rate=fpga_acq_frame_rate();
+        screen.source=fpga_acq_trig_source_get();
+        screen.q4=fpga_acq_trig_q4_get();
+        screen.ordered=fpga_acq_record_time_ordered();
+        screen.peak=fpga_acq_record_peak();
+        for (unsigned ch=0;ch<2;ch++) {
+            const volatile uint8_t *src=ch?fpga_get_ch2_buf():fpga_get_ch1_buf();
+            if (!src) return false;
+            const volatile int8_t *fr=fpga_acq_frac(src);
+            memcpy(screen.sample[ch],(const void *)src,FPGA_ADC_BUF_SIZE);
+            screen.averaged=fr!=NULL;
+            if (fr) memcpy(screen.frac[ch],(const void *)fr,FPGA_ADC_BUF_SIZE);
+        }
+        screen.anchored=screen.ordered && fpga_acq_trig_index(screen.sample[screen.source&1],
+            scope_state_get()->trigger.edge==TRIG_RISING,&screen.anchor);
+        __DMB();
+        if (gen==fpga_acq_frame_generation() && fpga_data_ready()) {
+            screen.id=gen;
+            display_stats.snapshot_cycles=DWT->CYCCNT-start;
+            return true;
+        }
+        ++display_stats.retries;
+    }
+    ++display_stats.expired;
+    return false;
+}
+
+static const volatile int8_t *screen_frac(const volatile uint8_t *p)
+{
+    uintptr_t offset=(uintptr_t)p-(uintptr_t)screen.sample;
+    if (offset>=sizeof screen.sample) return fpga_acq_frac(p);
+    return screen.averaged ? (const int8_t *)screen.frac+offset : NULL;
+}
+static bool screen_anchor(const volatile uint8_t *buf,bool rising,int32_t *idx)
+{
+    if ((uintptr_t)buf-(uintptr_t)screen.sample>=sizeof screen.sample)
+        return fpga_acq_trig_index(buf,rising,idx);
+    *idx=screen.anchor;
+    return screen.anchored;
+}
+#endif
+
+#ifdef DISPLAY_PIPELINE
+#define view_ch1() (screen.sample[0])
+#define view_ch2() (screen.sample[1])
+#define view_gen() (screen.id)
+#define view_frac screen_frac
+#define view_ready() (screen.id!=0)
+#define view_peak() (screen.peak)
+#define view_q4() (screen.id ? screen.q4 : fpga_acq_trig_q4_get())
+#define view_anchor screen_anchor
+#else
+#define view_ch1 fpga_get_ch1_buf
+#define view_ch2 fpga_get_ch2_buf
+#define view_gen fpga_acq_frame_generation
+#define view_frac fpga_acq_frac
+#define view_ready fpga_data_ready
+#define view_peak fpga_acq_record_peak
+#define view_q4 fpga_acq_trig_q4_get
+#define view_anchor fpga_acq_trig_index
+#endif
+
 #define SCOPE_TOP       SCOPE_PLOT_TOP     /* below the status bar (scope_geom.h) */
 #define SCOPE_BOT       SCOPE_PLOT_BOT     /* above the measurement strip */
 #define SCOPE_H         SCOPE_PLOT_H       /* 168 or 216 px = 8 x 21 or 27 px */
@@ -87,6 +179,12 @@
  * ═══════════════════════════════════════════════════════════════════ */
 
 static char popup_text[32] = "";
+#ifdef DISPLAY_PIPELINE
+static uint32_t popup_until;
+#define AGE_POPUP() do { if ((int32_t)(xTaskGetTickCount()-popup_until)>=0) popup_frames=0; } while (0)
+#else
+#define AGE_POPUP() (--popup_frames)
+#endif
 static uint8_t popup_frames = 0;  /* Countdown: show for N frames then dismiss */
 
 /* Has the box been painted for THIS popup? The incremental path paints it
@@ -118,6 +216,9 @@ void scope_show_popup(const char *text)
     popup_text[i] = '\0';
     if (current_mode == MODE_OSCILLOSCOPE) {
         popup_frames = POPUP_DURATION;
+#ifdef DISPLAY_PIPELINE
+        popup_until=xTaskGetTickCount()+pdMS_TO_TICKS(50*POPUP_DURATION);
+#endif
         popup_painted = false;
     } else {
         popup_frames = 0;
@@ -318,34 +419,36 @@ static void draw_run_stop(const scope_state_t *ss, const theme_t *th)
  * Measure one channel's live capture record.
  *
  * Returns false — and leaves *m zeroed — unless the FPGA has actually
- * delivered samples. fpga_data_ready() is the same gate the waveform plot
+ * delivered samples. view_ready() is the same gate the waveform plot
  * uses (see draw_demo_waveform), so the badges and the trace can never
  * disagree about whether what is on screen is real.
  */
+#ifndef DISPLAY_PIPELINE
 static bool measure_live_channel(const volatile uint8_t *buf,
                                  scope_measure_t *m)
 {
     memset(m, 0, sizeof(*m));
-    if (!fpga_data_ready() || buf == NULL)
+    if (!view_ready() || buf == NULL)
         return false;
 
     /* Tear-checked read (audit 2026-08-20, P0.2). fpga.c now stages each
      * capture and commits it in a ~10 µs window bracketed by the frame
      * generation counter (odd = commit in progress); a commit landing inside
      * our analysis pass would splice two frames through every statistic, so
-     * re-run the pass when the generation moved. Commits arrive at ≤ ~34 Hz,
-     * so the second attempt virtually always stands; after three, accept the
-     * torn result (pre-fix behavior) rather than spin. The volatile cast is
+     * reject the result if all three attempts tear. The volatile cast is
      * safe because the generation check is what detects concurrent writes. */
     for (int attempt = 0; attempt < 3; attempt++) {
-        uint32_t g0 = fpga_acq_frame_generation();
+        uint32_t g0 = view_gen();
         scope_measure_record((const uint8_t *)buf, FPGA_ADC_BUF_SIZE, m);
-        scope_measure_refine((const uint8_t *)buf, (const int8_t *)fpga_acq_frac(buf), FPGA_ADC_BUF_SIZE, m);
-        if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0)
-            break;
+        scope_measure_refine((const uint8_t *)buf, (const int8_t *)view_frac(buf), FPGA_ADC_BUF_SIZE, m);
+        if ((g0 & 1u) == 0u && view_gen() == g0)
+            return m->valid;
     }
-    return m->valid;
+    return false;
 }
+#else
+#include "scope_timing.inc"
+#endif
 
 
 /*
@@ -480,11 +583,11 @@ static void draw_mask_slot(const theme_t *th)
  *
  * Since slice 2 of the softkey UI (2026-12-16) both channels get the full
  * set, in a strip below the plot (U03: CH2's trace used to run under two
- * rows of badges), refreshed on every new capture at most ~4 Hz from the
- * display task (main.c; F18: the badges changed only on a button press).
+ * rows of badges). With DISPLAY_PIPELINE, scope_timing.inc schedules
+ * voltage and timing work separately against the pinned capture.
  */
 
-/* Freq hold, per channel. History, because it is the whole justification:
+/* Synchronous fallback. Freq hold, per channel. History, because it is the whole justification:
  * Freq = fs / period_samples measured +1.6% to +112% against a known drive
  * (EXP-13). EXP-16 showed that a fifth to a half of capture records are
  * TORN, with their spectral energy smeared over ~6 bins, and that this
@@ -513,10 +616,12 @@ static float strip_freq(uint8_t ch, bool have, const volatile uint8_t *buf, floa
         /* Generation retry (P0.2): a commit landing mid-estimate re-runs the
          * estimate on the settled frame instead of burning a hold frame. */
         for (int attempt = 0; attempt < 3; attempt++) {
-            uint32_t g0 = fpga_acq_frame_generation();
+            uint32_t g0 = view_gen();
             fe = scope_freq_estimate((const uint8_t *)buf, FPGA_ADC_BUF_SIZE, fs, &fr);
-            if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0)
+            if ((g0 & 1u) == 0u && view_gen() == g0)
                 break;
+            fe = false;
+            fr.why = SCOPE_FREQ_WHY_TORN;
         }
     }
     if (fe) {
@@ -544,7 +649,7 @@ static float strip_freq(uint8_t ch, bool have, const volatile uint8_t *buf, floa
 static void strip_gather(const scope_state_t *ss, uint8_t ch, scope_strip_input_t *in)
 {
     const channel_state_t *c = ch ? &ss->ch2 : &ss->ch1;
-    const volatile uint8_t *buf = ch ? fpga_get_ch2_buf() : fpga_get_ch1_buf();
+    const volatile uint8_t *buf = ch ? view_ch2() : view_ch1();
     memset(in, 0, sizeof *in);
     in->enabled = c->enabled;
     if (!c->enabled)
@@ -552,16 +657,16 @@ static void strip_gather(const scope_state_t *ss, uint8_t ch, scope_strip_input_
     in->k = scope_cal_volts_per_count((uint8_t)(ch + 1u), c->vdiv_idx);
 #ifdef CH1_STREAM
     if (scope_strip_preset_get() == SCOPE_STRIP_DC) {
-        if (!fpga_data_ready() || !buf) return;
+        if (!view_ready() || !buf) return;
         /* Use one coherent record, including the fractional plane when
          * averaging. A failed retry leaves the row blank for this frame. */
         for (int attempt = 0; attempt < 3; ++attempt) {
-            uint32_t gen = fpga_acq_frame_generation();
+            uint32_t gen = view_gen();
             if (gen & 1u) continue;
-            bool ok = scope_dc_measure(&in->dc, buf, fpga_acq_frac(buf), FPGA_ADC_BUF_SIZE,
+            bool ok = scope_dc_measure(&in->dc, buf, view_frac(buf), FPGA_ADC_BUF_SIZE,
                                        fpga_factory_zero_q8(ch), (int)FPGA_ADC_OFFSET, in->k,
-                                       c->coupling == COUPLING_DC, fpga_acq_record_peak());
-            if (gen == fpga_acq_frame_generation()) {
+                                       c->coupling == COUPLING_DC, view_peak());
+            if (gen == view_gen()) {
                 in->have = ok;
                 break;
             }
@@ -569,23 +674,71 @@ static void strip_gather(const scope_state_t *ss, uint8_t ch, scope_strip_input_
         return;
     }
 #endif
-    in->peak = fpga_acq_record_peak();
+    in->peak = view_peak();
+#ifdef DISPLAY_PIPELINE
+    if (!view_ready() || !buf) return;
+    uint8_t preset = scope_strip_preset_get();
+    in->fs = scope_timebase_sample_rate(ss->timebase_idx);
+    if (timing_task || preset == SCOPE_STRIP_LEVELS) {
+        timing_row_t *r = &timing[ch];
+        if (preset == SCOPE_STRIP_TIMING && !in->peak) {
+            in->m = r->m;
+        } else {
+            scope_measure_levels((const uint8_t *)buf, FPGA_ADC_BUF_SIZE, &in->m);
+            scope_measure_refine((const uint8_t *)buf, (const int8_t *)view_frac(buf),
+                                 FPGA_ADC_BUF_SIZE, &in->m);
+            if (preset == SCOPE_STRIP_BASIC) {
+                in->m.level_valid &= r->m.level_valid;
+                in->m.duty_pct = r->m.duty_pct;
+            }
+        }
+        in->have = in->m.valid;
+        in->hz = r->clock.hz;
+        in->fs_low = r->clock.low;
+        return;
+    }
+    scope_measure_record((const uint8_t *)buf, FPGA_ADC_BUF_SIZE, &in->m);
+    scope_measure_refine((const uint8_t *)buf, (const int8_t *)view_frac(buf),
+                         FPGA_ADC_BUF_SIZE, &in->m);
+    in->have = in->m.valid;
+#else
     in->have = measure_live_channel(buf, &in->m);
-    in->peak = in->peak || fpga_acq_record_peak();   /* either side of the pass */
+#endif
+    in->peak = in->peak || view_peak();   /* either side of the pass */
     /* timebase_idx IS the reg-0x01 code; status_bar.c reads it the same way. */
     in->fs = scope_timebase_sample_rate(ss->timebase_idx);
-    in->hz = strip_freq(ch, in->have && !in->peak, buf, in->fs, &in->fs_low);
+    if (scope_strip_preset_get() != SCOPE_STRIP_LEVELS)
+        in->hz = strip_freq(ch, in->have && !in->peak, buf, in->fs, &in->fs_low);
 }
 
+#if defined(DISPLAY_PIPELINE) && defined(FEATURE_FFT)
+static scope_strip_cache_t *spectrum_strip(void);
+#endif
 static void draw_strip(const scope_state_t *ss, const theme_t *th)
 {
     if (!scope_bars_shown()) return;        /* it comes and goes with the softkey bar */
     scope_strip_input_t in;
     const bool mask = (scope_mask_state() != MASK_PF_EMPTY);
-    strip_gather(ss, 0, &in);
-    scope_strip_draw_row(0, &in, SCOPE_STRIP_CELLS, th);
-    strip_gather(ss, 1, &in);
-    scope_strip_draw_row(1, &in, mask ? 2u : SCOPE_STRIP_CELLS, th);
+#if defined(DISPLAY_PIPELINE) && defined(FEATURE_FFT)
+    scope_strip_cache_use(scope_view == SCOPE_VIEW_TIME ? &time_strip : spectrum_strip());
+#endif
+    for (unsigned ch=0; ch<2; ++ch) {
+#ifdef DISPLAY_PIPELINE
+        uint32_t started = DWT->CYCCNT;
+#endif
+        strip_gather(ss, ch, &in);
+#ifdef DISPLAY_PIPELINE
+#ifdef CH1_STREAM
+        if (in.have && scope_strip_preset_get()!=SCOPE_STRIP_TIMING)
+            ++measure_stats.levels[ch];
+        measure_stats.voltage_us = (DWT->CYCCNT-started)/240u;
+#endif
+#endif
+        scope_strip_draw_row(ch, &in, ch && mask ? 2u : SCOPE_STRIP_CELLS, th);
+    }
+#if defined(DISPLAY_PIPELINE) && defined(FEATURE_FFT)
+    scope_strip_cache_use(NULL);
+#endif
     if (mask)
         draw_mask_slot(th);        /* the right half of the CH2 row */
 }
@@ -637,7 +790,7 @@ static void draw_popup_box(const theme_t *th)
 static void draw_popup(const theme_t *th)
 {
     if (popup_frames == 0) return;
-    popup_frames--;
+    AGE_POPUP();
     draw_popup_box(th);
 }
 
@@ -660,7 +813,7 @@ void scope_popup_overlay_tick(void)
     if (popup_frames == 0) return;
     if (!popup_painted)
         draw_popup_box(theme_get());
-    popup_frames--;
+    AGE_POPUP();
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -679,7 +832,7 @@ static void trace_map_prep(trace_map_t *a, const volatile uint8_t *buf,
                          int16_t y_top, int16_t y_bot, int8_t mask_ch)
 {
     uint16_t n = (LCD_WIDTH < 512u) ? (uint16_t)LCD_WIDTH : 512u;
-    const volatile int8_t *fr = fpga_acq_frac(buf);
+    const volatile int8_t *fr = view_frac(buf);
     int mn = 255 * 256, mx = 0;
     for (uint16_t x = 0; x < n; x++) {
         int sv = avg_fine(buf, fr, x);
@@ -756,7 +909,7 @@ static int16_t trigger_marker_y(const scope_state_t *ss, const trace_map_t *a)
 {
     if (a == NULL || !a->on)
         return (int16_t)(SCOPE_MID_Y - ss->trigger.level * SCOPE_H / SCOPE_LEVEL_SPAN);
-    int32_t rec = fpga_acq_trig_q4_get() * 16 + (int32_t)FPGA_ADC_OFFSET * 256;    /* 1/256 counts */
+    int32_t rec = view_q4() * 16 + (int32_t)FPGA_ADC_OFFSET * 256;    /* 1/256 counts */
     if (rec < 0)         rec = 0;
     if (rec > 255 * 256) rec = 255 * 256;
     return trace_y_fine(a, (int)rec);
@@ -766,9 +919,9 @@ static int16_t trigger_marker_y(const scope_state_t *ss, const trace_map_t *a)
  * draw_demo_waveform() will (same soft-trigger offset, same band split). */
 static int16_t trigger_marker_y_full(const scope_state_t *ss)
 {
-    const volatile uint8_t *b1 = fpga_get_ch1_buf();
-    const volatile uint8_t *b2 = fpga_get_ch2_buf();
-    if (!fpga_data_ready() || b1 == NULL || b2 == NULL)
+    const volatile uint8_t *b1 = view_ch1();
+    const volatile uint8_t *b2 = view_ch2();
+    if (!view_ready() || b1 == NULL || b2 == NULL)
         return trigger_marker_y(ss, NULL);
     const bool src2 = (ss->trigger.source == TRIG_SRC_CH2);
     const bool c1 = ss->ch1.enabled, c2 = ss->ch2.enabled;
@@ -830,7 +983,7 @@ static void mask_overlay_begin(void)
      * so they are not gated on the generation: gating them would blink them
      * off for the frame between a commit and its verdict. */
     g_mask_bounds_on = g_mask_ov_on && scope_mask_state() == MASK_PF_READY;
-    g_mask_ov_gen = fpga_acq_frame_generation();
+    g_mask_ov_gen = view_gen();
 }
 
 /* Mask bounds for screen column x of channel ch, as two y values through the
@@ -941,7 +1094,7 @@ static bool hw_trigger_anchor(const scope_state_t *ss, const volatile uint8_t *b
 {
     /* Moved to trig_edge_anchor() 2026-10-03 so the mask test aligns on the
      * same crossing the glass does; behaviour unchanged. */
-    return fpga_acq_trig_index(buf, ss->trigger.edge == TRIG_RISING, idx);
+    return view_anchor(buf, ss->trigger.edge == TRIG_RISING, idx);
 }
 
 int32_t scope_trig_x(void)
@@ -960,13 +1113,16 @@ void scope_trig_x_set(int32_t tx)
     taskEXIT_CRITICAL();
 }
 
-static uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
-                                          const volatile uint8_t *src_buf)
+/* The writer can calculate an offset without mutating the marker being
+ * painted from an older capture. Both use the same seam guard and edge. */
+typedef struct { int32_t x_actual,x_true,side,anchor; } alignment_t;
+static uint16_t trace_offset(const scope_state_t *ss,const volatile uint8_t *src_buf,
+                             bool aligned,uint8_t source,alignment_t *out)
 {
-    g_trig_x_actual = -1;
-    g_trig_x_true = -1;
-    g_trig_side = 0;
-    g_trig_anchor = 0;
+    out->x_actual = -1;
+    out->x_true = -1;
+    out->side = 0;
+    out->anchor = 0;
     if (!ss->soft_trigger || src_buf == NULL)
         return 0;
 
@@ -990,17 +1146,17 @@ static uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
      *    anchor holds on CH2 too -- but only while the register in force
      *    agrees with the setting (a write that failed to park leaves CH1). */
     const uint8_t src_ui = (ss->trigger.source == TRIG_SRC_CH2) ? 1u : 0u;
-    if (src_ui == fpga_acq_trig_source_get() && fpga_acq_record_time_ordered()) {
+    if (aligned && src_ui == source) {
         int32_t a;
         if (hw_trigger_anchor(ss, src_buf, &a)) {
             int32_t start = a - asked;
             if (start < 0) start = 0;
             if (start > (int32_t)max_start) start = (int32_t)max_start;
-            g_trig_x_true = a - start;
-            if (g_trig_x_true < 0)               g_trig_side = -1;
-            else if (g_trig_x_true >= LCD_WIDTH) g_trig_side = 1;
-            else                                 g_trig_x_actual = (int16_t)g_trig_x_true;
-            g_trig_anchor = 2;
+            out->x_true = a - start;
+            if (out->x_true < 0)               out->side = -1;
+            else if (out->x_true >= LCD_WIDTH) out->side = 1;
+            else                                 out->x_actual = (int16_t)out->x_true;
+            out->anchor = 2;
             return (uint16_t)start;
         }
     }
@@ -1065,10 +1221,30 @@ static uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
     if (idx <= 0)
         return 0u;
     int a = idx + SEAM_GUARD + tx;
-    g_trig_x_actual = (int16_t)tx;
-    g_trig_x_true = tx;
-    g_trig_anchor = 1;
+    out->x_actual = (int16_t)tx;
+    out->x_true = tx;
+    out->anchor = 1;
     return (uint16_t)(a - tx);
+}
+
+static uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
+                                          const volatile uint8_t *src_buf)
+{
+    alignment_t result;
+    bool ordered=fpga_acq_record_time_ordered();
+    uint8_t source=fpga_acq_trig_source_get();
+#ifdef DISPLAY_PIPELINE
+    if ((uintptr_t)src_buf-(uintptr_t)screen.sample<sizeof screen.sample) {
+        ordered=screen.ordered;
+        source=screen.source;
+    }
+#endif
+    uint16_t start=trace_offset(ss,src_buf,ordered,source,&result);
+    g_trig_x_actual=result.x_actual;
+    g_trig_x_true=result.x_true;
+    g_trig_side=result.side;
+    g_trig_anchor=result.anchor;
+    return start;
 }
 
 int32_t scope_ui_trig_x_actual(void) { return g_trig_x_true; }
@@ -1110,13 +1286,13 @@ void draw_demo_waveform(uint32_t frame)
      * with the MCU offset already applied. trace_map_prep uses the
      * same record coordinates for the zero line and trigger marker.
      */
-    if (fpga_data_ready()) {
+    if (view_ready()) {
         /* Latch: once we've ever seen real ADC data, disable the
          * synthetic demo fallback permanently. */
         scope_mark_acquisition_ready();
 
-        const volatile uint8_t *ch1_buf = fpga_get_ch1_buf();
-        const volatile uint8_t *ch2_buf = fpga_get_ch2_buf();
+        const volatile uint8_t *ch1_buf = view_ch1();
+        const volatile uint8_t *ch2_buf = view_ch2();
 
         /* Re-triggering DISABLED — see note in demo waveform fallback.
          * TODO: re-enable once SPI3 protocol is confirmed working. */
@@ -1408,6 +1584,7 @@ static void draw_cursors(void)
  * Persistence overlay
  * ═══════════════════════════════════════════════════════════════════ */
 
+#ifndef DISPLAY_PIPELINE
 static void draw_persistence_overlay(uint32_t frame)
 {
     if (!persist_enabled) return;
@@ -1451,6 +1628,7 @@ static void draw_persistence_overlay(uint32_t frame)
  * Math channel overlay
  * ═══════════════════════════════════════════════════════════════════ */
 
+#endif
 static void draw_math_waveform(uint32_t frame)
 {
     if (!math_enabled) return;
@@ -1733,7 +1911,7 @@ static void draw_scope_debug(const theme_t *th)
      * samples are a stuck constant (analog/trigger problem); if they spread,
      * real signal is arriving and the fault is downstream in rendering. */
     {
-        const volatile uint8_t *cb = fpga_get_ch1_buf();
+        const volatile uint8_t *cb = view_ch1();
         uint8_t lo = 0xFF, hi = 0x00;
         for (uint32_t i = 0; i < FPGA_ADC_BUF_SIZE; i++) {
             uint8_t v = cb[i];
@@ -1925,12 +2103,13 @@ void draw_xy_screen(void)
     font_draw_string(4, SCOPE_TOP + 2, "X-Y", th->text_secondary,
                      th->background, &font_small);
 
-    const volatile uint8_t *xb = fpga_get_ch1_buf();
-    const volatile uint8_t *yb = fpga_get_ch2_buf();
-    bool have = fpga_data_ready() && xb != NULL && yb != NULL
-                && !fpga_acq_record_peak()      /* min against min is not X against Y */
+    const volatile uint8_t *xb = view_ch1();
+    const volatile uint8_t *yb = view_ch2();
+    bool have = view_ready() && xb != NULL && yb != NULL
+                && !view_peak()      /* min against min is not X against Y */
                 && persist_is_initialized();
 
+#ifndef DISPLAY_PIPELINE
     /* Snapshot buffers live on the FreeRTOS heap, not in .bss: these 2 KB
      * put the guest-flavour links over the RAM ceiling (make guest stopped
      * linking at 352 B over on main alone, before fw_loader's buffers even
@@ -1943,21 +2122,40 @@ void draw_xy_screen(void)
         if (xy_ys == NULL) xy_ys = pvPortMalloc(FPGA_ADC_BUF_SIZE);
         if (xy_xs == NULL || xy_ys == NULL) have = false;
     }
+#endif
 
-    persist_decay();                     /* fade the whole buffer once per frame */
+#ifdef DISPLAY_PIPELINE
+    /* Fade X-Y by wall time instead of one decay for every LCD repaint. */
+    static uint32_t faded;
+    uint32_t now=xTaskGetTickCount();
+    if (!faded || now-faded>1000) faded=now-50;
+    if (now-faded>=50) {
+        unsigned steps=(now-faded)/50;
+        if (steps>16) steps=16;
+        faded=now;
+        if (scope_state_get()->running) while (steps--) persist_decay();
+    }
+    display_scope_source(screen.id);
+#else
+    persist_decay();
+#endif
 
     if (have) {
+#ifdef DISPLAY_PIPELINE
+        const uint8_t *xs=screen.sample[0], *ys=screen.sample[1];
+#else
         /* Coherent snapshot (odd generation = acq commit in progress). */
         uint8_t *const xs = xy_xs;
         uint8_t *const ys = xy_ys;
         for (int t = 0; t < 4; t++) {
-            uint32_t g0 = fpga_acq_frame_generation();
+            uint32_t g0 = view_gen();
             memcpy(xs, (const void *)xb, FPGA_ADC_BUF_SIZE);
             memcpy(ys, (const void *)yb, FPGA_ADC_BUF_SIZE);
-            if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0)
+            if ((g0 & 1u) == 0u && view_gen() == g0)
                 break;
         }
 
+#endif
         uint8_t xmin = 255, xmax = 0, ymin = 255, ymax = 0;
         for (uint16_t i = 0; i < FPGA_ADC_BUF_SIZE; i++) {
             if (xs[i] < xmin) xmin = xs[i];
@@ -2039,8 +2237,7 @@ void draw_xy_screen(void)
                 c = th->background;
             xy_row[rx] = c;
         }
-        lcd_set_window(x0, (uint16_t)(y0 + ry), side, 1);
-        lcd_write_pixels(xy_row, side);
+        lcd_blit_rect(x0, (uint16_t)(y0 + ry), side, 1, xy_row);
     }
 
     if (!have)
@@ -2061,7 +2258,11 @@ void draw_scope_screen(uint32_t frame)
     lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, th->background);
 
     /* Layer 1: Persistence overlay (under everything) */
+#ifndef DISPLAY_PIPELINE
     draw_persistence_overlay(frame);
+#else
+    display_invalidate();
+#endif
 
     /* Layer 2: Grid */
     draw_scope_grid();
@@ -2074,6 +2275,11 @@ void draw_scope_screen(uint32_t frame)
 
     /* Layer 5: Waveform */
     draw_demo_waveform(frame);
+#ifdef DISPLAY_PIPELINE
+    if (screen.id) display_scope_source(screen.id);
+    if (display_trace && screen.id && scope_view==SCOPE_VIEW_TIME)
+        draw_scope_live_frame();
+#endif
 
     /* Mask strip at the bottom of the live band (the compositor paints the
      * same rows), only when draw_demo_waveform() armed the overlay. */
@@ -2104,6 +2310,9 @@ void draw_scope_screen(uint32_t frame)
     lcd_clip_bottom = LCD_HEIGHT;
 
     /* Layer 10: Measurement strip, below or over the plot (U03) */
+#ifdef DISPLAY_PIPELINE
+    time_strip.count[0] = time_strip.count[1] = 0;
+#endif
     draw_strip(ss, th);
 
     /* Layer 11: Quick-change popup (on top of everything) */
@@ -2166,14 +2375,174 @@ void draw_scope_screen(uint32_t frame)
  * so those layers refresh exactly when they can change.
  * ═══════════════════════════════════════════════════════════════════ */
 /* One column of the live band, composed before it is sent (EXP-97). */
-static uint16_t live_col[LCD_HEIGHT];
+#ifdef DISPLAY_PIPELINE
+/* The shared trace owner is distinct from X-Y persistence. It is acquired
+ * only on entry into the time view, never from a producer or interrupt. */
+typedef union {
+    envelope_t env[2];
+    trace_history_t map;
+} trace_pool_t;
+_Static_assert(sizeof(trace_pool_t)<=SHMEM_POOL_SIZE,"trace scratch overflow");
+static volatile unsigned write_bank;
+static volatile uint8_t history_mode;
+static uint32_t last_fade;
+static bool fade_paused;
+void display_history_pause(void)
+{
+    if (history_mode==TRACE_PERSIST && !scope_state_get()->running)
+        fade_paused=true;
+}
+static trace_map_t projection[2];
+static uint32_t history_key;
+static bool previous_valid;
+static uint8_t previous[DISPLAY_W][4];
+static int16_t prev_trigger, prev_anchor;
+static bool prev_hole;
+static uint16_t prev_bottom;
+static uint8_t prev_style;
+static const envelope_t *shown_env;
+static const trace_history_t *shown_map;
+
+void display_invalidate(void)
+{
+    previous_valid=false;
+    time_strip.count[0] = time_strip.count[1] = 0;
+}
+void display_history_reset(void)
+{
+    history_mode=TRACE_NORMAL;
+    shown_env=NULL;
+    shown_map=NULL;
+    display_invalidate();
+    if (shared_mem_get(SHMEM_OWNER_TRACE)) shared_mem_release();
+}
+
+static uint32_t trace_key(const scope_state_t *ss)
+{
+    uint32_t h=ss->timebase_idx | ((uint32_t)ss->ch1.vdiv_idx<<8) |
+        ((uint32_t)ss->ch2.vdiv_idx<<16) | ((uint32_t)ss->ch1.enabled<<24) |
+        ((uint32_t)ss->ch2.enabled<<25) | (ss->graticule<<26) | (ss->soft_trigger<<29);
+    h=h*31u+ss->trigger.source*8u+ss->trigger.edge;
+    h=h*31u+ss->ch1.coupling*8u+ss->ch2.coupling;
+    h=h*31u+(uint32_t)ss->trigger.level;
+    h=h*31u+ss->trigger.fine;
+    h=h*31u+(uint32_t)scope_trig_x();
+    return h*257u+SCOPE_H;
+}
+
+/* Called in the SPI producer after successful paired publication. Only
+ * accumulate into the active bank. No wait for the LCD or transfer task. */
+void display_history_capture(void)
+{
+    uint8_t mode=history_mode;
+    if (!mode || mode!=display_trace || current_mode!=MODE_OSCILLOSCOPE ||
+        scope_view!=SCOPE_VIEW_TIME) return;
+    trace_pool_t *pool=(void *)shared_mem_get(SHMEM_OWNER_TRACE);
+    const scope_state_t *ss=scope_state_get();
+    if (!pool || history_key!=trace_key(ss)) return;
+    uint32_t start=DWT->CYCCNT;
+    unsigned bank=write_bank;
+    alignment_t alignment;
+    uint16_t off=trace_offset(ss,ss->trigger.source==TRIG_SRC_CH2 ?
+        fpga_get_ch2_buf():fpga_get_ch1_buf(),fpga_acq_record_time_ordered(),
+        fpga_acq_trig_source_get(),&alignment);
+    for (unsigned ch=0;ch<2;ch++) {
+        if (!projection[ch].on) continue;
+        const volatile uint8_t *b=(ch?fpga_get_ch2_buf():fpga_get_ch1_buf())+off;
+        const volatile int8_t *f=fpga_acq_frac(b);
+        for (unsigned x=0;x<DISPLAY_W;x++) {
+            int v=avg_fine(b,f,x);
+            if (mode==TRACE_ENVELOPE) {
+                envelope_add(&pool->env[bank],ch,x,v,v);
+            } else {
+                int row=trace_y_fine(&projection[ch],v)-SCOPE_TOP;
+                history_hit(&pool->map,bank,ch,x,(unsigned)row);
+            }
+        }
+    }
+    if (mode==TRACE_ENVELOPE) pool->env[bank].valid=true;
+    ++display_stats.combined;
+    uint32_t cycles=DWT->CYCCNT-start;
+    display_stats.history_cycles=cycles;
+    if (cycles>display_stats.history_max) display_stats.history_max=cycles;
+}
+
+static void trace_present(const scope_state_t *ss,trace_map_t *a,trace_map_t *b)
+{
+    unsigned mode=display_trace;
+    shown_map=NULL;
+    shown_env=NULL;
+    if (!mode) {
+        if (history_mode) display_history_reset();
+        return;
+    }
+    uint32_t key=trace_key(ss);
+    trace_pool_t *pool=(void *)shared_mem_get(SHMEM_OWNER_TRACE);
+    uint32_t now=xTaskGetTickCount();
+    if (!pool || mode!=history_mode || history_key!=key) {
+        display_history_reset();
+        pool=(void *)shared_mem_acquire(SHMEM_OWNER_TRACE);
+        if (!pool) return;
+        history_key=key;
+        write_bank=0;
+        projection[0]=*a;
+        projection[1]=*b;
+        last_fade=now;
+        __DMB();
+        history_mode=mode;
+    }
+    if (!ss->running || fade_paused) last_fade=now;
+    fade_paused=!ss->running;
+    unsigned bank=write_bank;
+    if (mode==TRACE_ENVELOPE) {
+        if (pool->env[bank].valid) {
+            pool->env[bank^1].valid=false;
+            __DMB();
+            write_bank=bank^1;
+        }
+        if (pool->env[write_bank^1].valid) shown_env=&pool->env[write_bank^1];
+    } else {
+        /* Freeze the projection for a history epoch. Re-autoscaling each
+         * record would draw a previously flat DC input at a false voltage. */
+        const volatile int8_t *fa=a->fr,*fb=b->fr;
+        *a=projection[0]; *b=projection[1];
+        a->fr=fa; b->fr=fb;
+        write_bank=bank^1;
+        __DMB();
+        uint32_t steps=(now-last_fade)/120u;
+        last_fade+=steps*120u;
+        uint32_t start=DWT->CYCCNT;
+        history_apply(&pool->map,bank,steps);
+        uint32_t elapsed=DWT->CYCCNT-start;
+        if (elapsed>display_stats.merge_max) display_stats.merge_max=elapsed;
+        shown_map=&pool->map;
+    }
+}
+
+static uint16_t trace_trail(unsigned x,unsigned row,uint16_t bg,uint16_t c1,uint16_t c2)
+{
+    if (!shown_map || row>=TRACE_H) return bg;
+    const uint8_t *column=shown_map->fade+x*(TRACE_H/2);
+    unsigned pair=(column[row>>1]>>(4*(row&1)))&15;
+    if (!pair && display_quality && row>0) {
+        --row;
+        pair=(column[row>>1]>>(4*(row&1)+1))&5;
+    }
+    if (!pair) return bg;
+    unsigned v=pair&3;
+    return font_blend(bg,v?c1:c2,(v?v:pair>>2)*4u);
+}
+#endif
+
+static uint16_t render_line[LCD_WIDTH];
+#define live_col render_line
 
 void draw_scope_live_frame(void)
 {
     const theme_t *th = theme_get();
     const scope_state_t *ss = scope_state_get();
-    const volatile uint8_t *b1 = fpga_get_ch1_buf();
-    const volatile uint8_t *b2 = fpga_get_ch2_buf();
+    const volatile uint8_t *b1 = view_ch1();
+    const volatile uint8_t *b2 = view_ch2();
 
     if (!b1 || !b2) return;
 
@@ -2226,6 +2595,12 @@ void draw_scope_live_frame(void)
         trace_map_prep(&a2, b2, SCOPE_TOP, SCOPE_BOT, 1);
     }
 
+#ifdef DISPLAY_PIPELINE
+    if (!screen.id) { display_invalidate(); return; }
+    display_scope_source(screen.id);
+    trace_present(ss,&a1,&a2);
+#endif
+
     /* Trigger dotted line, placed exactly as the full path places it: on the
      * trigger source's projection, at the record code where the hardware fires. */
     int16_t trig_y = trigger_marker_y(ss, (ss->trigger.source == TRIG_SRC_CH2) ? &a2 : &a1);
@@ -2243,8 +2618,24 @@ void draw_scope_live_frame(void)
     if (hole_top < SCOPE_TOP) hole_top = SCOPE_TOP;
     if (hole_bot > band_bot)  hole_bot = band_bot;
     if (hole_top >= hole_bot) hole = false;
-
+#ifdef DISPLAY_PIPELINE
+    const uint8_t style=(en1?1:0)|(en2?2:0)|(trig_step<<2)|(g_mask_ov_on?16:0)|(display_quality?32:0);
+    const int16_t anchor=g_trig_x_actual+g_trig_side*512;
+    const bool patch=previous_valid && !g_mask_ov_on && !g_mask_bounds_on &&
+        prev_style==style && prev_hole==hole && prev_bottom==band_bot &&
+        prev_trigger==trig_y && prev_anchor==anchor;
+    previous_valid=false;
+    prev_style=style;
+    prev_bottom=band_bot;
+    prev_trigger=trig_y;
+    prev_anchor=anchor;
+    prev_hole=hole;
+    const bool reverse=display_reverse;
+    for (uint16_t col=0;col<LCD_WIDTH;col++) {
+        uint16_t x=reverse ? LCD_WIDTH-1-col : col;
+#else
     for (uint16_t x = 0; x < LCD_WIDTH; x++) {
+#endif
         /* One transform, shared with the full path — see trace_map_prep. */
         int16_t y1 = a1.on ? trace_y_fine(&a1, avg_fine(b1, a1.fr, x)) : (int16_t)SCOPE_MID_Y;
         int16_t y2 = a2.on ? trace_y_fine(&a2, avg_fine(b2, a2.fr, x)) : (int16_t)SCOPE_MID_Y;
@@ -2252,6 +2643,12 @@ void draw_scope_live_frame(void)
         /* 2-px dot plus a span to the previous sample, so steep edges draw
          * as connected verticals instead of the full path's dotted gaps. */
         int16_t lo1 = y1, hi1 = y1 + 1, lo2 = y2, hi2 = y2 + 1;
+#ifdef DISPLAY_PIPELINE
+        if (reverse && x>0) {
+            if (a1.on) p1=trace_y_fine(&a1,avg_fine(b1,a1.fr,x-1));
+            if (a2.on) p2=trace_y_fine(&a2,avg_fine(b2,a2.fr,x-1));
+        }
+#endif
         if (x > 0) {
             if (p1 < lo1) lo1 = p1;
             if (p1 > hi1) hi1 = p1;
@@ -2261,6 +2658,52 @@ void draw_scope_live_frame(void)
         p1 = y1;
         p2 = y2;
 
+#ifdef DISPLAY_PIPELINE
+        if (shown_env) {
+            const uint16_t *e=shown_env->bound[0][x];
+            if (a1.on) {
+                int l=trace_y_fine(&a1,e[1]), h=trace_y_fine(&a1,e[0]);
+                if (l<lo1) lo1=l;
+                if (h>hi1) hi1=h;
+            }
+            e=shown_env->bound[1][x];
+            if (a2.on) {
+                int l=trace_y_fine(&a2,e[1]), h=trace_y_fine(&a2,e[0]);
+                if (l<lo2) lo2=l;
+                if (h>hi2) hi2=h;
+            }
+        }
+        /* Old and new spans form the complete damage for a column when
+         * its background and markers are unchanged. Restore pixels from
+         * the composited grid, never from a quantized screenshot. */
+        uint8_t cur[4]={lo1,hi1,lo2,hi2};
+        unsigned first=band_bot,end=SCOPE_TOP;
+        for (unsigned i=0;i<4;i+=2) {
+            if (!(i?a2.on:a1.on)) continue;
+            uint8_t *old=previous[x]+i;
+            if (old[0]!=cur[i] || old[1]!=cur[i+1]) {
+                unsigned lo=old[0]<cur[i]?old[0]:cur[i];
+                unsigned hi=old[1]>cur[i+1]?old[1]:cur[i+1];
+                if (lo<first) first=lo;
+                if (hi+1>end) end=hi+1;
+            }
+        }
+        memcpy(previous[x],cur,sizeof cur);
+        if (patch && shown_map) {
+            /* Merge trail and live damage into one window per column,
+             * naturally falling back to the full column on dense traces. */
+            const uint32_t *bits=shown_map->changed[x];
+            if (bits[0] || bits[1]) {
+                unsigned lo=bits[0] ? __builtin_ctz(bits[0]) : 32+__builtin_ctz(bits[1]);
+                unsigned hi=bits[1] ? 64-__builtin_clz(bits[1]) : 32-__builtin_clz(bits[0]);
+                lo=SCOPE_TOP+lo*4;
+                hi=SCOPE_TOP+hi*4+(display_quality!=0);
+                if (lo<first) first=lo;
+                if (hi>end) end=hi;
+            }
+        }
+        if (patch && first>=end) continue;
+#endif
         /* Mask overlay for this column: the strip colour and whether either
          * trace is painted as outside the mask. */
         bool     mdot = false;
@@ -2301,6 +2744,12 @@ void draw_scope_live_frame(void)
         }
 
         for (uint8_t sg = 0; sg < nseg; sg++) {
+#ifdef DISPLAY_PIPELINE
+        if (patch) {
+            if (seg_top[sg]<first) seg_top[sg]=first;
+            if (seg_bot[sg]>end) seg_bot[sg]=end;
+        }
+#endif
         if (seg_bot[sg] <= seg_top[sg]) continue;
         /* Compose the segment, then send it in one blit (EXP-97). Through
          * lcd_write_data() each pixel was a call plus a palette lookup for
@@ -2337,12 +2786,20 @@ void draw_scope_live_frame(void)
                 c = th->grid;
             else
                 c = th->background;
+#ifdef DISPLAY_PIPELINE
+            if (shown_map && (c==th->background || c==th->grid || c==th->grid_center))
+                c=trace_trail(x,mr,c,th->ch1,th->ch2);
+#endif
             *cp++ = c;
         }
         lcd_blit_rect(x, seg_top[sg], 1, (uint16_t)(seg_bot[sg] - seg_top[sg]), live_col);
         }
     }
 
+#ifdef DISPLAY_PIPELINE
+    lcd_dma_drain();
+    previous_valid=true;
+#endif
     /* ⚠ Measurement badges are NOT refreshed here — REVERTED 2026-08-14.
      * DO NOT REINSTATE WITHOUT READING THIS.
      *
@@ -2373,7 +2830,7 @@ void draw_scope_live_frame(void)
 }
 
 /* ═══════════════════════════════════════════════════════════════════
- * FFT views (unchanged — reference scope_state for consistency)
+ * FFT views — scope_state and the display-owned snapshot
  * ═══════════════════════════════════════════════════════════════════ */
 
 #ifdef FEATURE_FFT
@@ -2421,7 +2878,7 @@ static bool  fft_ref_primed  = false;
  * from the spectrum of a constant compiled into the firmware.
  *
  * Since then: the live CH1 record if there is one, and the view is LABELLED
- * with what it got. Same gate as the trace (fpga_data_ready()), same
+ * with what it got. Same gate as the trace (view_ready()), same
  * tear-check as the measurement badges (frame generation counter).
  *
  * 2026-09-15 (FFT-live S1):
@@ -2455,6 +2912,9 @@ typedef enum {
 static float fft_live_rate_in_force(void)
 {
     const scope_state_t *ss = scope_state_get();
+#ifdef DISPLAY_PIPELINE
+    if (screen.rate!=ss->timebase_idx) return 0.0f;
+#endif
     if (fpga_acq_rate_idx_get() != ss->timebase_idx)
         return 0.0f;                         /* display and hardware disagree */
     return scope_timebase_sample_rate(ss->timebase_idx);
@@ -2463,22 +2923,22 @@ static float fft_live_rate_in_force(void)
 static fft_src_t fft_prepare_input(int16_t *sbuf, uint16_t *n_out,
                                    float *fs_out)
 {
-    const volatile uint8_t *b = fpga_get_ch1_buf();
+    const volatile uint8_t *b = view_ch1();
     *n_out = 0;
     *fs_out = 0.0f;
 
     /* A peak-detect record still in the buffer (the view changed while paused,
      * or a moment ago) is not evenly spaced: no spectrum from it. */
-    if (fpga_data_ready() && fpga_acq_record_peak())
+    if (view_ready() && view_peak())
         return FFT_SRC_NONE;
-    if (fpga_data_ready() && b != NULL) {
+    if (view_ready() && b != NULL) {
         uint16_t n = 0;
         for (int attempt = 0; attempt < 3; attempt++) {
-            uint32_t g0 = fpga_acq_frame_generation();
+            uint32_t g0 = view_gen();
             n = fft_live_prepare((const uint8_t *)b, FPGA_ADC_BUF_SIZE,
-                                 sbuf, FFT_SIZE);
-            fft_live_add_frac(sbuf, (const int8_t *)fpga_acq_frac(b), n);
-            if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0)
+                                 sbuf, FPGA_ADC_BUF_SIZE);
+            fft_live_add_frac(sbuf, (const int8_t *)view_frac(b), n);
+            if ((g0 & 1u) == 0u && view_gen() == g0)
                 break;
         }
         *fs_out = fft_live_rate_in_force();
@@ -2579,7 +3039,7 @@ enum {
 
 /* One composed column, top to bottom. Static: the display task draws one
  * column at a time and nothing else uses it. */
-static uint16_t fft_col[LCD_HEIGHT];
+#define fft_col render_line
 
 static void fft_ovl_text(fft_overlay_t *o, uint8_t kind, uint16_t x, uint16_t y,
                          uint16_t fg, const char *text)
@@ -2615,12 +3075,36 @@ static void fft_ovl_column(const fft_overlay_t *o, uint16_t x, uint16_t *col,
     }
 }
 
+#ifdef DISPLAY_PIPELINE
+#include "spectrum_display.inc"
+#else
+/* The FFT result points into the pool. Reuse it only while the same
+ * capture, pool tenancy and transform configuration are still valid. */
+static void fft_view_process(int16_t *samples,uint16_t count)
+{
+    fft_process(samples,count,&fft_result);
+}
+#endif
+
 static void draw_fft_region(uint16_t y_top, uint16_t height)
 {
     const fft_config_t *cfg = fft_get_config();
     uint16_t y_bot = y_top + height;
     const uint16_t hdr_bot = (uint16_t)(y_top + 2 + font_small.height + 1);
 
+#ifdef DISPLAY_PIPELINE
+    drawstat_mark_t dm;
+    drawstat_begin(&dm);
+    float fs;
+    const bool live=true;
+    if (!analyze(false,&fs)) {
+        lcd_fill_rect(0,y_top,LCD_WIDTH,height,COLOR_BLACK);
+        font_draw_string(4,y_top+2,"FFT: waiting for capture",COLOR_GRAY,COLOR_GRAY,&font_small);
+        return;
+    }
+    bool patch=sw->valid && sw->top==y_top && sw->bottom==y_bot && plot->range==cfg->db_range;
+    sw->valid=false;
+#else
     int16_t *sbuf = fft_get_sample_buf();
     if (!sbuf) {            /* FFT not initialized: do not leave old pixels */
         lcd_fill_rect(0, y_top, LCD_WIDTH, height, COLOR_BLACK);
@@ -2638,7 +3122,8 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
         return;
     }
     bool live = (src == FFT_SRC_LIVE);
-    fft_process(sbuf, nsamp, &fft_result);
+    fft_view_process(sbuf, nsamp);
+#endif
     drawstat_end(DS_FFT_MATH, &dm);
 
     const float *draw_data = (fft_result.avg_db != NULL)
@@ -2654,7 +3139,15 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
      * is relative to one count, not to full scale. See fft_display_ref().
      * Rounded up to a whole dB so the scale labels, which are integers, sit
      * exactly on their grid lines instead of up to 1 dB off. */
+#ifdef DISPLAY_PIPELINE
+    if (sw->reference_id!=screen.id || !fft_ref_primed) {
+        sw->reference_id=screen.id;
+        sw->reference=fft_display_ref(cfg,draw_data,zoom_start,zoom_end)-cfg->ref_level_db;
+    }
+    float ref_db=ceilf(sw->reference+cfg->ref_level_db);
+#else
     float ref_db = ceilf(fft_display_ref(cfg, draw_data, zoom_start, zoom_end));
+#endif
     float range_db = cfg->db_range;
 
     /* dB maps onto the rows BELOW the header, [hdr_bot, y_bot). Mapping it
@@ -2680,6 +3173,10 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
             snprintf(hdr, sizeof(hdr), "%s  pk bin %u  --", tag,
                      (unsigned)fft_result.peaks[0].bin);
         }
+#ifdef DISPLAY_PIPELINE
+        if (!patch || strcmp(plot->header,hdr)) {
+            strcpy(plot->header,hdr);
+#endif
         const char *win_names[] = { "Rect", "Hann", "Hamm", "BHar", "Flat" };
         const char *win_name = (cfg->window < FFT_WINDOW_COUNT)
                                ? win_names[cfg->window] : "?";
@@ -2695,12 +3192,15 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
         font_draw_string(wx, y_top + 2, win_name, COLOR_GRAY, COLOR_BLACK, &font_small);
         lcd_fill_rect(wx + ww, y_top + 2, LCD_WIDTH - wx - ww, font_small.height, COLOR_BLACK);
         lcd_fill_rect(0, y_top + 2 + font_small.height, LCD_WIDTH, 1, COLOR_BLACK);
+#ifdef DISPLAY_PIPELINE
+        }
+#endif
     }
 
     /* ── Grid rows (every 10 dB), and the overlays, laid out up front ── */
     uint16_t grid_y[16];
     uint8_t n_grid = 0;
-    fft_overlay_t ovl[FFT_OVL_MAX];
+    fft_overlay_t ovl[FFT_OVL_MAX]={0};
     uint8_t n_ovl = 0;
     float db;
     for (db = ref_db; db > ref_db - range_db && n_grid < 16; db -= 10.0f) {
@@ -2771,6 +3271,10 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
 
     /* ── One composed column at a time, one window each ── */
     drawstat_begin(&dm);
+#ifdef DISPLAY_PIPELINE
+    uint32_t plot_start=DWT->CYCCNT;
+    bool labels=patch && (n_ovl!=plot->n || memcmp(ovl,plot->overlays,n_ovl*sizeof *ovl));
+#endif
     const uint16_t col_top = hdr_bot;
     const uint16_t col_h = (uint16_t)(y_bot - col_top);
     for (x = 0; x < LCD_WIDTH; x++) {
@@ -2790,6 +3294,47 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
         else if (normalized < 0.5f) color = COLOR_GREEN;
         else if (normalized < 0.75f) color = COLOR_CYAN;
         else color = COLOR_GRID;
+#ifdef DISPLAY_PIPELINE
+        bar_t cur={.color=color,.bar=bar_top};
+        float level=0;
+        unsigned strength=peak_at(&plot->peaks,sw->age,x,&level);
+        if (strength) {
+            float n=(ref_db-level)/range_db;
+            unsigned row=plot_top+(unsigned)((n<0?0:n>1?1:n)*plot_h);
+            if (row<bar_top && row<y_bot) {
+                cur.trail=row;
+                cur.trail_color=font_blend(COLOR_BLACK,COLOR_ORANGE,strength+3);
+            }
+        }
+        if (fft_result.max_hold_db && !(x&1u)) {
+            float n=(ref_db-fft_result.max_hold_db[bin])/range_db;
+            if (n>=0 && n<1) cur.hold=plot_top+(uint16_t)(n*plot_h);
+        }
+        unsigned first=col_top,end=y_bot;
+        if (patch) {
+            const bar_t old=plot->bars[x];
+            bool overlay=false;
+            if (labels) {
+                for (unsigned j=0;j<n_ovl;j++) if (x>=ovl[j].x0 && x<ovl[j].x1) overlay=true;
+                for (unsigned j=0;j<plot->n;j++) {
+                    const fft_overlay_t *o=plot->overlays+j;
+                    if (x>=o->x0 && x<o->x1) overlay=true;
+                }
+            }
+            if (!overlay) {
+                if (!memcmp(&cur,&old,sizeof cur)) continue;
+                first=cur.bar<old.bar?cur.bar:old.bar;
+                if (cur.color==old.color) end=cur.bar>old.bar?cur.bar:old.bar;
+                uint8_t marks[]={cur.trail,old.trail,cur.hold,old.hold};
+                for (unsigned j=0;j<4;j++) if (marks[j]) {
+                    if (marks[j]<first) first=marks[j];
+                    if (marks[j]>=end) end=marks[j]+1u;
+                }
+            }
+        }
+        plot->bars[x]=cur;
+        if (first>=end) continue;
+#endif
         uint16_t r = 0;
         for (; r < bar_top - col_top; r++) fft_col[r] = COLOR_BLACK;
         for (; r < col_h; r++)             fft_col[r] = color;
@@ -2798,6 +3343,10 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
             for (uint8_t g = 0; g < n_grid; g++)
                 fft_col[grid_y[g] - col_top] = COLOR_GRID;
 
+#ifdef DISPLAY_PIPELINE
+        if (cur.trail) fft_col[cur.trail-col_top]=cur.trail_color;
+        if (cur.hold) fft_col[cur.hold-col_top]=COLOR_RED;
+#else
         if (fft_result.max_hold_db != NULL && (x & 1u) == 0u) {
             float mh_norm = (ref_db - fft_result.max_hold_db[bin]) / range_db;
             if (mh_norm >= 0.0f && mh_norm <= 1.0f) {
@@ -2807,12 +3356,28 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
             }
         }
 
+#endif
         for (uint8_t i = 0; i < n_ovl; i++)
             if (x >= ovl[i].x0 && x < ovl[i].x1)
                 fft_ovl_column(&ovl[i], x, fft_col, col_top, y_bot);
 
+#ifdef DISPLAY_PIPELINE
+        lcd_blit_rect(x,first,1,end-first,fft_col+(first-col_top));
+#else
         lcd_blit_rect(x, col_top, 1, col_h, fft_col);
+#endif
     }
+#ifdef DISPLAY_PIPELINE
+    lcd_dma_drain();
+    memcpy(plot->overlays,ovl,n_ovl*sizeof *ovl);
+    plot->n=n_ovl;
+    plot->range=range_db;
+    sw->top=y_top;
+    sw->bottom=y_bot;
+    sw->valid=true;
+    uint32_t cost=DWT->CYCCNT-plot_start;
+    if (cost>display_stats.plot_max) display_stats.plot_max=cost;
+#endif
     drawstat_end(DS_FFT_COLS, &dm);
 }
 
@@ -2821,8 +3386,13 @@ void draw_fft_screen(void)
     /* Only the 2-px margins are blanked here; draw_fft_region() repaints
      * every column of its own area in one pass (no full-area clear, which
      * flickered at the redraw rate). */
-    lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, 2, COLOR_BLACK);
-    lcd_fill_rect(0, SCOPE_TOP + SCOPE_H - 2, LCD_WIDTH, 2, COLOR_BLACK);
+#ifdef DISPLAY_PIPELINE
+    if (!spectrum_owned() || sw->view!=scope_view || !sw->valid || sw->top!=SCOPE_TOP+2)
+#endif
+    {
+        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, 2, COLOR_BLACK);
+        lcd_fill_rect(0, SCOPE_TOP + SCOPE_H - 2, LCD_WIDTH, 2, COLOR_BLACK);
+    }
     draw_fft_region(SCOPE_TOP + 2, SCOPE_H - 4);
 }
 
@@ -2840,11 +3410,25 @@ void draw_split_screen(uint32_t frame)
     uint16_t band_h = (uint16_t)(scope_bot - scope_top);
     uint16_t x;
 
+#ifdef DISPLAY_PIPELINE
+    /* Analyze before drawing the upper band so both halves share the same
+     * snapshot and any new mapping invalidates both caches together. */
+    const uint16_t divider_y=SCOPE_TOP+SCOPE_H/2;
+    const uint16_t fft_top=divider_y+1,fft_h=SCOPE_H/2-2;
+    bool patch=spectrum_owned() && sw->wave_valid && sw->top==fft_top;
+    draw_fft_region(fft_top,fft_h);
+    const bool cache_wave=spectrum_owned() && sw->view==SCOPE_VIEW_SPLIT;
+    patch=patch && cache_wave && sw->wave_valid && sw->valid;
+    if (!patch) {
+        lcd_fill_rect(0,divider_y,LCD_WIDTH,1,COLOR_GRID_CENTER);
+        lcd_fill_rect(0,fft_top+fft_h,LCD_WIDTH,SCOPE_TOP+SCOPE_H-fft_top-fft_h,COLOR_BLACK);
+    }
+#endif
     /* Top half: the real CH1 record when there is one. Half-height, so the
      * same y-transform as the full trace with SCOPE_H replaced by the band
      * height — one screen column is still one sample. */
-    const volatile uint8_t *b1 = fpga_get_ch1_buf();
-    bool trace_live = fpga_data_ready() && b1 != NULL;
+    const volatile uint8_t *b1 = view_ch1();
+    bool trace_live = view_ready() && b1 != NULL;
 
     static const int8_t sin_lut[64] = {
          0, 10, 19, 29, 38, 47, 56, 63, 71, 77, 83, 88, 92, 96, 98, 99,
@@ -2861,13 +3445,6 @@ void draw_split_screen(uint32_t frame)
     const uint16_t col_h = (uint16_t)(band_h + 1);   /* scope_top..scope_bot */
 
     for (x = 0; x < LCD_WIDTH; x++) {
-        uint16_t r;
-        for (r = 0; r < col_h; r++) fft_col[r] = COLOR_BLACK;
-        if ((x & 31u) == 0u)
-            for (r = 0; r < (uint16_t)(scope_bot - scope_top); r += 2)
-                fft_col[r] = COLOR_GRID;
-        fft_col[scope_mid - scope_top] = COLOR_GRID_CENTER;
-
         int16_t wy = -1;
         if (trace_live) {
             /* Start past sample 0 (scope_record.h), like the trace. */
@@ -2878,6 +3455,33 @@ void draw_split_screen(uint32_t frame)
             uint8_t idx = (uint8_t)((x * 4 + frame) & 0x3F);
             wy = (int16_t)(scope_mid - (sin_lut[idx] * 25 / 100));
         }
+#ifdef DISPLAY_PIPELINE
+        uint8_t row=wy>=(int)scope_top && wy<(int)scope_bot ? (uint8_t)wy:0;
+        if (cache_wave) {
+            uint8_t old=patch?plot->wave[x]:0;
+            plot->wave[x]=row;
+            if (patch) {
+                if (row==old) continue;
+                if (old) {
+                    uint16_t bg=old==scope_mid?COLOR_GRID_CENTER:
+                        (!(x&31u) && !((old-scope_top)&1))?COLOR_GRID:COLOR_BLACK;
+                    lcd_blit_rect(x,old,1,1,&bg);
+                }
+                if (row) {
+                    uint16_t fg=COLOR_CH1;
+                    lcd_blit_rect(x,row,1,1,&fg);
+                }
+                continue;
+            }
+        }
+#endif
+        uint16_t r;
+        for (r = 0; r < col_h; r++) fft_col[r] = COLOR_BLACK;
+        if ((x & 31u) == 0u)
+            for (r = 0; r < (uint16_t)(scope_bot - scope_top); r += 2)
+                fft_col[r] = COLOR_GRID;
+        fft_col[scope_mid - scope_top] = COLOR_GRID_CENTER;
+
         if (wy >= (int16_t)scope_top && wy < (int16_t)scope_bot)
             fft_col[wy - scope_top] = COLOR_CH1;
 
@@ -2886,7 +3490,10 @@ void draw_split_screen(uint32_t frame)
 
         lcd_blit_rect(x, scope_top, 1, col_h, fft_col);
     }
-
+#ifdef DISPLAY_PIPELINE
+    lcd_dma_drain();
+    if (spectrum_owned()) sw->wave_valid=sw->valid;
+#else
     uint16_t divider_y = SCOPE_TOP + SCOPE_H / 2;
     lcd_fill_rect(0, divider_y, LCD_WIDTH, 1, COLOR_GRID_CENTER);
 
@@ -2898,6 +3505,7 @@ void draw_split_screen(uint32_t frame)
     if (fft_top + fft_h < SCOPE_TOP + SCOPE_H)
         lcd_fill_rect(0, (uint16_t)(fft_top + fft_h), LCD_WIDTH,
                       (uint16_t)(SCOPE_TOP + SCOPE_H - fft_top - fft_h), COLOR_BLACK);
+#endif
 }
 
 /* Waterfall
@@ -2913,8 +3521,10 @@ void draw_split_screen(uint32_t frame)
  */
 #define WATERFALL_ROWS  SHMEM_FFT_WATERFALL_ROWS
 #define WATERFALL_COLS  SHMEM_FFT_WATERFALL_COLS
+#ifndef DISPLAY_PIPELINE
 static uint8_t waterfall_row_idx = 0;
 static uint32_t waterfall_pool_generation = 0;
+#endif
 
 /* The row blit below sets one window across the full plot width per history
  * row and streams into it, so a history row must be exactly one screen line
@@ -2930,7 +3540,7 @@ _Static_assert(WATERFALL_COLS == LCD_WIDTH,
  * large, whereas one line is small enough that the pool's ownership
  * lifetime rules would cost more than they save.
  */
-static uint16_t waterfall_line[WATERFALL_COLS];
+#define waterfall_line render_line
 
 /*
  * Intensity -> colour, with a BLACK floor.
@@ -2954,6 +3564,86 @@ static uint16_t intensity_to_color(uint8_t intensity)
     return RGB565(255, (uint8_t)(255 - t), 0);                      /* yellow->red  */
 }
 
+#ifdef DISPLAY_PIPELINE
+void draw_waterfall_screen(void)
+{
+    const fft_config_t *cfg=fft_get_config();
+    float fs;
+    if (!analyze(false,&fs)) {
+        lcd_fill_rect(0,SCOPE_TOP,LCD_WIDTH,SCOPE_H,COLOR_BLACK);
+        font_draw_string(4,SCOPE_TOP+2,"WFALL: waiting for capture",COLOR_GRAY,COLOR_GRAY,&font_small);
+        return;
+    }
+    wf_clock_t *w=&sw->wf;
+    uint8_t (*pixels)[SPEC_W]=(void *)plot;
+    uint32_t start=DWT->CYCCNT;
+    unsigned height=SCOPE_H;
+    bool full=!sw->valid || sw->top!=SCOPE_TOP || sw->bottom!=height;
+    if (!full && !sw->scroll && !sw->dirty) return;
+    for (unsigned n=0;n<256;n++) render_line[n]=intensity_to_color((uint8_t)n);
+#ifdef CH1_STREAM
+    if (!sw->palette_ready) {
+        lcd_index_palette(render_line,sw->palette);
+        sw->palette_ready=true;
+    }
+#endif
+    /* Render newest first. An active interval may change without scrolling.
+     * Rows before the last painted head are immutable until overwritten.
+     * Only compare with those rows, never with a re-used slot. */
+    unsigned y=0;
+    unsigned advanced=w->events-sw->drawn_events;
+    for (unsigned i=0;i<w->count && y<height;i++) {
+        unsigned idx=(w->head+WF_N-i)%WF_N;
+        const wf_interval_t *r=&w->row[idx];
+        /* Grow the active row one base interval at a time. Even at 8x
+         * grouping this keeps the oldest edge within one interval. */
+        unsigned end=(w->base+1-r->end+r->height)*height/WF_N;
+        if (end>height) end=height;
+        if (!full && !sw->scroll && i && y>=2u+font_small.height) break;
+        unsigned old=sw->shown[y];
+        bool equal=!full && y>=2u+font_small.height && end+12<height &&
+                   old<WF_N && (w->head+WF_N-old)%WF_N>advanced;
+        for (unsigned k=y;equal && k<end;k++) equal=sw->shown[k]==old;
+        if (equal) equal=r->kind==w->row[old].kind && (r->kind!=WF_DATA ||
+                         !memcmp(pixels[old],pixels[idx],SPEC_W));
+        memset(sw->shown+y,idx,end-y);
+        if (!equal) {
+            if (r->kind!=WF_DATA) {
+                /* Gaps and unanalysed records are distinct from quiet black. */
+                lcd_fill_rect(0,SCOPE_TOP+y,SPEC_W,end-y,
+                              r->kind==WF_GAP?RGB565(60,12,30):RGB565(44,44,44));
+            } else {
+#ifdef CH1_STREAM
+                lcd_index_rows(SCOPE_TOP+y,end-y,pixels[idx],render_line,sw->palette);
+#else
+                for (unsigned x=0;x<SPEC_W;x++)
+                    render_line[x]=intensity_to_color(pixels[idx][x]);
+                for (unsigned line=y;line<end;line++)
+                    lcd_blit_rect(0,SCOPE_TOP+line,SPEC_W,1,render_line);
+#endif
+            }
+        }
+        y=end;
+    }
+    if (!full && !sw->scroll && y<2u+font_small.height)
+        lcd_fill_rect(0,SCOPE_TOP+y,SPEC_W,2u+font_small.height-y,COLOR_BLACK);
+    if ((full || sw->scroll) && y<height) {
+        memset(sw->shown+y,255,height-y);
+        lcd_fill_rect(0,SCOPE_TOP+y,SPEC_W,height-y,COLOR_BLACK);
+    }
+    font_draw_string(4,SCOPE_TOP+2,"WFALL LIVE CH1",COLOR_WHITE,COLOR_WHITE,&font_small);
+    if (full || sw->scroll)
+        draw_fft_axis_labels(SCOPE_TOP+height,fs,cfg->zoom_start_bin,cfg->zoom_end_bin);
+    lcd_dma_drain();
+    sw->valid=true;
+    sw->top=SCOPE_TOP;
+    sw->bottom=height;
+    sw->drawn_events=w->events;
+    sw->dirty=sw->scroll=false;
+    uint32_t cost=DWT->CYCCNT-start;
+    if (cost>display_stats.water_max) display_stats.water_max=cost;
+}
+#else
 void draw_waterfall_screen(void)
 {
     const fft_config_t *cfg = fft_get_config();
@@ -2970,7 +3660,7 @@ void draw_waterfall_screen(void)
         return;
     }
     bool live = (src == FFT_SRC_LIVE);
-    fft_process(sbuf, nsamp, &fft_result);
+    fft_view_process(sbuf, nsamp);
 
     /* Resolve the history buffer out of the FFT's pool tenancy. Returns NULL
      * if FFT no longer owns the pool, in which case there is nothing valid to
@@ -2993,7 +3683,7 @@ void draw_waterfall_screen(void)
      * yet" should look like. Bench 2026-08-13: with the zero fill, entering
      * WFALL painted the whole plot red and the history grew downward
      * through it. */
-    uint32_t pool_generation = shared_mem_transition_count();
+    uint32_t pool_generation=shared_mem_transition_count();
     if (pool_generation != waterfall_pool_generation) {
         waterfall_pool_generation = pool_generation;
         waterfall_row_idx = 0;
@@ -3008,9 +3698,10 @@ void draw_waterfall_screen(void)
     uint16_t zoom_span = zoom_end - zoom_start;
     if (zoom_span == 0) zoom_span = 1;
 
+    uint16_t x;
+    uint8_t newest_row;
     float ref_db = fft_display_ref(cfg, draw_data, zoom_start, zoom_end);
 
-    uint16_t x;
     for (x = 0; x < WATERFALL_COLS; x++) {
         uint16_t bin = zoom_start + (uint16_t)((uint32_t)x * zoom_span / WATERFALL_COLS);
         if (bin >= FFT_BINS) bin = FFT_BINS - 1;
@@ -3021,7 +3712,7 @@ void draw_waterfall_screen(void)
         waterfall_buf[waterfall_row_idx][x] = (uint8_t)(normalized * 255.0f);
     }
 
-    uint8_t newest_row = waterfall_row_idx;
+    newest_row = waterfall_row_idx;
     waterfall_row_idx = (uint8_t)((waterfall_row_idx + 1) % WATERFALL_ROWS);
 
     /* ── Blit ───────────────────────────────────────────────────────
@@ -3033,9 +3724,9 @@ void draw_waterfall_screen(void)
      * transactions to paint 61,440 pixels. Bench 2026-08-13: the plot
      * visibly rastered left-to-right, top-to-bottom over seconds.
      *
-     * Now: one window per history row, and each row is converted once into
-     * waterfall_line and streamed row_height times. 57 set_windows and 168
-     * lcd_write_pixels() calls per frame, with the same pixels at the same
+     * Each history row is converted once and submitted as clipped strips
+     * so the DMA and CPU paths both update the LCD shadow, with the same
+     * pixels at the same
      * coordinates.
      *
      * One window for the WHOLE block would cost 2 set_windows instead of 65,
@@ -3081,12 +3772,9 @@ void draw_waterfall_screen(void)
         for (x = 0; x < WATERFALL_COLS; x++)
             waterfall_line[x] = intensity_to_color(src[x]);
 
-        lcd_set_window(0, (uint16_t)(SCOPE_TOP + r * row_height),
-                       WATERFALL_COLS, row_height);
-
-        uint16_t rep;
-        for (rep = 0; rep < row_height; rep++)
-            lcd_write_pixels(waterfall_line, WATERFALL_COLS);
+        for (unsigned rep=0;rep<row_height;rep++)
+            lcd_blit_rect(0,(uint16_t)(SCOPE_TOP+r*row_height+rep),
+                          WATERFALL_COLS,1,waterfall_line);
     }
 
     /* Say which signal built this history. A waterfall of a compiled-in test
@@ -3099,6 +3787,7 @@ void draw_waterfall_screen(void)
                          COLOR_ORANGE, COLOR_ORANGE, &font_small);
     draw_fft_axis_labels(SCOPE_TOP + SCOPE_H, fs, zoom_start, zoom_end);
 }
+#endif
 
 #endif /* FEATURE_FFT */
 
