@@ -86,6 +86,24 @@ SECTIONS
     *arm_cfft_radix8_f32.o(.text .text.*)
     *arm_cmplx_mag_f32.o(.text .text.*)
     *arm_scale_f32.o(.text .text.*)
+    /* Dedicated game guest. EXP-95 also applies to the DDA inner
+     * loops, BSP and small geometry tables. Match game objects only.
+     * Do not move game data or the decompressor's bitstream here. */
+    *r_fast_stuff.o(.text .text.*)
+    *tables.o(.rodata.zlight .rodata.scalelight .rodata.xtoviewangle
+              .rodata.viewangletox .rodata.tantoangle .rodata.finetangenttable)
+    *gpu.o(.text .text.*)
+    *gpu_display.o(.text .text.*)
+    *gpu_bus.o(.text .text.*)
+    *i_audio.o(.text .text.*)
+    *i_video.o(.text .text.*)
+    *pwm_audio.o(.text .text.*)
+    *doom_iwad.o(.text.doom_iwad_read)
+    *d_client.o(.text.TryRunTics .text.D_BuildNewTiccmds)
+    *g_game.o(.text.G_BuildTiccmd .text.G_Ticker)
+    *w_wad.o(.text.W_CacheLumpNum .text.getAddressOrCacheLumpNum)
+    *p_tick.o(.text.P_Ticker)
+    *tables.o(.rodata.yslope .rodata.distscale)
     *(.text.fast .text.fast.*)
     . = ALIGN(4);
     _efast = .;
@@ -168,10 +186,13 @@ SECTIONS
   } >SPIM
 
   . = ALIGN(4);
-  .bss :
+  .bss (NOLOAD) :
   {
     _sbss = .;
     __bss_start__ = _sbss;
+    /* The optional game renderer encodes these offsets in 16 bits. Keep
+       its scratch in low SRAM and clear it with the other zeroed data. */
+    *(.openings_bss)
     *(.bss)
     *(.bss*)
     *(COMMON)

@@ -507,6 +507,13 @@ def run(argv=None) -> int:
         return 3
 
     reply = query_version(back)
+    # A standalone game boot reads and verifies the entire SPI file before
+    # servicing its console. Retry identification only, never the update.
+    if b"OpenScope Doom E1" in data and not reply:
+        for _ in range(2):
+            reply = query_version(back)
+            if reply:
+                break
     running = parse_build(reply)
     if running is None:
         print(f"\nport {back} came back but `version` gave no Build line "

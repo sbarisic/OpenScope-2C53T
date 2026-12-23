@@ -11,8 +11,8 @@
  *   MCU: AT32F403A (ARM Cortex-M4F @ 240MHz, HCLK undivided)
  *   LCD: ST7789V, 2.8" 320x240, 16-bit parallel bus
  *   EXMC Bank 0 (NE1): base address 0x60000000
- *   Command register: 0x6001FFFE (RS/DCX = A17 = low)
- *   Data register:    0x60020000 (RS/DCX = A17 = high)
+ *   Command register: 0x6001FFFE (RS/DCX = A16 = low)
+ *   Data register:    0x60020000 (RS/DCX = A16 = high)
  */
 
 #include "lcd.h"
@@ -164,6 +164,9 @@ static uint32_t lcd_shadow_left;
 
 static void lcd_shadow_write_pixel(uint16_t color)
 {
+#ifdef DOOM_GUEST
+    return;
+#endif
     if (lcd_shadow_left == 0) return;
     lcd_shadow_left--;
 
@@ -195,6 +198,9 @@ static void lcd_shadow_write_pixel(uint16_t color)
  * calls, which cost ~5x the bus write they shadow. Clipped as that is. */
 static void lcd_shadow_fill(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color)
 {
+#ifdef DOOM_GUEST
+    return;
+#endif
     lcd_shadow_left = 0;            /* the window is used up */
     if (w == 0 || h == 0) return;
     uint32_t x1 = (uint32_t)x + w;  /* exclusive */
@@ -228,6 +234,9 @@ static void lcd_shadow_fill(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint
 static void lcd_shadow_blit(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                             const uint16_t *pixels, uint16_t src_w)
 {
+#ifdef DOOM_GUEST
+    return;
+#endif
     lcd_shadow_left = 0;            /* the window is used up */
     uint32_t r0 = 0, r1 = h;
     if (y < lcd_shadow_page) r0 = (uint32_t)(lcd_shadow_page - y);
@@ -294,7 +303,7 @@ static uint16_t lcd_win_x0, lcd_win_x1, lcd_win_y0, lcd_win_y1;
 #ifdef DISPLAY_PIPELINE
 /* AT32F403A RM section 9.3.1: M2M software request, memory increment,
  * fixed peripheral address, 16-bit each, no circular mode. The XMC
- * address is the same A17=1 halfword as CPU pixel writes. Channel 4
+ * address is the same A16=1 halfword as CPU pixel writes. Channel 4
  * remains dedicated to the DAC and CAN owns DMA1. No controller reset,
  * DMA mux writes or interrupt required: compose the next strip while
  * this one drains, then poll only at a bus ownership boundary. */
@@ -377,6 +386,9 @@ static bool lcd_submit(present_rect_t r,const uint16_t *pixels)
     return true;
 }
 
+#endif
+
+#if defined(DISPLAY_PIPELINE) || defined(DOOM_GUEST)
 /* ST7789V v1.3 RDDMADCTL, RDDCOLMOD and GSCAN. Consume the dummy
  * transfer then D7:0 MSB first. Never issue reads in an open RAMWR.
  * The volatile delay also gives the panel time to release the bus. */
@@ -435,7 +447,7 @@ uint16_t lcd_read_data(void)
  *   Port D: D0(PD14), D1(PD15), D2(PD0), D3(PD1), D4-D7 via PE,
  *           D13(PD8), D14(PD9), D15(PD10)
  *           NWE(PD5), NOE(PD4), NE1(PD7)
- *           A17(PD12) - used as RS/DCX for LCD command/data select
+ *           A16(PD11) - used as RS/DCX for LCD command/data select
  *   Port E: D4(PE7), D5(PE8), D6(PE9), D7(PE10), D8(PE11),
  *           D9(PE12), D10(PE13), D11(PE14), D12(PE15)
  *
@@ -450,7 +462,7 @@ void lcd_gpio_init(void)
     /*
      * Configure Port D pins for EXMC (AF Push-Pull, 50MHz):
      * CRL (pins 0-7): PD0, PD1 = D2,D3; PD4 = NOE; PD5 = NWE; PD7 = NE1
-     * CRH (pins 8-15): PD8-10 = D13-D15; PD12 = A17 (RS); PD14,PD15 = D0,D1
+     * CRH (pins 8-15): PD8-10 = D13-D15; PD11 = A16 (RS); PD14,PD15 = D0,D1
      *
      * The firmware configures these via the gpio_configure_pins helper
      * (FUN_080302fc) which takes a GPIO base and a 32-bit config word.
@@ -471,7 +483,7 @@ void lcd_gpio_init(void)
     crl |=  (GPIO_AF_PP_50MHZ << 28);
     GPIOD_CRL = crl;
 
-    /* Port D CRH: pins 8,9,10,12,14,15 as AF-PP 50MHz */
+    /* Port D CRH: pins 8,9,10,11,14,15 as AF-PP 50MHz */
     crh = GPIOD_CRH;
     crh &= ~(0xF << 0);   /* PD8 */
     crh |=  (GPIO_AF_PP_50MHZ << 0);
@@ -479,8 +491,15 @@ void lcd_gpio_init(void)
     crh |=  (GPIO_AF_PP_50MHZ << 4);
     crh &= ~(0xF << 8);   /* PD10 */
     crh |=  (GPIO_AF_PP_50MHZ << 8);
-    crh &= ~(0xF << 16);  /* PD12 (A17 = RS) */
+    /* Halfword bus: HADDR[17] drives external A16, on PD11. */
+    crh &= ~(0xFu << 12);
+    crh |=  (GPIO_AF_PP_50MHZ << 12);
+#ifndef DOOM_GUEST
+    /* Preserve the instrument's PD12 startup posture until FPGA setup
+     * takes over the coupling switch. The game leaves that pin alone. */
+    crh &= ~(0xFu << 16);
     crh |=  (GPIO_AF_PP_50MHZ << 16);
+#endif
     crh &= ~(0xF << 24);  /* PD14 */
     crh |=  (GPIO_AF_PP_50MHZ << 24);
     crh &= ~(0xF << 28);  /* PD15 */
@@ -532,144 +551,28 @@ void lcd_fsmc_init(void)
     EXMC_SNCTL0 |= 0x0001;
 }
 
-/* ========================================================================
- * ST7789V initialization sequence
- *
- * Extracted from firmware binary at address 0x08023D66 - 0x08023F5A.
- * Each command was identified by tracing strh writes to 0x6001FFFE (cmd)
- * and 0x60020000 (data) in the disassembled Thumb-2 code.
- * ======================================================================== */
+/* Shared 2C53T startup for both instrument and game. A warm swap
+ * keeps the controller powered, so reset its state before drawing. */
 void lcd_init(void)
 {
-    /* Step 1: Configure hardware interface */
+    lcd_resx_hold_high();
     lcd_gpio_init();
     lcd_fsmc_init();
-
-    /* Step 2: Software reset and wake from sleep */
-    lcd_write_cmd(ST7789_SLPOUT);   /* 0x11: Sleep Out */
-    delay_ms(120);                   /* Firmware uses timer-based delay ~120ms */
-
-    /* Step 3: Memory Access Control (MADCTL 0x36)
-     * Initial value: 0x00 (portrait mode, set to landscape later)
-     * Firmware first writes 0x00, then reconfigures to 0xA0 after init */
+    delay_ms(50);
+    lcd_write_cmd(ST7789_SWRESET);
+    delay_ms(200);
+    lcd_write_cmd(ST7789_SLPOUT);
+    delay_ms(200);
     lcd_write_cmd(ST7789_MADCTL);
-    lcd_write_data8(0x00);
-
-    /* Step 4: Interface Pixel Format (COLMOD 0x3A)
-     * 0x55 = 16-bit/pixel RGB565 for both RGB and MCU interfaces */
-    lcd_write_cmd(ST7789_COLMOD);
-    lcd_write_data8(0x55);
-
-    /* Step 5: Porch Control (0xB2)
-     * Back porch=0x0C, Front porch=0x0C, separate porch=disabled,
-     * Back porch idle=0x33, Front porch idle=0x33 */
-    lcd_write_cmd(ST7789_PORCHCTRL);
-    lcd_write_data8(0x0C);
-    lcd_write_data8(0x0C);
-    lcd_write_data8(0x00);
-    lcd_write_data8(0x33);
-    lcd_write_data8(0x33);
-
-    /* Step 6: Gate Control (0xB7)
-     * VGH=14.06V, VGL=-8.87V */
-    lcd_write_cmd(ST7789_GATECTRL);
-    lcd_write_data8(0x46);
-
-    /* Step 7: VCOM Setting (0xBB)
-     * VCOM = 0.9V */
-    lcd_write_cmd(ST7789_VCOMS);
-    lcd_write_data8(0x1B);
-
-    /* Step 8: LCM Control (0xC0)
-     * XOR control for gate/source scan direction */
-    lcd_write_cmd(ST7789_LCMCTRL);
-    lcd_write_data8(0x2C);
-
-    /* Step 9: VDV and VRH Command Enable (0xC2)
-     * Enable VDV/VRH register setting */
-    lcd_write_cmd(ST7789_VDVVRHEN);
-    lcd_write_data8(0x01);
-
-    /* Step 10: VRH Set (0xC3)
-     * VAP(GVDD) = 4.0V, VAN(GVCL) = -4.0V */
-    lcd_write_cmd(ST7789_VRHS);
-    lcd_write_data8(0x0F);
-
-    /* Step 11: VDV Set (0xC4)
-     * VDV = 0V */
-    lcd_write_cmd(ST7789_VDVS);
-    lcd_write_data8(0x20);
-
-    /* Step 12: Frame Rate Control (0xC6)
-     * 0x0F = 60Hz frame rate */
-    lcd_write_cmd(ST7789_FRCTRL2);
-    lcd_write_data8(0x0F);
-
-    /* Step 13: Power Control 1 (0xD0)
-     * AVDD=6.8V, AVCL=-4.8V, VDS=2.3V */
-    lcd_write_cmd(ST7789_PWCTRL1);
-    lcd_write_data8(0xA4);
-    lcd_write_data8(0xA1);
-
-    /* Step 14: Unknown command 0xD6
-     * Not in standard ST7789V datasheet; may be ST7789V2 extension
-     * or undocumented register for display optimization */
-    lcd_write_cmd(0xD6);
-    lcd_write_data8(0xA1);
-
-    /* Step 15: Positive Gamma Control (0xE0) - 14 parameters */
-    lcd_write_cmd(ST7789_PVGAMCTRL);
-    lcd_write_data8(0xF0);
-    lcd_write_data8(0x00);
-    lcd_write_data8(0x06);
-    lcd_write_data8(0x04);
-    lcd_write_data8(0x05);
-    lcd_write_data8(0x05);
-    lcd_write_data8(0x31);
-    lcd_write_data8(0x44);
-    lcd_write_data8(0x48);
-    lcd_write_data8(0x36);
-    lcd_write_data8(0x12);
-    lcd_write_data8(0x12);
-    lcd_write_data8(0x2B);
-    lcd_write_data8(0x34);
-
-    /* Step 16: Negative Gamma Control (0xE1) - 14 parameters */
-    lcd_write_cmd(ST7789_NVGAMCTRL);
-    lcd_write_data8(0xF0);
-    lcd_write_data8(0x0B);
-    lcd_write_data8(0x0F);
-    lcd_write_data8(0x0F);
-    lcd_write_data8(0x0D);
-    lcd_write_data8(0x26);
-    lcd_write_data8(0x31);
-    lcd_write_data8(0x43);
-    lcd_write_data8(0x47);
-    lcd_write_data8(0x38);
-    lcd_write_data8(0x14);
-    lcd_write_data8(0x14);
-    lcd_write_data8(0x2C);
-    lcd_write_data8(0x32);
-
-    /* Step 17: Display On */
-    lcd_write_cmd(ST7789_DISPON);
-
-    /* Step 18: Set landscape orientation
-     * MADCTL = 0xA0: MY=1, MX=0, MV=1, RGB order
-     * This rotates the display to 320 wide x 240 tall */
-    lcd_write_cmd(ST7789_MADCTL);
+    delay_ms(1);
     lcd_write_data8(LCD_MADCTL_LANDSCAPE);
-
-    /* Step 19: Set full-screen window and clear
-     * Column address: 0 to 319
-     * Row address: 0 to 239 */
-    lcd_set_window(0, 0, LCD_WIDTH, LCD_HEIGHT);
-
-    /* Clear screen to black */
-    lcd_clear(COLOR_BLACK);
-
-    /* Post-init delay */
-    delay_ms(100);
+    delay_ms(10);
+    lcd_write_cmd(ST7789_COLMOD);
+    delay_ms(1);
+    lcd_write_data8(0x55);
+    delay_ms(10);
+    lcd_write_cmd(ST7789_DISPON);
+    delay_ms(50);
 }
 
 /* ========================================================================

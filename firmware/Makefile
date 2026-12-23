@@ -1,4 +1,14 @@
 # Makefile for FNIRSI 2C53T Custom Firmware
+.DEFAULT_GOAL := all
+.PHONY: guest-doom
+.PHONY: guest-doom-gpu
+guest-doom-gpu:
+	bash ../fpga/build_doom.sh
+	python3 ../scripts/doom_engine.py
+	$(MAKE) -f doom.mk GPU=1 doom-image
+guest-doom:
+	python3 ../scripts/doom_engine.py
+	$(MAKE) -f doom.mk doom-image
 # Target: Artery AT32F403A (ARM Cortex-M4F @ 240MHz)
 
 ######################################################################

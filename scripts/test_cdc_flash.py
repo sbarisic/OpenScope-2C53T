@@ -322,6 +322,15 @@ class ApplyOutcomeTests(unittest.TestCase):
         self.assertIn("installed and confirmed", out)
         self.assertIn(b"version", scope.typed)
 
+    def test_slow_game_file_check_only_retries_version(self) -> None:
+        scope = FakeScope("reset")
+        data = guest_image() + b"OpenScope Doom E1\0"
+        with mock.patch.object(cdc_flash, "query_version", side_effect=[b"", version_reply()]):
+            rc, _, err = run_flash(scope, data)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(scope.typed.count(b"fwapply"), 1)
+        self.assertEqual(scope.typed.count(b"fwload "), 1)
+
     def test_port_never_drops_is_installer_hung_exit_2(self) -> None:
         scope = FakeScope("hang")
         rc, _out, err = run_flash(scope, guest_image())

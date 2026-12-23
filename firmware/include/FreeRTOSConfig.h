@@ -39,7 +39,11 @@
  * one build, one session). 1 KB moves from the idle part of the heap to the
  * link-time budget; ~11 KB of heap headroom remains. Re-measure the low-water
  * mark before taking any more. */
+#ifdef DOOM_GUEST
+#define configTOTAL_HEAP_SIZE                   ((size_t)(22528))
+#else
 #define configTOTAL_HEAP_SIZE                   ((size_t)(31744))
+#endif
 #define configAPPLICATION_ALLOCATED_HEAP        0
 
 /* Queue and semaphore features (used heavily by original firmware) */
@@ -72,8 +76,10 @@
 void drawstat_task_out(void *tcb);
 void drawstat_task_in(void *tcb);
 #endif
+#ifndef DOOM_GUEST
 #define traceTASK_SWITCHED_OUT()    drawstat_task_out((void *)pxCurrentTCB)
 #define traceTASK_SWITCHED_IN()     drawstat_task_in((void *)pxCurrentTCB)
+#endif
 
 /* Co-routine (not used) */
 #define configUSE_CO_ROUTINES                   0

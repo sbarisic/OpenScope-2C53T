@@ -8,9 +8,9 @@
  * Color format: RGB565 (16-bit)
  *
  * Address mapping (EXMC Bank 0, NE1):
- *   Command register: 0x6001FFFE  (A17 = 0 -> RS/DCX low = command)
- *   Data register:    0x60020000  (A17 = 1 -> RS/DCX high = data)
- *   RS pin is connected to EXMC address line A17
+ *   Command register: 0x6001FFFE  (A16 = 0 -> RS/DCX low = command)
+ *   Data register:    0x60020000  (A16 = 1 -> RS/DCX high = data)
+ *   RS pin is connected to EXMC A16 on PD11 (byte address bit 17 on a 16-bit bus)
  */
 
 #ifndef LCD_H
@@ -27,8 +27,8 @@
 /* ========================================================================
  * EXMC/FSMC memory-mapped LCD registers
  * ======================================================================== */
-#define LCD_CMD_ADDR    ((volatile uint16_t *)0x6001FFFE)  /* A17=0: command */
-#define LCD_DATA_ADDR   ((volatile uint16_t *)0x60020000)  /* A17=1: data    */
+#define LCD_CMD_ADDR    ((volatile uint16_t *)0x6001FFFE)  /* A16=0: command */
+#define LCD_DATA_ADDR   ((volatile uint16_t *)0x60020000)  /* A16=1: data    */
 
 /* ========================================================================
  * EXMC/FSMC peripheral registers (GD32F307 / STM32F1xx compatible)
@@ -54,6 +54,8 @@ void lcd_index_palette(const uint16_t *colors,uint8_t *shadow);
 void lcd_index_rows(uint16_t y,uint16_t h,const uint8_t *row,
                     const uint16_t *colors,const uint8_t *shadow);
 void lcd_dma_enable(int enabled);
+#endif
+#if defined(DISPLAY_PIPELINE) || defined(DOOM_GUEST)
 unsigned lcd_read_register(unsigned cmd, unsigned count);
 #endif
 #define LCD_EXMC_WRITE_TIMING  0x00000A06u

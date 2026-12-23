@@ -121,3 +121,6 @@ reverse_engineering/captures/export/
 firmware/src/drivers/fpga_bitstream_stream.h
 tools/OpenScope.Streaming/**/bin/
 tools/OpenScope.Streaming/**/obj/
+
+# User-provided and converted game data
+*.[wW][aA][dD]

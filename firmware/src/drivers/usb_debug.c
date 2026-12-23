@@ -348,6 +348,7 @@ bool usb_debug_raw_write(const uint8_t *data, uint32_t len)
 }
 #endif
 
+#ifndef DOOM_GUEST
 /* USB CDC half of the console output (also the remote protocol's writer). */
 static void cdc_send_bytes(const uint8_t *data, uint16_t len)
 {
@@ -9504,3 +9505,4 @@ void usb_debug_create_task(void)
     xTaskCreate(vUsbDebugTask, "usb_dbg", 768, NULL, 2, NULL);
 #endif
 }
+#endif /* !DOOM_GUEST */

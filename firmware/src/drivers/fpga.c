@@ -6791,7 +6791,7 @@ void fpga_init(void)
      * FUNCTION (address line A17) — GPIOD CRH read 0xBB4BBBBB on the bench, and
      * an AF pin ignores ODR, so writing BSRR did nothing. None of our LCD
      * accesses assert A17 (the LCD's RS is A16/PD11 — 0x6001FFFE vs 0x60020000
-     * differ in HADDR bit 17 = A16, despite the comment in lcd.c), so EXMC held
+     * differ in HADDR bit 17 = A16), so EXMC held
      * PD12 LOW forever = permanently AC-coupled, with a ~9 Hz high-pass that we
      * spent a morning characterising as an analog property of the front end.
      * Taking the pins as plain GPIO outputs is what stock does (its GPIOD CRH

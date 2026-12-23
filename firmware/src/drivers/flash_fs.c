@@ -14,6 +14,10 @@
 
 #include "flash_fs.h"
 #include "fw_slots.h"
+#ifdef DOOM_GUEST
+#include "store.h"
+static bool spi_timeout;
+#endif
 #include "at32f403a_407.h"
 #include "FreeRTOS.h"
 #include "semphr.h"
@@ -118,6 +122,9 @@ static uint8_t flash_fs_raw_spi_xfer(uint8_t tx)
     uint32_t timeout = 1000000;
     while (!(SPI_FLASH_SPI->sts & (1U << 1)) && --timeout) {}
     if (!timeout) {
+#ifdef DOOM_GUEST
+        spi_timeout = true;
+#endif
         return 0xFF;
     }
 
@@ -126,6 +133,9 @@ static uint8_t flash_fs_raw_spi_xfer(uint8_t tx)
     timeout = 1000000;
     while (!(SPI_FLASH_SPI->sts & (1U << 0)) && --timeout) {}
     if (!timeout) {
+#ifdef DOOM_GUEST
+        spi_timeout = true;
+#endif
         return 0xFF;
     }
 
@@ -222,6 +232,9 @@ static bool raw_wait_busy(void)      /* FUN_0802f11c: poll RDSR until BUSY clear
 
 static bool raw_sector_erase_nolock(uint32_t addr)   /* FUN_0802ee9c */
 {
+#ifdef DOOM_GUEST
+    if (spi_timeout || (addr & 4095) || !game_write_allowed(addr, 4096)) return false;
+#endif
 #ifdef CH1_STREAM
     if ((addr % W25Q_SECTOR_SIZE) || !fw_slot_contains(addr, W25Q_SECTOR_SIZE))
         return false;
@@ -242,6 +255,9 @@ static bool raw_sector_erase_nolock(uint32_t addr)   /* FUN_0802ee9c */
 /* Program within a single 256B page (len ≤ 256, no page crossing). FUN_0802f36c. */
 static bool raw_page_program_nolock(uint32_t addr, const uint8_t *data, uint32_t len)
 {
+#ifdef DOOM_GUEST
+    if (spi_timeout || !game_write_allowed(addr,len) || len > 256u-(addr&255u)) return false;
+#endif
 #ifdef CH1_STREAM
     if (!fw_slot_contains(addr, len) || len > W25Q_PAGE_SIZE - (addr % W25Q_PAGE_SIZE))
         return false;
@@ -525,6 +541,99 @@ flash_fs_error_t flash_fs_raw_read_jedec(uint8_t *manufacturer,
     return FLASH_FS_OK;
 }
 
+#ifdef DOOM_GPU
+/* Dedicated game guest only. SPI2 W25Q fast read 0x0B needs eight
+ * dummy clocks after the address. Keep erase/program and all metadata
+ * at the board driver's original divider. Qualify against the complete
+ * installed WAD CRC at boot before using this path in the renderer.
+ * DMA1 flexible requests 0x0B/0x0C are separate from SPI3 on ch1/2.
+ * No interrupt ownership. RX must be enabled before TX clocks data. */
+#define WRX DMA1_CHANNEL3
+#define WTX DMA1_CHANNEL4
+static uint8_t dummy_tx=0xff;
+static bool wad_dma;
+unsigned wad_reads,wad_bytes,wad_cycles,wad_hits;
+static struct { uint32_t address,len; uint8_t data[128]; } wad_cache[16];
+
+bool wad_accelerate(bool enable)
+{
+    wad_dma=false;
+    memset(wad_cache,0,sizeof wad_cache);
+    if (!enable) return false;
+    crm_periph_clock_enable(CRM_DMA1_PERIPH_CLOCK,TRUE);
+    if ((DMA1_CHANNEL1->ctrl|DMA1_CHANNEL2->ctrl|WRX->ctrl|WTX->ctrl|
+         DMA1_CHANNEL5->ctrl|DMA1_CHANNEL6->ctrl|DMA1_CHANNEL7->ctrl)&1u) return false;
+    DMA1->src_sel0_bit.ch3_src=DMA_FLEXIBLE_SPI2_RX;
+    DMA1->src_sel0_bit.ch4_src=DMA_FLEXIBLE_SPI2_TX;
+    DMA1->src_sel1_bit.dma_flex_en=1;
+    WRX->paddr=WTX->paddr=(uintptr_t)&SPI_FLASH_SPI->dt;
+    WTX->maddr=(uintptr_t)&dummy_tx;
+    wad_dma=true;
+    return true;
+}
+bool wad_enabled(void) { return wad_dma; }
+
+static bool defer_column;
+static struct { uint8_t *out; uint32_t addr,len,saved; } column_dma;
+void wad_prefetch(void) { defer_column=true; }
+
+__attribute__((section(".text.fast.wad")))
+static void wad_transfer(uint8_t *out,unsigned n)
+{
+    WRX->maddr=(uintptr_t)out;
+    WRX->dtcnt=WTX->dtcnt=n;
+    DMA1->clr=0xff00;
+    __DMB();
+    WRX->ctrl=(3u<<12)|(1u<<7)|1u;
+    WTX->ctrl=(2u<<12)|(1u<<4)|1u;
+    SPI_FLASH_SPI->ctrl2=3;
+}
+
+__attribute__((section(".text.fast.wad")))
+static bool wad_wait(void)
+{
+    unsigned guard=1000000;
+    while (!(DMA1->sts&0x8a00) && --guard) {}
+    uint32_t status=DMA1->sts;
+    SPI_FLASH_SPI->ctrl2=0;
+    WRX->ctrl=WTX->ctrl=0;
+    DMA1->clr=0xff00;
+    __DMB();
+    return guard && (status&0x8a00)==0x200 && !WRX->dtcnt && !WTX->dtcnt &&
+           !(SPI_FLASH_SPI->sts&(1u<<6));
+}
+
+// Only a one-sided wall has two independent, alternating source buffers.
+// The caller starts column N+1, draws N, then fences before reusing either.
+// Charge setup and uncovered wait time only. SPI3 uses different channels.
+__attribute__((section(".text.fast.wad")))
+bool wad_finish_column(void)
+{
+    defer_column=false;
+    if (!column_dma.len) return true;
+    unsigned started=DWT->CYCCNT;
+    bool ok=wad_wait();
+    raw_spi_settle();
+    GPIOB->scr=GPIO_PINS_12;
+    SPI_FLASH_SPI->ctrl1&=~(1u<<6);
+    SPI_FLASH_SPI->ctrl1=column_dma.saved;
+    __DSB();
+    if (ok) {
+        uint32_t a=column_dma.addr;
+        unsigned index=(a^(a>>8))%16;
+        memcpy(wad_cache[index].data,column_dma.out,column_dma.len);
+        wad_cache[index].address=a;
+        wad_cache[index].len=column_dma.len;
+    } else spi_timeout=true;
+    column_dma.len=0;
+    wad_cycles+=DWT->CYCCNT-started;
+    return ok;
+}
+#endif
+
+#ifdef DOOM_GPU
+__attribute__((section(".text.fast.wad")))
+#endif
 flash_fs_error_t flash_fs_raw_read_bytes(uint32_t addr, void *buf, uint32_t len)
 {
     uint8_t *out = (uint8_t *)buf;
@@ -544,6 +653,75 @@ flash_fs_error_t flash_fs_raw_read_bytes(uint32_t addr, void *buf, uint32_t len)
 
     flash_fs_raw_spi_init_once();
 
+#ifdef DOOM_GUEST
+    /* The guest has exactly one SPI client (including the USB shell).
+       Accelerate only the immutable WAD. No metadata or program commands
+       are issued at the faster clock. Never queue two bytes across an IRQ. */
+    extern bool game_fast_reads;
+    if (game_fast_reads && addr >= 0x340000 && addr < 0xc00000 && len <= 0xc00000-addr) {
+#ifdef DOOM_GPU
+        uint32_t started=DWT->CYCCNT;
+        unsigned index=((addr^(addr>>8))%16), original=len;
+        if (wad_dma && len<=128 && wad_cache[index].address==addr && wad_cache[index].len==len) {
+            memcpy(out,wad_cache[index].data,len);
+            wad_hits++;
+            return FLASH_FS_OK;
+        }
+        wad_bytes+=len; wad_reads++;
+        bool fast=wad_dma;
+#else
+        bool fast=false;
+#endif
+        uint32_t saved = SPI_FLASH_SPI->ctrl1;
+        SPI_FLASH_SPI->ctrl1 = saved & ~(1u<<6);
+        SPI_FLASH_SPI->ctrl1 = (saved & ~(7u<<3)) | (fast?0:(1u<<3));
+        SPI_FLASH_CS_ASSERT();
+        flash_fs_raw_spi_xfer(fast?0x0b:0x03);
+        flash_fs_raw_spi_xfer(addr>>16);
+        flash_fs_raw_spi_xfer(addr>>8);
+        flash_fs_raw_spi_xfer(addr);
+#ifdef DOOM_GPU
+        if (fast) {
+            flash_fs_raw_spi_xfer(0xff);
+            if (len>=12 && len<=65535 && !spi_timeout) {
+                wad_transfer(out,len);
+                if (defer_column && len<=128) {
+                    column_dma.out=out;
+                    column_dma.addr=addr;
+                    column_dma.len=len;
+                    column_dma.saved=saved;
+                    wad_cycles+=DWT->CYCCNT-started;
+                    return FLASH_FS_OK;
+                }
+                if (!wad_wait()) spi_timeout=true;
+                len=0;
+            }
+        }
+#endif
+        while (len-- && !spi_timeout) {
+            /* The previous RX byte was consumed, so TX is already empty. */
+            SPI_FLASH_SPI->dt = 0xff;
+            unsigned t=100000;
+            while (!(SPI_FLASH_SPI->sts & 1u) && --t) {}
+            if (!t) { spi_timeout=true; break; }
+            *out++=(uint8_t)SPI_FLASH_SPI->dt;
+        }
+        raw_spi_settle();
+        GPIOB->scr = GPIO_PINS_12;
+        SPI_FLASH_SPI->ctrl1 &= ~(1u<<6);
+        SPI_FLASH_SPI->ctrl1 = saved;
+        __DSB();
+#ifdef DOOM_GPU
+        if (fast && !spi_timeout && original<=128) {
+            memcpy(wad_cache[index].data,buf,original);
+            wad_cache[index].address=addr;
+            wad_cache[index].len=original;
+        }
+        wad_cycles+=DWT->CYCCNT-started;
+#endif
+        return spi_timeout ? FLASH_FS_ERR_READ : FLASH_FS_OK;
+    }
+#endif
     if (xSemaphoreTake(fs_mutex, pdMS_TO_TICKS(FS_MUTEX_TIMEOUT_MS)) != pdTRUE) {
         return FLASH_FS_ERR_MUTEX;
     }
@@ -551,6 +729,9 @@ flash_fs_error_t flash_fs_raw_read_bytes(uint32_t addr, void *buf, uint32_t len)
     flash_fs_raw_read_nolock(addr, out, len);
 
     xSemaphoreGive(fs_mutex);
+#ifdef DOOM_GUEST
+    if (spi_timeout) return FLASH_FS_ERR_READ;
+#endif
     return FLASH_FS_OK;
 }
 
