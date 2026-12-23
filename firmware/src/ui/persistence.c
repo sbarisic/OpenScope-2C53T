@@ -6,6 +6,7 @@
  * owner (the FFT) can take it at any time without telling us, so no pointer is
  * kept here. Until 2026-12-18 one was, and it outlived the eviction. */
 static uint8_t *persist_pool(void) { return shared_mem_get(SHMEM_OWNER_PERSISTENCE); }
+_Static_assert(PERSIST_WIDTH * PERSIST_HEIGHT == SHMEM_NEED_PERSISTENCE, "persistence accounting drift");
 static persist_mode_t current_mode = PERSIST_OFF;
 
 void persist_init(void)

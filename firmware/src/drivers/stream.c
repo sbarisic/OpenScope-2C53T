@@ -212,11 +212,14 @@ static void command(request_t r)
     state(0);
 }
 
-static uint8_t discard[STREAM_N];
 static void drain(void)
 {
     bool full = room() < 2;
-    uint8_t *f = queue[head].bytes, *data = full ? discard : f + 28;
+    /* room() reserves the head sentinel even at zero free slots. Only
+     * submit() publishes it to the USB ISR, which stops at head. Read the
+     * FPGA block here even on overflow to maintain tag/loss accounting.
+     * The full path never submits it, so no separate discard RAM is needed. */
+    uint8_t *f = queue[head].bytes, *data = f + 28;
     uint16_t expected = (uint16_t)(next_sample / STREAM_N);
     if (source >= 2) {
         for (unsigned i = 0; i < STREAM_N; i++)

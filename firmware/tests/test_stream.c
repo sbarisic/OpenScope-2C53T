@@ -113,6 +113,15 @@ int main(int argc, char **argv)
     assert(stream_view().drops == 4096);
     blocked = false;
     pump();
+    /* The 14 published frames must survive repeated drains into the
+     * unpublished slot, including the ring wrap while USB is stalled. */
+    assert(size == 14 * STREAM_BYTES);
+    for (unsigned i = 0; i < 14; ++i) {
+        const uint8_t *frame = bytes + i * STREAM_BYTES;
+        assert(str_get(frame + 12) == (4 + i) * STREAM_N);
+        for (unsigned j = 0; j < STREAM_N; ++j)
+            assert(frame[28 + j] == (uint8_t)(j ^ (4 + i) ^ (j >> 8)));
+    }
     sample();
     assert(bytes[5] == 6 && str_get(bytes + 12) == 24 * 512);
     for (unsigned i = 25; i <= 65536; i++) {

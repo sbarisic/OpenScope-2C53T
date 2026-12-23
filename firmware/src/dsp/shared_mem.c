@@ -14,7 +14,7 @@ static shmem_owner_t current_owner = SHMEM_OWNER_NONE;
 static uint32_t transitions = 0;
 
 /* Owner names for diagnostics */
-static const char *owner_names[SHMEM_OWNER_COUNT] = {
+static const char *const owner_names[SHMEM_OWNER_COUNT] = {
     "Free",
     "FFT",
     "Persistence",
@@ -40,7 +40,7 @@ static const uint32_t owner_needs[SHMEM_OWNER_COUNT] = {
     0, /* Module — variable, not known at compile time */
     SHMEM_NEED_DISPLAY,
     SHMEM_POOL_SIZE,
-    71680, /* packed trace history or envelope */
+    SHMEM_NEED_TRACE,
 };
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -49,6 +49,8 @@ static const uint32_t owner_needs[SHMEM_OWNER_COUNT] = {
 
 uint8_t *shared_mem_acquire(shmem_owner_t owner)
 {
+    if (owner == SHMEM_OWNER_NONE || (unsigned)owner >= SHMEM_OWNER_COUNT ||
+        owner_needs[owner] > sizeof pool) return NULL;
     /* The CAN receiver writes asynchronously from DMA, including while
      * a redraw is pending. Other users must never evict it. */
     if (current_owner==SHMEM_OWNER_CAN && owner!=SHMEM_OWNER_CAN) return NULL;
@@ -78,7 +80,7 @@ shmem_owner_t shared_mem_owner(void)
 
 uint8_t *shared_mem_get(shmem_owner_t expected_owner)
 {
-    if (current_owner == expected_owner)
+    if (expected_owner != SHMEM_OWNER_NONE && current_owner == expected_owner)
         return pool;
     return (uint8_t *)0;
 }

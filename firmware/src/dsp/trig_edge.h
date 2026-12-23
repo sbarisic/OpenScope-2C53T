@@ -32,6 +32,9 @@ typedef enum {
 
 #define TRIG_EDGE_REC_N 1024u
 
+/* Rotate a private record left by k. Scratch must be disjoint. */
+void trig_edge_rotate(uint8_t *record, uint32_t k, uint8_t scratch[TRIG_EDGE_REC_N / 2]);
+
 /* rec: the committed CH1 record (1024 samples, record units = ADC - 28).
  * crossing: the level in record units (reg 0x08 code - 28). */
 trig_edge_class_t trig_edge_classify(const volatile uint8_t *rec, int crossing);

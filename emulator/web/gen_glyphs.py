@@ -25,6 +25,8 @@ def measure(name):
     src = re.sub(r"/\*.*?\*/|//[^\n]*", "", src, flags=re.S)
     arr = {m[1]: [int(v, 0) for v in re.findall(r"0x[0-9a-fA-F]+|\d+", m[2])]
            for m in re.finditer(r"(\w+)\[[^\]]*\]\s*=\s*\{(.*?)\}", src, re.S)}
+    if ".charmap = font_ascii_map" in src:
+        arr["charmap"] = list(range(95))
     pick = lambda end: next(v for k, v in arr.items() if k.endswith(end))
     data, off, width, adv, cmap = (pick(k) for k in ("data", "offsets", "widths", "advances", "charmap"))
     h = int(re.search(r"\.height\s*=\s*(\d+)", src)[1])

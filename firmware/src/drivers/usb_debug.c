@@ -70,7 +70,7 @@
 #include "../ui/scope_record.h"
 #include "../ui/meter_voltage_wave.h"
 
-#include "fpga_cal_table.h"
+#include "fpga_payload.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -834,10 +834,13 @@ static void cmd_version(void)
         "OpenScope 2C53T\r\n"
         "Build: " __DATE__ " " __TIME__ ", gcc " __VERSION__ "\r\n"
 #ifdef FPGA_ALT_BITSTREAM
-        "FPGA payload: " FPGA_BITSTREAM_NAME " (ALT — not the stock scope design)\r\n"
+        "FPGA payload: %s (ALT — not the stock scope design)\r\n"
 #endif
         "MCU: AT32F403A @ %uMHz\r\n"
         "SRAM: 224KB (EOPB0=0xFE)\r\n",
+#ifdef FPGA_ALT_BITSTREAM
+        fpga_payload_name,
+#endif
         system_core_clock / 1000000
     );
 }
@@ -6811,8 +6814,8 @@ static void cmd_spi3_h2txdiag(void)
     resp_start[1] = spi3_raw_xfer(0x00);
 
     /* Stream entire table, sampling at key points */
-    for (uint32_t i = 0; i < FPGA_H2_CAL_TABLE_SIZE; i++) {
-        uint8_t rx = spi3_raw_xfer(fpga_h2_cal_table[i]);
+    for (uint32_t i = 0; i < fpga_payload.size; i++) {
+        uint8_t rx = spi3_raw_xfer(fpga_payload.bytes[i]);
 
         if (rx != 0xFF && rx != 0xEE) total_nonff++;
 
@@ -6822,7 +6825,7 @@ static void cmd_spi3_h2txdiag(void)
         if (i >= 160 && i < 164) resp_blk1[i - 160] = rx;
         if (i >= 320 && i < 324) resp_blk2[i - 320] = rx;
         if (i >= 87040 && i < 87044) resp_regB[i - 87040] = rx;
-        if (i >= FPGA_H2_CAL_TABLE_SIZE - 16) resp_last16[i - (FPGA_H2_CAL_TABLE_SIZE - 16)] = rx;
+        if (i >= fpga_payload.size - 16) resp_last16[i - (fpga_payload.size - 16)] = rx;
     }
 
     /* End opcode */

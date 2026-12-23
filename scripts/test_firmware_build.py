@@ -17,7 +17,8 @@ compiler over `firmware/src`.** Two holes were demonstrated, not theorised:
      with no source change. Fixed in 156957b; this suite deliberately does not
      reintroduce the same hazard -- see ISOLATED BUILD DIRECTORIES below.
 
-So: this suite compiles every target a source change could break, from clean.
+This suite builds the application, guest and diagnostic images from clean.
+The streaming guest needs fpga/out/scope.fs. Set REQUIRE_STREAM=1 to require it.
 
 WHAT IT CHECKS
 --------------
@@ -70,6 +71,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from audit_firmware_memory import audit
 
 REPO = Path(__file__).resolve().parents[1]
 FIRMWARE = REPO / "firmware"
@@ -144,7 +147,12 @@ class BuildResult:
     warnings: list[str] = field(default_factory=list)
 
 
+STREAM_FS = REPO / "fpga/out/scope.fs"
+CHECK_STREAM = STREAM_FS.exists() or os.environ.get("REQUIRE_STREAM") == "1"
+
 BUILDS = (
+    BuildSpec("debugclk", FIRMWARE, ["make", "guest-debugclk"], "build-gate-debugclk",
+              "firmware.bin", [AT32_LIB, FREERTOS]),
     # The default target: application image at 0x08004000, linked with
     # ld/at32f403a_app.ld. What `make flash` ships to a unit running our own
     # HID bootloader.
@@ -169,6 +177,10 @@ BUILDS = (
               "bootloader.bin", [AT32_LIB]),
 )
 
+if CHECK_STREAM:
+    BUILDS += (BuildSpec("stream", FIRMWARE, ["make", "guest-stream", "CAN_LISTEN=1"],
+                         "build-gate-stream", "firmware.bin", [AT32_LIB, FREERTOS, STREAM_FS]),)
+
 # ---------------------------------------------------------------------------
 # Warning ratchet
 # ---------------------------------------------------------------------------
@@ -189,7 +201,16 @@ BUILDS = (
 #
 # Entries are normalised: repo-relative path, no line/column numbers. Removing
 # an entry once its warning is fixed is a PASSING change -- prune freely.
+# The three existing warm-handoff diagnostics were previously outside this
+# gate. Both designs replace the normal acquisition and meter tasks.
+WARM_WARNINGS = {
+    "firmware/src/drivers/fpga.c: warning: variable 'edges_consumed' set but not used [-Wunused-but-set-variable]",
+    "firmware/src/drivers/fpga.c: warning: 'fpga_acquisition_task' defined but not used [-Wunused-function]",
+    "firmware/src/drivers/fpga.c: warning: 'fpga_meter_adc_sampler_task' defined but not used [-Wunused-function]",
+}
 WARNING_BASELINE = {
+    "debugclk": WARM_WARNINGS,
+    "stream": WARM_WARNINGS,
     "app": set(),
     "guest": set(),
     "bootloader": set(),
@@ -364,6 +385,18 @@ class FirmwareBuildTests(unittest.TestCase):
     def test_guest_builds(self) -> None:
         """`make guest` -- the bench image at 0x08007000. Ground rule 5's headline target."""
         self._assert_builds("guest")
+
+    def test_fpga_images(self) -> None:
+        for name, kind in (("app", "stock"), ("guest", "stock"), ("emu", "none"),
+                           ("debugclk", "debugclk"), ("stream", "stream")):
+            if name == "stream" and not CHECK_STREAM:
+                print("guest-stream unverified: build fpga/out/scope.fs or set REQUIRE_STREAM=1")
+                continue
+            with self.subTest(target=name):
+                spec = self._assert_builds(name).spec
+                report = audit(spec.cwd / spec.build_dir / "firmware.elf", kind)
+                print(name, report["sha256"], report["bytes"], "bytes",
+                      len(report["findings"]), "duplicate groups for review")
 
     def test_emu_builds(self) -> None:
         """`make emu` -- compiles code paths the hardware builds do not."""

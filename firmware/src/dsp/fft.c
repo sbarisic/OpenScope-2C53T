@@ -17,6 +17,9 @@
 
 #ifdef USE_CMSIS_DSP
 #include "arm_math.h"
+#ifdef ARM_DSP_CONFIG_TABLES
+_Static_assert(FFT_SIZE == 4096, "update CMSIS table selection in Makefile");
+#endif
 static arm_rfft_fast_instance_f32 fft_instance;
 #ifdef DISPLAY_PIPELINE
 #include "at32f403a_407.h"
@@ -50,7 +53,7 @@ static inline void stage_end(unsigned i,uint32_t *start)
  * ═══════════════════════════════════════════════════════════════════ */
 
 /*
- * FFT buffers use the shared memory pool (150KB available).
+ * FFT buffers occupy the start of the shared pool, followed by waterfall.
  * Pointers are set by fft_init() via shared_mem_acquire().
  *
  * Layout in pool:
@@ -62,7 +65,7 @@ static inline void stage_end(unsigned i,uint32_t *start)
  *   [72KB]  twiddle_re          8KB (radix2 only)
  *   [80KB]  twiddle_im          8KB (radix2 only)
  *   then    sample_buf          8KB (int16_t[FFT_SIZE], BOTH paths)
- *   Total: 80KB (CMSIS) or 96KB (radix2) of 150KB pool
+ *   Total before waterfall: 80 KiB (CMSIS) or 96 KiB (radix2)
  *
  * The sample_buf line is the one this comment used to omit, which is where the
  * old "72KB / 88KB" figures — and the wrong SHMEM_NEED_FFT — came from.

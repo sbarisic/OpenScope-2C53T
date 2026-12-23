@@ -1,8 +1,25 @@
 /* See trig_edge.h. Integer-only; ~3 passes over 1024 bytes. */
 #include "trig_edge.h"
+#include <string.h>
 
 #define N          TRIG_EDGE_REC_N
 #define MASK       (N - 1u)
+
+/* Save the shorter side of the seam, shift the longer side in place. */
+void trig_edge_rotate(uint8_t *record, uint32_t k, uint8_t scratch[N / 2])
+{
+    if (!k || k >= N) return;
+    uint32_t rest = N - k;
+    if (k <= rest) {
+        memcpy(scratch, record, k);
+        memmove(record, record + k, rest);
+        memcpy(record + rest, scratch, k);
+    } else {
+        memcpy(scratch, record + k, rest);
+        memmove(record + rest, record, k);
+        memcpy(record, scratch, rest);
+    }
+}
 #define TRIG_POS   512
 #define SEARCH     24      /* crossing searched within +/-24 of the trigger
                               index: EXP-53 placed it 501..520 */

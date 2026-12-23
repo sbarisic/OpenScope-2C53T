@@ -81,6 +81,7 @@ SUITES = (
     "test_stock_caplog.py",
     "test_run_tests.py",
     "test_ramfunc_isolated.py",
+    "test_audit_firmware_memory.py",
     "test_firmware_build.py",
     "test_remote_proto.py",
     "test_openscope_host.py",

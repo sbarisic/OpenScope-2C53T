@@ -2382,6 +2382,7 @@ typedef union {
     envelope_t env[2];
     trace_history_t map;
 } trace_pool_t;
+_Static_assert(sizeof(trace_pool_t)==SHMEM_NEED_TRACE,"trace accounting drift");
 _Static_assert(sizeof(trace_pool_t)<=SHMEM_POOL_SIZE,"trace scratch overflow");
 static volatile unsigned write_bank;
 static volatile uint8_t history_mode;

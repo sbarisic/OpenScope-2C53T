@@ -54,6 +54,20 @@ static void synth(uint8_t *rec, double periods, int want, int square, double amp
 
 int main(void)
 {
+    {
+        uint8_t rec[TRIG_EDGE_REC_N], tmp[TRIG_EDGE_REC_N / 2];
+        unsigned errors = 0;
+        for (unsigned k = 0; k <= TRIG_EDGE_REC_N; ++k) {
+            for (unsigned i = 0; i < sizeof rec; ++i)
+                rec[i] = (uint8_t)(i ^ (i >> 8));
+            trig_edge_rotate(rec, k, tmp);
+            for (unsigned i = 0; i < sizeof rec; ++i) {
+                unsigned j = (i + k) % sizeof rec;
+                errors += rec[i] != (uint8_t)(j ^ (j >> 8));
+            }
+        }
+        CHECK(!errors, "all seam rotations match out-of-place reference (%u errors)", errors);
+    }
     printf("[1] real records, unit #1 (EXP-55/56)\n");
     int ok = 0, wrong = 0, unk = 0;
     for (unsigned i = 0; i < EDGE_FIXTURE_N; i++) {

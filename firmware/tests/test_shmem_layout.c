@@ -40,6 +40,20 @@ int main(void)
     p = shared_mem_acquire(SHMEM_OWNER_PERSISTENCE);
     CHECK(p[0] == 0 && p[shared_mem_size() - 1u] == 0, "owner change zeroes the whole pool");
     CHECK(shared_mem_get(SHMEM_OWNER_FFT) == NULL, "FFT evicted");
+    p[0] = 123;
+    CHECK(!shared_mem_acquire(SHMEM_OWNER_SCREENSHOT), "oversized claim rejected");
+    CHECK(!shared_mem_acquire(SHMEM_OWNER_COUNT), "invalid owner rejected");
+    CHECK(!shared_mem_acquire(SHMEM_OWNER_NONE), "no anonymous claim");
+    CHECK(shared_mem_get(SHMEM_OWNER_PERSISTENCE) == p && p[0] == 123, "failed claims preserve data");
+    p = shared_mem_acquire(SHMEM_OWNER_CAN);
+    p[0] = 77;
+    shared_mem_release();
+    CHECK(!shared_mem_acquire(SHMEM_OWNER_FFT), "cannot evict paused CAN");
+    CHECK(shared_mem_get(SHMEM_OWNER_CAN) == p && p[0] == 77, "history survives STOP");
+    shared_mem_release_can();
+    CHECK(!shared_mem_get(SHMEM_OWNER_NONE), "released memory inaccessible");
+    CHECK(shared_mem_acquire(SHMEM_OWNER_TRACE) == p && !p[0], "no stale CAN data");
+    CHECK(shared_mem_owner_need() == SHMEM_NEED_TRACE, "trace accounting");
     shared_mem_release();
 
     if (fails) { printf("test_shmem_layout(%s): %d check(s) FAILED\n", name, fails); return 1; }

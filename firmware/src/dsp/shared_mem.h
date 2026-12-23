@@ -1,7 +1,7 @@
 /*
  * Shared Memory Pool — Lifecycle-Managed
  *
- * 96KB buffer shared between features that never run simultaneously.
+ * FFT-sized buffer shared between features that never run simultaneously.
  * Features must explicitly claim the pool before use and release it
  * when done. The lifecycle manager tracks what's loaded and provides
  * diagnostic info (for the About screen and health monitoring).
@@ -13,8 +13,9 @@
  *   3. Display code may opportunistically claim it for an off-screen tile, but
  *      must fall back to direct drawing when another feature owns the pool.
  *   4. Only one feature holds the pool at a time.
- *   5. Claiming auto-releases the previous holder (with notification).
- *   6. Screenshot is a brief claim-use-release cycle (~500ms).
+ *   5. Changes invalidate previous contents without notification.
+ *      CAN holds the pool exclusively through STOP until DMA teardown.
+ *   6. Oversized claims (legacy full screenshot) fail without eviction.
  */
 
 #ifndef SHARED_MEM_H
@@ -50,8 +51,8 @@ typedef enum {
  *
  * Since the 2026-11-11 RAM diet the default is DERIVED: exactly the FFT
  * owner's footprint (SHMEM_NEED_FFT_TOTAL, below), which is the largest
- * consumer that actually claims the pool (FFT 100 KB under CMSIS, persistence
- * 64.4 KB; screenshot fails closed). It used to be a flat 118784, the radix-2
+ * consumer that actually claims the pool (FFT with waterfall 97.5 KiB under
+ * CMSIS, persistence 67.5 KiB, screenshot fails closed). It used to be a flat 118784, the radix-2
  * footprint, which under USE_CMSIS_DSP (every build) left 16 KB that nothing
  * could use. Static asserts at the end of this block keep every claimant
  * inside it. */
@@ -80,6 +81,7 @@ typedef enum {
 #else
 #define SHMEM_NEED_FFT          (FFT_SIZE * 18 + FFT_BINS * 12)   /* 96 KB */
 #endif
+#define SHMEM_NEED_TRACE        71680   /* hit banks, fade map and changed columns */
 #define SHMEM_NEED_PERSISTENCE  69120   /* 320 * 216 (PERSIST_HEIGHT) = 67.5 KB */
 #define SHMEM_NEED_SCREENSHOT   153600  /* legacy RGB565 screenshot */
 #define SHMEM_NEED_DECODE       32768   /* 32 KB */
@@ -143,7 +145,7 @@ _Static_assert(SHMEM_NEED_DISPLAY <= SHMEM_POOL_SIZE &&
  * Core API
  * ═══════════════════════════════════════════════════════════════════ */
 
-/* Acquire the pool for a feature. Previous owner's data is invalidated.
+/* Acquire the pool for a feature. Failure returns NULL without eviction.
  * Returns pointer to the pool buffer. */
 uint8_t *shared_mem_acquire(shmem_owner_t owner);
 

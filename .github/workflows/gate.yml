@@ -170,6 +170,17 @@ jobs:
           make -C firmware/bootloader_updater
           make -C firmware/high_layout_updater
 
+      # The stream .fs is a product of the pinned FPGA toolchain (~3 GB).
+      # Synthesize on manual gate runs. Never substitute the older own design.
+      - name: Synthesize guest-stream input
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake build-essential libboost-all-dev libeigen3-dev python3-dev
+          bash fpga/setup.sh
+          bash fpga/build.sh
+          echo "REQUIRE_STREAM=1" >> "$GITHUB_ENV"
+
       - name: Gate
         env:
           # test_firmware_build.py deletes its build-gate-* dirs when it is done
@@ -181,11 +192,24 @@ jobs:
             --allow-skip 'test_stock_hybrid_power_hold_patch.py:stock archive' \
             --allow-skip 'test_stock_caplog.py:stock archive'
 
+      - name: Audit guest-debugclk and guest-stream payloads
+        run: |
+          python3 scripts/audit_firmware_memory.py firmware/build-gate-debugclk/firmware.elf --expect debugclk > debugclk.json
+          if [[ -f fpga/out/scope.fs ]]; then
+            python3 scripts/audit_firmware_memory.py firmware/build-gate-stream/firmware.elf --expect stream > stream.json
+          else
+            echo "::notice::guest-stream unverified on this run. Dispatch Gate to synthesize scope.fs."
+          fi
+          make -C firmware BUILD_DIR=build-memory-tests test-shmem-layout test-trig-edge test-stream test-stream-slots test-fuse test-font test-can-listen test-fft-live test-measure-refresh test-presenter test-spectrum-history
+
       - name: Collect images and SHA256SUMS
         if: ${{ !cancelled() }}
         run: |
           mkdir -p gate-artifacts
           shopt -s nullglob
+          for report in debugclk.json stream.json; do
+            if [[ -s "$report" ]]; then cp "$report" gate-artifacts/; fi
+          done
           for image in firmware/build-gate-*/firmware.bin; do
             name="${image#firmware/build-gate-}"      # app/firmware.bin
             cp "$image" "gate-artifacts/firmware-${name%/firmware.bin}.bin"
@@ -289,6 +313,12 @@ jobs:
           mkdir -p dist
           for image in coldtrace coldtrace-meter caldump ownfpga-coldtrace; do
             make -C firmware "guest-${image}" "BUILD_DIR=build-release-${image}"
+            case "$image" in
+              caldump) kind=none ;;
+              ownfpga-coldtrace) kind=own ;;
+              *) kind=stock ;;
+            esac
+            python3 scripts/audit_firmware_memory.py "firmware/build-release-$image/firmware.elf" --expect "$kind" > "$RUNNER_TEMP/$image.json"
             cp "firmware/build-release-${image}/firmware.bin" "dist/openscope-2c53t-${TAG}-${image}.bin"
             test -s "dist/openscope-2c53t-${TAG}-${image}.bin"
           done

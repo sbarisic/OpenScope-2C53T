@@ -30,6 +30,8 @@ typedef struct {
     uint8_t rle;  /* high nibble = run minus one, low nibble = coverage */
 } font_t;
 
+extern const uint8_t font_ascii_map[95]; /* printable ASCII, in order */
+
 /* ========================================================================
  * Available fonts (defined in generated .c files)
  * ======================================================================== */

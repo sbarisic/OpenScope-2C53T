@@ -92,8 +92,11 @@ def generate(name, metrics, directory):
         emit(encoded, "#04x")
         total += len(encoded)
     assert total < 65536
+    shared = mapping == list(range(95)) and first == 32
     for table, values in (("offsets", offsets), ("widths", widths),
                           ("advances", advances), ("charmap", mapping)):
+        if table == "charmap" and shared:
+            continue
         kind = "uint16_t" if table == "offsets" else "uint8_t"
         lines.extend(["};", "", f"static const {kind} {table}[] = {{"])
         emit(values, "d")
@@ -101,7 +104,7 @@ def generate(name, metrics, directory):
                   f"    .height = {height}, .first_char = {first}, .last_char = {last},",
                   f"    .num_glyphs = {len(letters)}, .aa_count = {len(letters)}, .rle = {int(runs)},",
                   "    .data = data, .offsets = offsets, .widths = widths,",
-                  "    .advances = advances, .charmap = charmap,", "};", ""])
+                  f"    .advances = advances, .charmap = {'font_ascii_map' if shared else 'charmap'},", "};", ""])
     print(f"{name}: {total} bytes")
     return "\n".join(lines)
 

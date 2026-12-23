@@ -68,6 +68,7 @@ C_SOURCES += src/drivers/buzzer_pwm.c
 C_SOURCES += src/drivers/dfu_boot.c
 C_SOURCES += src/drivers/battery.c
 C_SOURCES += src/drivers/fpga.c
+C_SOURCES += src/drivers/fpga_payload.c
 C_SOURCES += src/drivers/fpga_meter_plan.c
 C_SOURCES += src/drivers/fpga_scanner.c
 C_SOURCES += src/drivers/dac_output.c
@@ -141,6 +142,10 @@ ifneq ($(findstring FFT,$(FEATURES)),)
     C_SOURCES += $(CMSIS_DSP)/Source/BasicMathFunctions/arm_scale_f32.c
     FFT_INCLUDES = -I$(CMSIS_DSP)/Include
     FFT_DEFS += -DUSE_CMSIS_DSP -DARM_MATH_CM4
+    # The generic CMSIS length dispatch otherwise retains every transform.
+    # A 4096-real transform uses a 2048-complex FFT and its bit reversal.
+    FFT_DEFS += -DARM_DSP_CONFIG_TABLES -DARM_FFT_ALLOW_TABLES -DARM_TABLE_TWIDDLECOEF_RFFT_F32_4096 \
+                -DARM_TABLE_TWIDDLECOEF_F32_2048 -DARM_TABLE_BITREVIDX_FLT_2048
   endif
 endif
 
@@ -270,6 +275,12 @@ OBJECTS += $(addprefix $(BUILD_DIR)/,$(notdir $(ASM_SOURCES:.s=.o)))
 OBJECTS := $(OBJECTS:.S=.o)
 vpath %.s $(sort $(dir $(ASM_SOURCES)))
 vpath %.S $(sort $(dir $(ASM_SOURCES)))
+
+# The selector also depends on target-specific preprocessor flags.
+# Re-select on incremental links even when switching to an older header.
+.PHONY: select-fpga-payload
+$(BUILD_DIR)/fpga_payload.o: select-fpga-payload
+$(BUILD_DIR)/fpga.o $(BUILD_DIR)/usb_debug.o: src/drivers/fpga_payload.h
 
 $(BUILD_DIR)/%.o: %.c Makefile | $(BUILD_DIR)
 	$(CC) -c $(CFLAGS) $< -o $@
@@ -635,7 +646,7 @@ test-can-listen: | $(BUILD_DIR)
 	$(BUILD_DIR)/test_can_port
 
 test-stream: | $(BUILD_DIR)
-	gcc -std=c11 -O2 -Wall -Wextra -Werror -DCH1_STREAM -DSTREAM_TEST -Isrc/drivers -Itests tests/test_stream.c src/drivers/stream.c -o $(BUILD_DIR)/test_stream
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCH1_STREAM -DSTREAM_TEST -Isrc/drivers -Itests tests/test_stream.c src/drivers/stream.c -o $(BUILD_DIR)/test_stream
 	$(BUILD_DIR)/test_stream tests/fixtures/stream.hex
 
 .PHONY: test-usb-ept-flags
