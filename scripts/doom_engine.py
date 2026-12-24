@@ -364,8 +364,44 @@ FASTFUN static void R_MapPlane(""")
         # The measured E1M1 frame tail exceeds the original 93 ms ring.
         replace("#define PWM_AUDIO_BUFFER_SIZE 1024U", "#define PWM_AUDIO_BUFFER_SIZE 2048U")
     if name == "i_audio.c":
+        replace("    uint8_t volume;\n} doom_sound_channel_t;",
+                "    uint8_t volume, started;\n} doom_sound_channel_t;")
+        # UINT32_MAX is a valid start count when the PWM counter wraps.
+        replace("sound_channels[channel].last_sample_count = UINT32_MAX;",
+                "sound_channels[channel].started = 0;")
+        replace("static uint8_t sound_mix_logs;", "static uint8_t music_cached;")
+        replace("    sound_mix_logs = 0;", "    music_cached = 0;")
+        replace("void updateSound(void)\n{", '#include "audio_refill.h"\n\nvoid updateSound(void)\n{')
         replace("    uint32_t current = current_count & AUDIO_BUFFER_MASK;",
                 "    game_audio(current_count);\n    uint32_t current = current_count & AUDIO_BUFFER_MASK;")
+        replace("    uint32_t start_count = current_count + DOOM_AUDIO_DELAY;\n", "")
+        replace("""    for (uint32_t n = 0; n < fill_count; ++n) {
+        output[(start + n) & AUDIO_BUFFER_MASK] = PWM_AUDIO_SILENCE;
+    }""", """    union {
+        int32_t render[MUSIC_RENDER_CHUNK];
+        int16_t sum[MIX_BLOCK];
+    } scratch;
+    mix_stats_t *stats = game_mix_stats();
+    int music = 0;""")
+        replace("            int32_t music_scratch[MUSIC_RENDER_CHUNK];",
+                "            int32_t *music_scratch = scratch.render;\n"
+                "            if (stats) stats->music_samples += music_count;")
+        replace("                    if (value < -32768) value = -32768;",
+                "                    if (stats && (value < -32768 || value > 32767)) ++stats->music_clips;\n"
+                "                    if (value < -32768) value = -32768;")
+        span("        for (uint32_t n = 0; n < fill_count; ++n) {\n"
+             "            uint32_t dst = (start + n) & AUDIO_BUFFER_MASK;",
+             "void I_InitMusic(void)", """        music = music_cached = 1;
+    } else {
+        if (music_cached) memset(music_buffer, 0, sizeof(music_buffer));
+        music_cached = 0;
+        last_music_index = (uint16_t)current;
+    }
+#endif
+    mix_refill(output, current_count, fill_count, scratch.sum, music, stats);
+}
+
+""")
     if name == "m_menu.c":
         replace("    M_SetupNextMenu(&LoadDef);\n    M_ReadSaveStrings();",
                 "    M_ClearMenus();\n    game_action(3);")

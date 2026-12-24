@@ -255,7 +255,18 @@ static void dispatch(char *line) {
         reply(msg); return;
     }
     if(!in_shell && frames && sscanf(line,"route %lu %lu %lu%c",&a,&b,&c,&end)==3 && a<=1 && b<=1 && c<=1) {
-        reply(game_benchmark_run(a,b+1,c)?"OK\r\n":"ERR start from title\r\n");
+        reply(game_benchmark_run(a,b?15:0,15,c)?"OK\r\n":"ERR start from title\r\n");
+        return;
+    }
+    /* One busy pass at temporary slider levels. The benchmark restores
+       the original levels and detail without writing preferences. */
+    if(!in_shell && frames && sscanf(line,"mixrun %lu %lu%c",&a,&b,&end)==2 && a<=15 && b<=15) {
+        reply(game_benchmark_run(true,a,b,0)?"OK\r\n":"ERR start from title\r\n");
+        return;
+    }
+    if(!strcmp(line,"mixstat")) {
+        game_mix_report(msg,sizeof msg);
+        reply(msg);
         return;
     }
     if(!in_shell && frames && !strcmp(line,"benchstat")) {

@@ -2,6 +2,7 @@
  * without drawing gives the engine ownership of all object relationships.
  * Snapshot compatibility is tied to this input format and the prepared WAD. */
 #include "platform.h"
+#include "audio_mix.h"
 #include "gpu.h"
 #include "store.h"
 #include <string.h>
@@ -66,31 +67,39 @@ static struct {
     uint32_t start, last, late, elapsed, delays;
     uint16_t hist[513], count, tics, last_tic, first_tic;
     unsigned music, sfx, max_ms, max_samples, lost, route;
+    mix_stats_t mix;
     bool active, detail, previous;
 } bench;
 
-static unsigned bench_music,bench_route;
-static unsigned saved_music,saved_sfx;
-bool game_benchmark_run(bool low,unsigned music,unsigned route) {
-    bench_music=music;
-    bench_route=route;
-    bool started=game_benchmark(low);
-    bench_music=bench_route=0;
-    return started;
+mix_stats_t *game_mix_stats(void) {
+    return bench.active && bench.first_tic ? &bench.mix : NULL;
 }
+
+void game_mix_report(char *msg, unsigned len) {
+    const mix_stats_t *m = &bench.mix;
+    snprintf(msg,len,"gain=15 music_gain=18 refills=%lu ticks=%lu first=%lu full=%lu late_blocks=%lu "
+             "samples=%lu peak=%lu abs_sum=%lu limited=%lu music_samples=%lu music_clips=%lu\r\n",
+             m->refills,m->total_ticks,m->first_max,m->full_max,
+             m->late_blocks,m->samples,m->peak,m->abs_sum,m->limited,m->music_samples,m->music_clips);
+}
+
+static unsigned saved_music,saved_sfx;
 bool game_idle(void) {
     return _g && _g->gameStarted && _g->gamestate==GS_DEMOSCREEN &&
            !_g->menuactive && !_g->advancedemo && !bench.active;
 }
 bool game_benchmark(bool low) {
-    if(!game_idle()) return false;
+    return game_idle() && game_benchmark_run(low,_g->snd_MusicVolume,_g->snd_SfxVolume,0);
+}
+bool game_benchmark_run(bool low,unsigned music,unsigned sfx,unsigned route) {
+    if(!game_idle() || music>15 || sfx>15 || route>1) return false;
     memset(&bench,0,sizeof bench);
     bench.active=true;
-    bench.route=bench_route;
+    bench.route=route;
     saved_music=_g->snd_MusicVolume;
     saved_sfx=_g->snd_SfxVolume;
-    bench.music=bench_music==1?0:bench_music==2?15:saved_music;
-    bench.sfx=bench_music?15:saved_sfx;
+    bench.music=music;
+    bench.sfx=sfx;
     S_SetMusicVolume(bench.music);
     S_SetSfxVolume(bench.sfx);
     bench.previous=low_detail;
@@ -140,11 +149,11 @@ static unsigned percentile(unsigned pct) {
     return 512;
 }
 void game_report(char *msg,unsigned len) {
-    snprintf(msg,len,"bench=%u low=%u ticks=%u frames=%u ms=%lu p50=%u p95=%u p99=%u max=%u start=%u gap=%u lost=%u late=%lu sfx=%u music=%u map=%u title=%u\r\n",
+    snprintf(msg,len,"bench=%u low=%u ticks=%u frames=%u ms=%lu p50=%u p95=%u p99=%u max=%u start=%u gap=%u lost=%u late=%lu sfx=%u music=%u map=%u title=%u current_music=%u current_sfx=%u\r\n",
         bench.active,bench.detail,bench.tics,bench.count,bench.elapsed,percentile(50),percentile(95),
         percentile(99),bench.max_ms,bench.first_tic,bench.max_samples,bench.lost,
         bench.delays,bench.sfx,bench.music,
-        _g->gamemap,_g->gamestate==GS_DEMOSCREEN);
+        _g->gamemap,_g->gamestate==GS_DEMOSCREEN,_g->snd_MusicVolume,_g->snd_SfxVolume);
 }
 
 void game_new(void) {

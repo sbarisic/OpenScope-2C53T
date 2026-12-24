@@ -71,6 +71,108 @@ The panel command samples the ST7789V directly between frames. Expect PD11 in al
 
 The optional USB benchmark starts only on an idle title. Each pass runs the same short E1M1 sequence with movement, turns and firing, bypasses the save log and returns to the title. It excludes the first 35 ticks from timing. Frame percentiles are milliseconds with 512 as the overflow bin. The late counter tracks audio service gaps over 1,920 samples (about 174 ms with the 2,048-sample ring), which is an indicator of scheduling pressure. Listening and extended play still require physical testing.
 
+## Doom audio
+
+The experimental louder build boosts music by 18 dB and effects by 15 dB before peak control. Both gains increased by 9 dB. The music and effects sliders still feed the original engine. The six preference bytes, meter continuity driver, 11,025 Hz PWM driver and 2,048-sample ring are unchanged. The adaptation in `scripts/doom_engine.py` combines music and up to eight effects before converting to unsigned 8-bit PWM. An effect already in flight becomes silent at zero effects volume and its position continues to advance.
+
+The accumulator uses four fractional bits per output count. Music gets an extra factor of 5,786/4,096 before summation. The worst-case magnitude of 2,893 + 8 × 2,032 = 19,149 fits in a signed 16-bit sum. The 512-sample block reuses the 1,024 bytes of OPL scratch after generation. Each refill advances channel time once and writes each of 1,919 future positions once. Reads stay within the lump payload, including an odd final byte at stride two.
+
+The filter adds 13/64 of the difference between the current input and the input two samples earlier. It boosts 2,756 Hz by 2.96 dB and leaves DC and Nyquist unchanged. In a phone recording of 91 buzzer tones at 40% duty, the strongest fundamental was the 2,750 Hz step. The 3,750 Hz step was 2.3 dB below it. Phone placement and the different continuity drive signal limit how closely these readings describe game playback. Filter history crosses block boundaries within a refill. Each refill bypasses the filter for the first two samples so overlapping refills cannot feed back previously processed data.
+
+The common gain is 23,034/4,096. The mixer then lifts quiet samples of both sources together. Up to 16 counts from the silent center, the multiplier is 4/3 (+2.50 dB before rounding). Between 16 and 48 counts, let `u = (48 − magnitude) / 32`. The multiplier is `1 + u²(3 − 2u)/3`. Its slope is zero at both ends, so the extra gain tapers off smoothly. Soft saturation now starts at 48 counts, down from 80. For an excess of x above 48 the limiter adds 79x/(79+x) counts. The output approaches 127 counts on either side of silence. The increased gain can make dense passages sound rougher.
+
+The curve has no gain history. A shot may cover the music while the sounds overlap. After the last two samples of EQ history pass, an identical background produces the same bytes as it would have without the shot. Each overlapping refill can repeat this calculation independently. The curve uses integer arithmetic with one wide multiply in the transition region. It needs no new buffer, heap allocation or timer changes.
+
+The table isolates the compression curve. Each row starts at the same magnitude after applying the common gain.
+
+| Magnitude after common gain | Previous output magnitude | New output magnitude |
+|---:|---:|---:|
+| 0 | 0 | 0 |
+| 16 | 21 | 21 |
+| 32 | 41 | 37 |
+| 48 | 56 | 48 |
+| 64 | 67 | 61 |
+| 80 | 80 | 71 |
+| 96 | 92 | 78 |
+
+For the numeric checks on Linux or WSL, run the following from the repository root.
+
+```sh
+python3 scripts/doom_engine.py
+python3 scripts/test_doom_audio.py
+```
+
+The host test builds the adapted refill with bounded flash reads and stubbed hardware. In the cancellation case, four positive effects followed by four equal negative effects drove the original intermediate clamp to a final byte of 0. The new mix returns 128 in either tested order. A separate reference checks every input magnitude on both sides of silence. Two bursts over a quiet background exercise recovery across block and ring boundaries, including a partial refill of the same samples. Other checks cover both gains, filter response, mute, pause, sample-counter rollover, stride, exhaustion and deadline reporting.
+
+With Arm GNU 14.2.1 and the same link bitstreams, the link image grew from 463,808 bytes at `5a7da9a` to 464,872 bytes at +3 dB and 464,980 bytes with separate gains and EQ. All passed the 495,616-byte limit and RAM installer walk. The link build added 40 bytes of BSS and GCC reported 1,224 bytes of static stack for `updateSound`, up from 1,112. The mix allocates no heap memory.
+
+From an idle title on the link build, request mixer counters with the existing route command.
+
+```sh
+python scripts/doom.py gpu --serial SERIAL --detail low --link --mixstat --music --route quiet
+python scripts/doom.py gpu --serial SERIAL --detail low --link --mixstat --music --route busy
+```
+
+Omit `--music` for effects alone. The bench temporarily sets effects to 15 and music to 15 or 0, then restores the previous levels and detail. The `mixstat` command reports the measured interval after warmup. `first` and `full` are maximum first-block and whole-refill durations in 11,025 Hz sample ticks. Divide `ticks` by `refills` for the mean. A block finishing at or after its first slot increments `late_blocks`, a conservative deadline check. `abs_sum / samples` gives mean absolute output around 128 and `limited / samples` gives the fraction above the knee. They count all refill computations, including revisited slots. `music_clips` counts out-of-range synth values before the existing signed 16-bit clamp.
+
+The USB shell command `mixrun MUSIC SFX` runs the busy route once at low detail with two temporary slider values from 0 to 15. Start from the idle title. For example, `mixrun 8 0` checks music alone and `mixrun 0 0` checks silence. Wait for `benchstat` to report `bench=0` and `title=1`, then read `mixstat`. In `benchstat`, `music` and `sfx` describe the run. The fields `current_music` and `current_sfx` show the live settings so you can verify restoration without writing preferences.
+
+### Link hardware check with 9 dB more gain
+
+The 465,200-byte image (CRC32 `862AE3B4`) was checked once per route with the packed game, automatic rendering, low detail and both sliders at 15. The previous means are from the three passes per route on `D39A0FE3`. These measurements describe calculated digital samples including revisited slots. The listener found the new mix acceptable. Acoustic loudness and distortion were not measured.
+
+| Route | Previous mean | New mean | Change | Peak | Above 48 counts before saturation | p95 frame |
+|---|---:|---:|---:|---:|---:|---:|
+| Quiet | 10.54 | 22.80 | +6.70 dB | 106 | 21.3% | 33 ms |
+| Busy | 26.93 | 47.01 | +4.84 dB | 121 | 46.8% | 37 ms |
+
+Both measured intervals had zero late blocks, late refills and synth clips. The lifetime service-gap counter increased once per run outside the measured interval. The longest first block took 63 of 128 available ticks. The mixer stack frame remained 1,224 bytes.
+
+### Earlier link hardware comparison with the shared gain curve
+
+The 465,196-byte link image (CRC32 `D39A0FE3`) adds 216 bytes over the 464,980-byte reference (`354A87DB`). Both use 1,224 bytes of static stack in `updateSound`. The new build uses 227,392 bytes of BSS, eight bytes less after removing two benchmark globals. On both builds the minimum free heap was 3,688 bytes and the game stack had 3,186 words free at its low point.
+
+The same scope ran each combination three times per image with the packed game, automatic rendering, low detail and effects at 15. Each row gives the mean absolute digital magnitude over all calculated samples, the largest peak and the median of the three per-run 95th percentile frame times. Peak and frame time matched across the two builds in every row.
+
+| Route | Music | Previous mean | New mean | Change | Peak | p95 frame |
+|---|---:|---:|---:|---:|---:|---:|
+| Quiet | 15 | 8.06 | 10.54 | +2.33 dB | 91 | 32 ms |
+| Busy | 15 | 22.97 | 26.93 | +1.38 dB | 120 | 37 ms |
+| Quiet | 0 | 0 | 0 | Silence | 0 | 30 ms |
+| Busy | 0 | 19.46 | 22.62 | +1.30 dB | 119 | 36 ms |
+
+Across 24 measured intervals the synth clip, late block and late refill counters stayed at zero. Each build recorded 12 service gaps outside the measured intervals. On the new build the first block took at most 62 of 128 available ticks. The longest refill took 73 ticks. With music on, the share above the knee changed from 0.021% to 0.020% on the quiet route and from 5.14% to 5.25% on the busy route.
+
+Five extra busy passes checked slider pairs (music, effects) of (0, 0), (1, 1), (8, 8), (8, 0) and (0, 8). Peak magnitudes were 0, 29, 112, 40 and 111 respectively. Both settings returned to 15 after every pass and remained at 15 after reboot. The two stored preference records were unchanged.
+
+The listener described the result as acceptable but still somewhat quiet. This prompted the extra 9 dB experiment. The dB figures compare digital magnitudes. No matched acoustic recording was available for this comparison.
+
+### Earlier link hardware results with +9 dB music, +6 dB effects and EQ
+
+One pass per route used the packed game at low detail with automatic rendering and both sliders at 15. The quiet passage's mean absolute digital magnitude rose from 3.74 to 8.05 counts. The busy passage rose from 14.87 to 23.02 counts. Acoustic loudness depends on the piezo and listening position.
+
+| Route | FPS | p95 frame | Peak magnitude | Above knee | First block |
+|---|---:|---:|---:|---:|---:|
+| Quiet | 34.21 | 33 ms | 91 | 0.018% | 55 ticks |
+| Busy | 33.54 | 37 ms | 120 | 5.18% | 62 ticks |
+
+Both measured intervals had zero synth clips, late blocks and late refills. The lifetime service-gap counter increased once per run outside the measured interval, as on the previous build.
+
+### Earlier link hardware results at +3 dB
+
+The scope ran three passes per row with the packed game, automatic rendering, low detail and effects at 15. The music setting was either 0 or 15. Each pass measured about six seconds after warmup. The table shows ranges across passes and the worst first-block time.
+
+| Route | Music | FPS | p95 frame | Peak magnitude | Mean magnitude | Above knee | First block |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Quiet | 0 | 35.05 | 30 ms | 0 | 0 | 0% | 4 ticks |
+| Busy | 0 | 34.54–34.71 | 36 ms | 111 | 13.50–13.52 | 1.23% | 5 ticks |
+| Quiet | 15 | 34.22–34.25 | 32 ms | 47 | 3.73–3.74 | 0% | 59 ticks |
+| Busy | 15 | 33.71 | 36 ms | 113 | 14.86–14.88 | 1.21–1.22% | 61 ticks |
+
+Across all 12 measured intervals, the synth clip, late block and late refill counters stayed at zero. The lifetime service-gap counter increased by one per run outside the measured interval. The longest first block took 5.53 ms of the 11.61 ms lead. The slowest full refill took 69 ticks (6.26 ms). Minimum free heap was 3,688 bytes and the game stack had 3,186 words free at its low point.
+
+The uniform +3 dB boost was still quiet by ear, particularly compared with the continuity tone. The quieter route showed enough headroom to raise the music independently.
+
 ## FPGA guest
 
 Use Linux or WSL with the project's patched FPGA toolchain from `fpga/setup.sh`, the ARM tools above and the liblz4 shared library. Set `FPGA_TOOLCHAIN` to an existing installation when it lives outside `fpga/.toolchain`. From the repository root run

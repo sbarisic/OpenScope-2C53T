@@ -371,6 +371,7 @@ def main():
             p.add_argument('--detail',choices=['high','low'],default='high')
             p.add_argument('--route',choices=['busy','quiet'],default='busy')
             p.add_argument('--music',action='store_true')
+            p.add_argument('--mixstat',action='store_true',help='include mixer counters on audio builds')
             p.add_argument('--status',action='store_true')
         if op=='migrate':
             p.add_argument('package',type=Path)
@@ -450,6 +451,9 @@ def main():
                 stats=query('gpu',b'gpu=')
                 query('perf',b'dma=')
                 query('profile',b'other=')
+                if args.mixstat:
+                    query('mixstat',b'gain=')
+                    query('stats',b'ticks=')
                 if args.link:
                     query('link',b'link=')
                 require(int(v['ticks'])>=245 and int(v['ms'])>0 and int(v['frames'])>0
