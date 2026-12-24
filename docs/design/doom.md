@@ -61,7 +61,7 @@ Use Unicorn and pyelftools for the linked ARM test. Level -2 verifies the PD11 a
 
 ```sh
 python3 scripts/test_doom_arm.py firmware/build/doom/guest-doom.elf /path/to/episode1.wad -2 -1 0 1 2 3 4 5 6 7 8 9
-cc -DSTORE_HOST -Ifirmware/src/doom -Ifirmware/tests/doom firmware/src/doom/store.c firmware/tests/doom/test_store.c -o /tmp/test-store
+cc -DSTORE_HOST -Ifirmware/src/doom -Ifirmware/tests/doom firmware/src/doom/store.c firmware/src/doom/packed_game.c firmware/tests/doom/test_store.c -o /tmp/test-store
 /tmp/test-store /path/to/original-spi.bin /path/to/episode1.wad
 python scripts/doom.py panel --serial SERIAL
 python scripts/doom.py benchmark --serial SERIAL
@@ -132,3 +132,107 @@ python scripts/doom.py gpu --serial SERIAL --mode check
 ```
 
 Check mode submits every supported draw and compares each pixel against an independent scalar calculation before committing. Its FPS includes that extra work. GPU counters cover the whole route, including warm-up. Phase and WAD counters start at the first qualifying presentation. Phase totals use 240 MHz cycles and exclude synchronous flash setup and wait cycles reported separately under `cycles`. The LCD counter ends at the final submitted row's DMA completion. The frame count measures completed gameplay writes on distinct simulation tics. Panel scanout, perceived tearing and sound quality require separate observation.
+
+## Compressed full-duplex guest
+
+Build with `make -C firmware guest-doom-link` using the pinned toolchain from the FPGA guest section. This leaves the original GPU and MCU targets available. The output is `firmware/build/doom-link/guest-doom.bin`. The FPGA script builds a private chip database to correct the true dual-port RAM timing labels for DOB and ADB. It does not modify the installed toolchain. Both images must pass the RTL test and the timing checks. Only the Doom bitstreams occupy volatile FPGA configuration memory.
+
+### Clocks and data flow
+
+The MCU sends the next request while receiving the previous result. One result is pinned until the return header, sequence, decoded length and CRC pass. The MCU checks cache ownership before reusing a light slot or column and drains before local draws, plane changes, display and mode changes. The device retires the GPU on an error, replays the pending draw and continues with MCU rendering. A later boot retries acceleration.
+
+The 100 MHz image uses the board oscillator and stock PLL fields with an experimental output divider. Routing must meet 110 MHz on the fast renderer and 66 MHz on SPI. The startup check measures a Gray counter divided by 1024 against the 240 MHz cycle counter and validates known column and span patterns. The second image uses the direct 25 MHz oscillator and the same protocol. The `link` command reports the requested renderer rate, measured rates in tenths of a MHz, fast-path failure code, paired requests, saved payload bytes, polls and packed-game state. Check `gpu` as well. A disabled GPU can still report the last attempted clock.
+
+Reconfiguration while the fast design was active left its old reply tag in the mailbox on the test unit. A failed clock or pixel probe now requests a single restart through a retained SRAM marker. The next boot consumes the marker before trying 25 MHz. A failed second probe or unsafe DMA status leaves the MCU in charge. The diagnostic command `gpu slow` at the idle title requests this same restart with reason 99. A normal subsequent restart tries 100 MHz again. No clock preference goes to flash.
+
+The 4 KiB texture and 2 KiB light memories are unchanged. The fourth 2 KiB block uses separate clock ports for an incoming request and an outgoing result. Request and completion toggles cross domains through two flip-flops. The source holds its data stable until the other side releases ownership. One DMA exchange is active at a time. The SPI master waits for credit before issuing the next request.
+
+| Offset | MCU to FPGA | FPGA to MCU |
+| --- | --- | --- |
+| 0 | D1 texture, D2 light, D3 column, D4 span, E0 drain or 00 status | Ignore first byte |
+| 1 | Next sequence, modulo 256 | 5A ready, 00 busy |
+| 2–3 | Slot or upload offset | Previous sequence, then error bit 7, mask bit 6 and high length bit 0 |
+| 4–7 | Initial fixed-point position | Low length byte, divided Gray clock and padding |
+| 8–11 | Modular step | Padding |
+| 12–13 | Decoded count | Padding |
+| 14–15 | Stored count, zero for draws | Padding |
+| 16–17 | Byte offset of CRC | Padding |
+| 18 onward | Stored data then padding | Previous result then padding |
+| Last four | CRC over all preceding bytes | CRC over bytes 1 through end of padded data |
+
+Status uses only six bytes. Polls do not transfer ownership. All fields are big-endian. Each direction uses CRC-32/MPEG-2. The payload clock count is the greater of the two stored lengths, with at least one byte. A drain reads the result again without queuing work. The next accepted request implicitly acknowledges it. Input and output use a raw block or a repeat mask. Each mask describes up to eight pixels, low bit first. A clear bit consumes a literal. A set bit repeats the previous value. The first pixel must be literal and unused bits must be zero. The renderer writes a second, raw copy in the unused last 512 bytes of the result bank while shading. It selects that copy whenever the mask would save no bytes. This keeps both formats to a single raster pass.
+
+### Preparing and migrating the game
+
+Use the verified, prepared Episode 1 file from the original installer. The following commands run on the PC.
+
+```sh
+python scripts/doom_pack_game.py episode1.wad episode1.dlk
+python scripts/doom_pack_game.py --unpack episode1.dlk restored.wad
+```
+
+DLK2 contains a little-endian 32-byte header, the contiguous IWAD prefix, a physical offset table and pages of up to 4096 logical bytes. Anchor page boundaries to the first flat. A page is either raw or starts with 32 byte lengths for independent blocks of up to 128 bytes. Shorter stored lengths select mask decoding. Verify the full physical CRC, block bounds and decoded CRC before gameplay. Use the original length and CRC as the logical identity for replay and preferences. The MCU can decode any block without FPGA help. Only matching source data can reuse an encoded block directly. Unaligned sources, composites, evicted blocks and other unmatched inputs use raw uploads. One-sided walls and sprites can prefetch the next direct column into an alternating buffer while drawing the current one. The engine fences the transfer before exchanging buffers. Indexed reads remain synchronous.
+
+By default, the final offset can point to an optional RUN2 extension. Its 20-byte header holds the tag and two ordered, half-open logical ranges in little-endian bytes. The bytes of the two ranges follow consecutively. They cover early sprites and wall patches, so an unaligned wall column can use one SPI2 DMA transfer. During startup the MCU compares both copies against the decoded archive before exposing them. `--compact` omits this acceleration data. On the local Episode 1 conversion, the compact stream takes 6,670,882 bytes and the version with direct reads takes 9,114,866 of the available 9,175,040 bytes.
+
+At level load each wall texture earns one point per use plus one per 128 map units of Manhattan length. Scores saturate at 255. The link build fills the existing internal flash cache in descending score order. It retains the original reservations for geometry, animated textures, switches and pointer tables. When projection rounding points outside a short column, the local renderer repeats the edge texel instead of reading stale bytes adjacent to the source.
+
+The MCU caches the wall descriptor and colormap base for a segment. A local draw reuses the same fixed-point position, step and light table it offered to the GPU. A plane with fewer than 512 visible pixels skips staging the entire flat. The SPI2 read cache has two ways per set and three size classes (16, 96 and 128 bytes). Both the physical address and byte count must match. A failed transfer cannot fill the cache.
+
+The standalone guest probes the AT32 CRC unit with aligned and unaligned packets and all four possible tail lengths. A mismatch selects the software implementation. The `link` report includes `hwcrc`. The CRC unit handles complete big-endian words, and the MCU processes trailing bytes in software. The music synthesizer keeps 256 exponential values in fast flash and reconstructs the other octaves by shifting. The build compares all 3,072 entries against the pinned source before accepting this optimization.
+
+Install the link guest in A with the original game present and OpenScope in B. Confirm both cached images and the title before replacing game data. Leave probes disconnected throughout and keep USB powered. The normal install command refuses to overwrite a committed file. Use the dedicated migration command only with the link guest active.
+
+```sh
+python scripts/doom.py migrate --serial SERIAL episode1.dlk
+```
+
+This verifies a serial-specific host backup under `~/OpenScope-backups/SERIAL`, checks that both files represent the same logical game and invalidates the outer manifest before changing game sectors. Each reusable sector must match on the PC and device. The guest verifies the stored and decoded streams before committing a new manifest. The host checks protected ranges, including the save banks, journal, settings and fallback slot. The prior backup remains necessary until the migration is verified.
+
+If interrupted, boot the compatible guest into maintenance and supply `--resume-from PATH` pointing to the verified pre-migration dump. To revert, use the same command with the original prepared IWAD, verify the restored game and only then return to the older guest. Never revert an entire external dump over newer saves.
+
+### Offline verification
+
+```sh
+python3 scripts/doom_link.py /tmp/local-traces --image firmware/build/doom-link/guest-doom.elf --wad episode1.dlk
+DOOM_TEST_PEER=wire python3 scripts/test_doom_arm.py firmware/build/doom-link/guest-doom.elf episode1.dlk 1
+DOOM_TEST_PEER=bad-crc python3 scripts/test_doom_arm.py firmware/build/doom-link/guest-doom.elf episode1.dlk 1
+DOOM_TEST_CRC=on DOOM_TEST_PREFETCH=1 DOOM_TEST_PEER=wire python3 scripts/test_doom_arm.py firmware/build/doom-link/guest-doom.elf episode1.dlk 1
+DOOM_TEST_CRC=broken DOOM_TEST_PEER=wire python3 scripts/test_doom_arm.py firmware/build/doom-link/guest-doom.elf episode1.dlk 1
+DOOM_TEST_MOTION=1 DOOM_TEST_PREFETCH=1 python3 scripts/test_doom_arm.py firmware/build/doom-link/guest-doom.elf episode1.dlk
+python3 scripts/test_doom_arm.py firmware/build/doom-link/guest-doom.elf episode1.dlk -4
+cc -std=c11 -O2 -Wall -Werror -Ifirmware/src/doom firmware/tests/doom/wad_cache_test.c -o /tmp/wad-cache-test
+/tmp/wad-cache-test
+cc -std=c11 -O2 -Wall -Werror -DSTORE_HOST -Ifirmware/src/doom -Ifirmware/tests/doom \
+  firmware/src/doom/{store,packed_game}.c firmware/tests/doom/test_store.c -o /tmp/store-test
+/tmp/store-test /path/to/pre-doom-backup.bin episode1.wad episode1.dlk
+```
+
+Keep traces local. Motion mode reports a hash of 120 consecutive frames per map and the volume of requests before the SPI2 cache. The normalized byte model holds overhead fixed for comparisons. The V2 model includes a six-byte poll per transaction, 18 header bytes, four CRC bytes, at least one payload byte and a final drain. Its best case assumes every beneficial upload has precompressed data. Real transfers can require extra polls and drains. The wire peer exercises the compiled packet handling against an independent protocol model. Compare automatic mode and CPU mode on the same installed game with the existing GPU benchmark commands. Forced check mode includes independent pixel verification. Link firmware resets GPU counters at the start of the timed interval. A pilot that first qualifies during the timed route is included. The saved byte count describes payload compression before padding. Use the actual wire byte counter for transport comparisons.
+
+```sh
+python scripts/doom.py gpu --serial SERIAL --link --mode auto
+python scripts/doom.py gpu --serial SERIAL --link --mode cpu
+python scripts/doom.py gpu --serial SERIAL --link --mode check
+```
+
+### Measurements on one 2C53T
+
+These are short E1M1 routes at full detail with sound effects. Music is off except where indicated. Each route covers about six seconds of measured gameplay after warmup. Timing quantization can put a measured rate slightly above 35. The reference guest used the old FPGA protocol and the original prepared game.
+
+| Build and route | FPS |
+| --- | ---: |
+| Reference automatic, busy | 30.59 |
+| Reference MCU, busy | 31.17 |
+| Link with original game, busy | 30.48 |
+| Link with direct reads, automatic, busy | 34.55 |
+| Link with direct reads, MCU, busy | 34.55 |
+| Link with direct reads, automatic, busy with music | 33.90 |
+| Link with direct reads, automatic, quiet | 35.06 |
+| Link with direct reads, forced pixel verification, busy | 13.18 |
+
+Automatic mode on the busy route presented 207 frames in 5.992 seconds. Median frame time was 29 ms, p95 was 36 ms and the slowest was 39 ms. The firmware reported zero lost time and zero late audio updates in the measured interval. The two GPU pilots returned only 176 pixels. The speedup comes from the game layout, cache placement and MCU work. The link did not improve sustained throughput over the updated MCU path on this route.
+
+Forced verification checked 4,551,928 returned pixels across walls, spans and posts. It recorded 71,857 paired transactions, 923,464 bytes of overlapping payload, 496 precompressed uploads and 10,752,801 wire bytes with no replay. This diagnostic also spends CPU time checking every result. It cannot predict unverified GPU speed.
+
+The 27-frame trace sample across nine maps predicts a minimum of 18.13 ms per frame on SPI3 with raw V2 payloads, 13.87 ms with only replies compressed and 11.51 ms with all useful masks available. Those figures cover transfer time alone. They exclude rendering, queue waits, CPU-side checks and LCD output. A hardware throughput comparison would need a new route if the workload changes.

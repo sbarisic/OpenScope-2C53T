@@ -4,10 +4,16 @@ include Makefile
 DOOM_SRC ?= build/engine/src
 DOBJ := build/doom
 ifeq ($(GPU),1)
+ifeq ($(LINK),1)
+DOBJ := build/doom-link
+CFLAGS += -DDOOM_GPU -DDOOM_LINK -I../fpga/out/link
+$(DOBJ)/gpu_bus.o: ../fpga/out/link/doom_image.h
+else
 DOBJ := build/doom-gpu
 CFLAGS += -DDOOM_GPU -I../fpga/out/doom
 $(DOBJ)/gpu_bus.o: ../fpga/out/doom/doom_image.h
-$(DOBJ)/gpu.o $(DOBJ)/gpu_display.o $(DOBJ)/gpu_bus.o: CFLAGS += -O3
+endif
+$(DOBJ)/gpu.o $(DOBJ)/gpu_display.o $(DOBJ)/gpu_bus.o $(DOBJ)/packed_game.o: CFLAGS += -O3
 endif
 ENGINE := $(DOOM_SRC)/doom
 HAL_C := $(filter at32f403a_lib/% FreeRTOS/%,$(C_SOURCES))

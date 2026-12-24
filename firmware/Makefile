@@ -2,6 +2,12 @@
 .DEFAULT_GOAL := all
 .PHONY: guest-doom
 .PHONY: guest-doom-gpu
+.PHONY: guest-doom-link
+guest-doom-link:
+	bash ../fpga/build_link.sh
+	python3 ../scripts/doom_engine.py
+	$(MAKE) -f doom.mk GPU=1 LINK=1 doom-image
+
 guest-doom-gpu:
 	bash ../fpga/build_doom.sh
 	python3 ../scripts/doom_engine.py

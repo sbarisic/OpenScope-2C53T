@@ -33,8 +33,19 @@ static bool playing, restoring, dirty, failed;
 static unsigned action;
 uint8_t game_move_phase;
 
+#ifdef DOOM_GPU
+__attribute__((section(".text.fast.double"),optimize("O3")))
+#endif
 void game_double(uint8_t *p) {
-    if(low_detail) for(unsigned x=0;x<320*168;x+=2) p[x+1]=p[x];
+    if(!low_detail) return;
+    // The aligned, little-endian framebuffer contains two pairs per word.
+    for(unsigned x=0;x<320*168;x+=4) {
+        uint32_t word;
+        memcpy(&word,p+x,4);
+        word &= 0x00ff00ffu;
+        word |= word<<8;
+        memcpy(p+x,&word,4);
+    }
 }
 
 void game_prefs(bool load) {
@@ -67,9 +78,12 @@ bool game_benchmark_run(bool low,unsigned music,unsigned route) {
     bench_music=bench_route=0;
     return started;
 }
+bool game_idle(void) {
+    return _g && _g->gameStarted && _g->gamestate==GS_DEMOSCREEN &&
+           !_g->menuactive && !_g->advancedemo && !bench.active;
+}
 bool game_benchmark(bool low) {
-    if(!_g || !_g->gameStarted || _g->gamestate!=GS_DEMOSCREEN ||
-       _g->menuactive || _g->advancedemo || bench.active) return false;
+    if(!game_idle()) return false;
     memset(&bench,0,sizeof bench);
     bench.active=true;
     bench.route=bench_route;

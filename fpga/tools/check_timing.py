@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Refuse a routed design that is too slow, or whose fast data pins are scattered.
 
-  check_timing.py PNR.json REPORT.json
+  check_timing.py PNR.json REPORT.json [25|100]
 
 nextpnr only warns when a path is too slow, and has no timing for the pads.
 So: each clock against what it really runs at (clocks.sdc has the targets; this
@@ -17,6 +17,8 @@ NEED = {'CLKOUTD': ('fast capture', 150.0), 'sclk': ('SPI', 66.0), 'osc': ('slow
 
 
 def main():
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ('25', '100')):
+        sys.exit('usage: check_timing.py PNR.json REPORT.json [25|100]')
     mods = json.load(open(sys.argv[1]))['modules']
     m = max(mods.values(), key=lambda m: len(m['cells']))
     cells, nets = m['cells'], m['netnames']
@@ -35,8 +37,14 @@ def main():
             for k in ('sclk', 'osc'):
                 if k in pad:
                     clk[k] = names(out)
+    link = sys.argv[3] if len(sys.argv) > 3 else None
+    need_clocks = NEED.copy()
+    if link:
+        need_clocks.pop('osc' if link == '100' else 'CLKOUTD')
+        if link == '100':
+            need_clocks['CLKOUTD'] = ('renderer', 110.0)
     bad = 0
-    for k, (what, need) in NEED.items():
+    for k, (what, need) in need_clocks.items():
         got = [f for n, f in fmax.items() if n in clk.get(k, ())]
         ok = len(got) == 1 and got[0] >= need
         bad += not ok
@@ -61,10 +69,12 @@ def main():
     ends = [(n, p) for n, c in cells.items() if c['type'].startswith('DFF') for p in ('D', 'CE', 'SET', 'RESET')
             if c['connections'].get(p) and from_register(c['connections'][p][0], set())]
     lost = [e for e in ends if e not in timed]
-    ok = len(ends) > 1000 and not lost
+    ok = len(ends) > (200 if link else 1000) and not lost
     bad += not ok
     print(f"register inputs fed by registers: {len(ends)}, without timing {len(lost)} {lost[:4] if lost else ''}{'' if ok else '  <-- FAIL'}")
 
+    if link:
+        sys.exit(bool(bad))
     lut = {c['connections']['F'][0]: c for c in cells.values() if c['type'].startswith('LUT') and c['connections'].get('F')}
     dist = []
     for n, c in cells.items():

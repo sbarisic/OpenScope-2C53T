@@ -169,10 +169,37 @@ def maintenance(port):
     time.sleep(.15)
 
 
-def backup(port,serial):
+def backup(port,serial,*,incremental=False,package=None):
     root=Path.home()/'OpenScope-backups'/serial
     root.mkdir(exist_ok=True,parents=True)
-    data=dump(port,0,1<<24)
+    # A previous dump is only a cache. Check the live CRC of every chunk
+    # and fetch every changed chunk (including the new firmware slot).
+    candidates=sorted(root.glob('*.bin'),key=lambda f:f.stat().st_mtime,reverse=True)
+    data=None
+    if incremental and candidates:
+        ref=candidates[0].read_bytes()
+        if len(ref)==1<<24 and hashlib.sha256(ref).hexdigest()==candidates[0].stem:
+            data=bytearray(ref)
+            for a in range(0,len(data),0x40000):
+                reply=line(port,f'checksum {a} 262144',b'CRC ',15)
+                # A header followed by its own CRC can have the same residual
+                # across revisions. Fetch it and all mutable game state fresh.
+                refresh = a==GAME or STATE<=a<END or a in SLOTS.values()
+                if refresh or reply!=f'CRC {CRC(ref[a:a+0x40000]):08X}'.encode():
+                    # A different packing can share whole aligned sectors.
+                    # Validate each candidate against a fresh *device* CRC.
+                    off=a-GAME
+                    if not refresh and package and 0<off<=len(package)-0x40000:
+                        candidate=package[off:off+0x40000]
+                        if reply==f'CRC {CRC(candidate):08X}'.encode():
+                            data[a:a+0x40000]=candidate
+                            continue
+                    data[a:a+0x40000]=dump(port,a,0x40000)
+                    require(reply==f'CRC {CRC(data[a:a+0x40000]):08X}'.encode(),
+                            f'flash changed during backup at {a:#x}')
+            data=bytes(data)
+    if data is None:
+        data=dump(port,0,1<<24)
     digest=hashlib.sha256(data).hexdigest()
     filename=root/(digest+'.bin')
     if not filename.exists():
@@ -258,6 +285,75 @@ def install_files(port,snap,wad,fallback):
     port.write(b'restart\r')
 
 
+HEADER = 0xc85000
+
+
+def committed(snapshot):
+    magic,size,crc,check=struct.unpack_from('<4sIII',snapshot,HEADER)
+    if magic!=b'ODM1' or CRC(snapshot[HEADER:HEADER+12])!=check:
+        return None
+    require(12<=size<=STATE-GAME,'file outside game allocation')
+    data=snapshot[GAME:GAME+size]
+    require(CRC(data)==crc,'committed game CRC mismatch')
+    return data
+
+
+def migrate(port, serial, stamp, target, original):
+    """Replace only the physical representation of the same prepared game."""
+    from doom_pack_game import unpack
+    def logical(data):
+        if data.startswith(b'DLK2'):
+            return unpack(data)
+        doom_wad.verify(data)
+        return data
+    require(32<=len(target)<=STATE-GAME,'invalid replacement length')
+    canonical=logical(target)
+    require(line(port,'link',b'link=').startswith(b'link=2 '),'requires link firmware')
+    maintenance(port)
+    live=backup(port,serial,incremental=True,package=target)
+    current,slots=identify(live,stamp)
+    require(geometry(live) and current=='a' and 'b' in slots and
+            SIGNATURE not in slots['b'],'need game in A and OpenScope in B')
+    validate_binary(slots['b'])
+    old=committed(live)
+    if old is None:
+        require(original is not None,'use --resume-from with the verified pre-migration backup')
+        saved=original.read_bytes()
+        require(original.parent.name==serial and original.stem==hashlib.sha256(saved).hexdigest()
+                and geometry(saved) and saved[STATE:HEADER]==live[STATE:HEADER]
+                and saved[HEADER+SECTOR:END]==live[HEADER+SECTOR:END]
+                and slot_image(saved,'b')==slots['b'],'backup identity or protected data mismatch')
+        source=committed(saved)
+    else:
+        source=old
+    require(source is not None and logical(source)==canonical,
+            'replacement would change logical IWAD or save identity')
+    crc=CRC(target)
+    if old!=target:
+        line(port,f'replace {CRC(old) if old else 0:08x} {len(target)} {crc:08x}')
+        for offset in range(0,len(target),SECTOR):
+            data=target[offset:offset+SECTOR]
+            match=live[GAME+offset:GAME+offset+len(data)]==data
+            cmd=f'{offset} {len(data)} {CRC(data):08x}'
+            if match:
+                line(port,'reuse '+cmd)
+            else:
+                line(port,'block '+cmd,b'DATA')
+                require(port.write(data)==len(data),'short write')
+                require(port.read_until(b'\n').strip()==b'OK',f'block failed at {offset}')
+            if offset%(512*1024)==0:
+                print(offset+len(data),'of',len(target),flush=True)
+        check_range(port,GAME,target)
+        line(port,'commit',seconds=45)
+    require(line(port,'verify',b'FILE ',45)==f'FILE {len(target)} {crc:08X}'.encode(),
+            'replacement verification failed')
+    end=GAME+((len(target)+SECTOR-1)//SECTOR)*SECTOR
+    for start,stop in [(0,GAME),(end,HEADER),(HEADER+SECTOR,len(live))]:
+        check_range(port,start,live[start:stop])
+    print('Verified game and protected flash ranges')
+    port.write(b'restart\r')
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='operation',required=True)
@@ -266,15 +362,19 @@ def main():
     p.add_argument('output',type=Path)
     p=sub.add_parser('inspect')
     p.add_argument('backup',type=Path)
-    for op in ('status','install','verify','switch','recover','benchmark','restart','panel','gpu'):
+    for op in ('status','install','verify','switch','recover','benchmark','restart','panel','gpu','migrate'):
         p=sub.add_parser(op)
         p.add_argument('--serial',required=True,type=str.upper)
         if op=='gpu':
+            p.add_argument('--link',action='store_true',help='include v2 link counters')
             p.add_argument('--mode',choices=['cpu','check','auto'],default='auto')
             p.add_argument('--detail',choices=['high','low'],default='high')
             p.add_argument('--route',choices=['busy','quiet'],default='busy')
             p.add_argument('--music',action='store_true')
             p.add_argument('--status',action='store_true')
+        if op=='migrate':
+            p.add_argument('package',type=Path)
+            p.add_argument('--resume-from',type=Path)
         if op=='switch':
             p.add_argument('target',choices=['doom','openscope'])
         if op=='recover':
@@ -305,6 +405,11 @@ def main():
     name,stamp,game=connect(args.serial)
     with cdc.open_port(name) as port:
         port.timeout=3 if op in ('install','switch','recover') else 1
+        if op=='migrate':
+            require(game,'start on link guest')
+            port.timeout=3
+            migrate(port,args.serial,stamp,args.package.read_bytes(),args.resume_from)
+            return
         if op=='status':
             print(line(port,'fwstat',b'cache:').decode())
             if game:
@@ -319,7 +424,8 @@ def main():
         if op=='gpu':
             require(game,'start on the GPU game title')
             def query(command, prefix):
-                reply=line(port,command,prefix,4).decode()
+                # Rebuilding the level cache can temporarily pause the shell.
+                reply=line(port,command,prefix,14 if command=='benchstat' else 4).decode()
                 print(reply,flush=True)
                 return dict(pair.split('=') for pair in reply.split())
             initial=query('gpu',b'gpu=')
@@ -344,6 +450,8 @@ def main():
                 stats=query('gpu',b'gpu=')
                 query('perf',b'dma=')
                 query('profile',b'other=')
+                if args.link:
+                    query('link',b'link=')
                 require(int(v['ticks'])>=245 and int(v['ms'])>0 and int(v['frames'])>0
                         and int(v['low'])==low and int(v['sfx'])==15
                         and int(v['music'])==15*args.music, 'incomplete or mismatched run')

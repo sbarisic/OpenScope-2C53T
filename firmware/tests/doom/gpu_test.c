@@ -69,6 +69,15 @@ int main(void)
         }
     }
     assert(!gpu_draw(GPU_POST,dst,src,map,3,0,1u<<25,2));
+    // A one-byte post must never validate an older, longer slot tail.
+    memset(src,71,128);
+    for(unsigned i=0;i<256;i++) map[i]=i;
+    assert(gpu_draw(GPU_POST,dst,src,map,1,0,1u<<25,1));
+    gpu_sync();
+    memset(src+1,0,127);
+    assert(gpu_draw(GPU_POST,dst,src,map,128,0,1u<<25,128));
+    gpu_sync();
+    assert(dst[0]==71 && dst[320]==0 && dst[127*320]==0 && !gpu_error);
     gpu_mode(1);
     gpu_begin();
     assert(gpu_draw(GPU_WALL,dst,src,map,128,0,1u<<25,128));

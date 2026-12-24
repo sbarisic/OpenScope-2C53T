@@ -1,6 +1,10 @@
 #ifdef DOOM_GPU
 #include "gpu.h"
 #include "gpu_bus.h"
+#ifdef DOOM_LINK
+#include "packed_game.h"
+extern unsigned game_flat_offset(void);
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -15,6 +19,7 @@ static struct {
 static uint8_t maps[8][256], columns[8][128];
 static unsigned map_count, next_map, col_count, next_col;
 static const uint8_t *map_tags[8];
+static uint8_t column_length[8];
 static bool resident[8];
 
 // Share the MCU light cache with the accelerator. Only immutable WAD
@@ -35,6 +40,11 @@ static const uint8_t *flat;
 static unsigned mode=1, ready, pixels[3], local[3], replayed, rejected, allowance;
 static unsigned cost[3][4], gap[3][4], cpu_cost[3][4], last_end, last_kind, last_bucket;
 static unsigned sample_start, frame_start, calibrated, pilots, last_gpu[3][4];
+#ifdef DOOM_LINK
+// Re-evaluate the cost of rejected work once per short run of similar
+// primitives. Do not suppress a pilot, a chain, or a cache-hot winner.
+static uint8_t defer[3][4];
+#endif
 static unsigned bucket(unsigned n) { return n<32?0:n<80?1:n<144?2:3; }
 
 void gpu_boot(void)
@@ -43,6 +53,17 @@ void gpu_boot(void)
     gpu_error=gpu_bus_init();
     ready=!gpu_error;
 }
+
+#ifdef DOOM_LINK
+// Exercise the exact fallback path from an idle title without persisting
+// a clock preference. A normal boot always retries the primary image.
+bool gpu_test_slow(void)
+{
+    if(!ready || gpu_rate!=100 || pending.n) return false;
+    gpu_request_slow(99);
+    return true;
+}
+#endif
 
 static unsigned sample(unsigned k,uint32_t p)
 {
@@ -72,12 +93,9 @@ void gpu_local_end(void)
     last_end=now;
 }
 
-void gpu_sync(void)
+static void finish(const uint8_t *out,unsigned before)
 {
-    if (!pending.n) return;
     unsigned n=pending.n,k=pending.kind,stride=k==GPU_FLAT?1:320;
-    unsigned before=gpu_cycles();
-    const uint8_t *out=gpu_receive();
     uint32_t p=pending.pos;
     // In diagnostic mode independently validate every returned palette
     // index, before touching the destination, including masked runs.
@@ -111,6 +129,29 @@ void gpu_sync(void)
     pending.n=0;
 }
 
+void gpu_sync(void)
+{
+    if (!pending.n) return;
+    unsigned start=gpu_cycles();
+    finish(gpu_receive(),start);
+}
+
+// At most one outstanding result. A new accepted request takes ownership
+// only after the preceding reply has been validated and scattered. On a
+// bad reply the preceding draw is replayed, the new one runs locally.
+static bool issue(uint8_t op,unsigned slot,uint32_t p,uint32_t step,const uint8_t *src,unsigned n)
+{
+#ifdef DOOM_LINK
+    if(pending.n) {
+        unsigned start=gpu_cycles();
+        const uint8_t *previous=gpu_pair(op,slot,p,step,src,n);
+        finish(previous,start);
+        return ready!=0;
+    }
+#endif
+    return gpu_send(op,slot,p,step,src,n);
+}
+
 void gpu_begin(void)
 {
     gpu_sync();
@@ -127,15 +168,22 @@ void gpu_plane(void)
 
 static bool load(unsigned op,unsigned slot,const uint8_t *src,unsigned n)
 {
-    if (gpu_send(op,slot,0,0,src,n) && gpu_receive()) return true;
+    if (issue(op,slot,0,0,src,n) && gpu_receive()) return true;
     retire(9);
     return false;
 }
 
-bool gpu_draw(unsigned k,uint8_t *dst,const uint8_t *src,const uint8_t *map,
+#ifdef DOOM_LINK
+// Keep the full scheduler's register saves and stack frame off the
+// frequent early exits for short draws and recently measured misses.
+__attribute__((noinline,noclone))
+#endif
+static bool try_draw(unsigned k,uint8_t *dst,const uint8_t *src,const uint8_t *map,
               unsigned n,uint32_t p,uint32_t step,unsigned available)
 {
+#ifndef DOOM_LINK
     gpu_sync();
+#endif
     sample_start=0;
     if (!ready || !mode || !n || n>(k==GPU_FLAT?320:168)) return false;
     // Short draws cannot amortize a packet, even with full bus overlap.
@@ -162,6 +210,11 @@ bool gpu_draw(unsigned k,uint8_t *dst,const uint8_t *src,const uint8_t *map,
     if (!cpu) cpu=n*(plane?13:10)+60;
     unsigned wire=1920/gpu_mhz;
     unsigned floor=wire*(n+18);
+#ifdef DOOM_LINK
+    // Optimistic lower bound. After the first sample, charge the observed
+    // total including polling, overlap, and validation, even for flat runs.
+    floor=wire*(28+(n+7)/8+1);
+#endif
     unsigned setup=360+5*n;
     unsigned overlap=gap[k][b];
     if (overlap>floor) overlap=floor;
@@ -177,7 +230,7 @@ bool gpu_draw(unsigned k,uint8_t *dst,const uint8_t *src,const uint8_t *map,
     unsigned m=0,c=0;
     while (m<map_count && maps[m]!=map && memcmp(maps[m],map,256)) m++;
     if (!plane)
-        while (c<col_count && memcmp(columns[c],src,length)) c++;
+        while (c<col_count && (column_length[c]<length || memcmp(columns[c],src,length))) c++;
     unsigned missed=(m==map_count || !resident[m]?274:0)+(plane?(flat!=src?4384:0):(c==col_count?length+18:0));
     if (mode==1 && !learn) {
         unsigned measured=cost[k][b];
@@ -194,6 +247,8 @@ bool gpu_draw(unsigned k,uint8_t *dst,const uint8_t *src,const uint8_t *map,
     }
     if (m==map_count) {
         m=next_map++&7;
+        if(pending.n && pending.light==maps[m]) gpu_sync();
+        if(!ready) return false;
         map_tags[m]=NULL;
         resident[m]=false;
         memcpy(maps[m],map,256);
@@ -205,23 +260,32 @@ bool gpu_draw(unsigned k,uint8_t *dst,const uint8_t *src,const uint8_t *map,
     }
     if (plane && flat!=src) {
         col_count=next_col=0;
-        for (unsigned i=0;i<4096;i+=256)
+#ifdef DOOM_LINK
+        unsigned position=packed_active()?game_flat_offset():0;
+#endif
+        for (unsigned i=0;i<4096;i+=256) {
+#ifdef DOOM_LINK
+            packed_flat(position?position+i:0);
+#endif
             if (!load(TEXTURE,i,src+i,256)) return false;
+        }
         flat=src;
     } else if (!plane && c==col_count) {
         flat=NULL;
         c=next_col++&7;
-        // Initialize the unused tail too, so comparing a later longer
-        // column cannot produce a cache hit on uninitialized FPGA bytes.
+        if(pending.n && pending.tex==columns[c]) gpu_sync();
+        if(!ready) return false;
+        // A short sprite post only uploads its valid prefix. The length
+        // tag prevents later longer columns from matching a stale tail.
         memcpy(columns[c],src,length);
-        memset(columns[c]+length,0,128-length);
-        if (!load(TEXTURE,c*128,columns[c],128)) return false;
+        if (!load(TEXTURE,c*128,columns[c],length)) return false;
+        column_length[c]=length;
         if (col_count<8) col_count++;
     }
     if (learn) { calibrated|=1u<<k; pilots++; }
     last_gpu[k][b]=1;
     start=gpu_cycles();
-    if (!gpu_send(plane?SPAN:COLUMN,(m<<12)|(c<<7),p,step,NULL,n)) {
+    if (!issue(plane?SPAN:COLUMN,(m<<12)|(c<<7),p,step,NULL,n)) {
         retire(10);
         return false;
     }
@@ -230,10 +294,40 @@ bool gpu_draw(unsigned k,uint8_t *dst,const uint8_t *src,const uint8_t *map,
     local[k]-=n;
     return true;
 }
+bool gpu_draw(unsigned k,uint8_t *dst,const uint8_t *src,const uint8_t *map,
+              unsigned n,uint32_t p,uint32_t step,unsigned available)
+{
+#ifdef DOOM_LINK
+    unsigned b=bucket(n);
+    if(!pending.n && mode==1 && ready && n && n<=(k==GPU_FLAT?320u:168u)) {
+        if(n<45 || (defer[k][b] && (calibrated&(1u<<k)))) {
+            if(n>=45) defer[k][b]--;
+            local[k]+=n;
+            sample_start=last_end=0;
+            return false;
+        }
+    }
+#endif
+    if(try_draw(k,dst,src,map,n,p,step,available)) return true;
+#ifdef DOOM_LINK
+    if(sample_start && mode==1 && (calibrated&(1u<<k))) defer[k][b]=15;
+#endif
+    gpu_sync();
+    if(sample_start) sample_start=gpu_cycles();
+    return false;
+}
 void gpu_mode(unsigned m)
 {
     gpu_sync();
     mode=m;
+#ifdef DOOM_LINK
+    gpu_overlap=gpu_forwarded=gpu_pairs=gpu_saved=gpu_polls=calibrated=0;
+    memset(defer,0,sizeof defer);
+    memset(cost,0,sizeof cost);
+    memset(cpu_cost,0,sizeof cpu_cost);
+    memset(gap,0,sizeof gap);
+    memset(last_gpu,0,sizeof last_gpu);
+#endif
     gpu_bytes=gpu_wait=replayed=rejected=pilots=0;
     memset(pixels,0,sizeof pixels);
     memset(local,0,sizeof local);
@@ -262,6 +356,12 @@ void gpu_profile(unsigned next)
 }
 void gpu_profile_start(void)
 {
+#ifdef DOOM_LINK
+    gpu_sync();
+    gpu_overlap=gpu_forwarded=gpu_pairs=gpu_saved=gpu_polls=gpu_bytes=gpu_wait=replayed=rejected=pilots=0;
+    memset(pixels,0,sizeof pixels);
+    memset(local,0,sizeof local);
+#endif
     memset(totals,0,sizeof totals);
     mark=gpu_cycles();
     flash_mark=wad_cycles;

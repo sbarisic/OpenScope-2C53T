@@ -553,12 +553,44 @@ flash_fs_error_t flash_fs_raw_read_jedec(uint8_t *manufacturer,
 static uint8_t dummy_tx=0xff;
 static bool wad_dma;
 unsigned wad_reads,wad_bytes,wad_cycles,wad_hits;
-static struct { uint32_t address,len; uint8_t data[128]; } wad_cache[16];
+#ifdef DOOM_LINK
+#include "wad_cache.h"
+static wad_cache_t wad_cache;
+static inline void wad_store(uint32_t address,const void *src,unsigned length)
+{
+    wad_fill(&wad_cache,address,src,length);
+}
+#else
+// A 16-byte tier keeps short repeating wall strips from displacing
+// full columns. The low 24 address bits and the length form an exact tag.
+static struct { uint32_t tag; uint8_t data[128]; } wad_cache[16];
+static struct { uint32_t tag; uint8_t data[16]; } wad_small[64];
 
+static inline unsigned wad_index(uint32_t address,unsigned length)
+{
+    return (address*0x9e3779b9u)>>(length<=16?26:28);
+}
+static inline void wad_store(uint32_t address,const void *src,unsigned length)
+{
+    unsigned i=wad_index(address,length);
+    uint32_t tag=address|(length<<24);
+    if(length<=16) {
+        memcpy(wad_small[i].data,src,length);
+        wad_small[i].tag=tag;
+    } else {
+        memcpy(wad_cache[i].data,src,length);
+        wad_cache[i].tag=tag;
+    }
+}
+
+#endif
 bool wad_accelerate(bool enable)
 {
     wad_dma=false;
-    memset(wad_cache,0,sizeof wad_cache);
+    memset(&wad_cache,0,sizeof wad_cache);
+#ifndef DOOM_LINK
+    memset(wad_small,0,sizeof wad_small);
+#endif
     if (!enable) return false;
     crm_periph_clock_enable(CRM_DMA1_PERIPH_CLOCK,TRUE);
     if ((DMA1_CHANNEL1->ctrl|DMA1_CHANNEL2->ctrl|WRX->ctrl|WTX->ctrl|
@@ -575,6 +607,10 @@ bool wad_enabled(void) { return wad_dma; }
 
 static bool defer_column;
 static struct { uint8_t *out; uint32_t addr,len,saved; } column_dma;
+#include "packed_game.h"
+// Only direct data may be deferred. Page indexes and compressed reads
+// must complete before the decoder consumes them.
+__attribute__((section(".text.fast.wad")))
 void wad_prefetch(void) { defer_column=true; }
 
 __attribute__((section(".text.fast.wad")))
@@ -603,7 +639,7 @@ static bool wad_wait(void)
            !(SPI_FLASH_SPI->sts&(1u<<6));
 }
 
-// Only a one-sided wall has two independent, alternating source buffers.
+// One-sided walls and the link guest's sprite loops alternate two buffers.
 // The caller starts column N+1, draws N, then fences before reusing either.
 // Charge setup and uncovered wait time only. SPI3 uses different channels.
 __attribute__((section(".text.fast.wad")))
@@ -619,11 +655,7 @@ bool wad_finish_column(void)
     SPI_FLASH_SPI->ctrl1=column_dma.saved;
     __DSB();
     if (ok) {
-        uint32_t a=column_dma.addr;
-        unsigned index=(a^(a>>8))%16;
-        memcpy(wad_cache[index].data,column_dma.out,column_dma.len);
-        wad_cache[index].address=a;
-        wad_cache[index].len=column_dma.len;
+        wad_store(column_dma.addr,column_dma.out,column_dma.len);
     } else spi_timeout=true;
     column_dma.len=0;
     wad_cycles+=DWT->CYCCNT-started;
@@ -661,11 +693,19 @@ flash_fs_error_t flash_fs_raw_read_bytes(uint32_t addr, void *buf, uint32_t len)
     if (game_fast_reads && addr >= 0x340000 && addr < 0xc00000 && len <= 0xc00000-addr) {
 #ifdef DOOM_GPU
         uint32_t started=DWT->CYCCNT;
-        unsigned index=((addr^(addr>>8))%16), original=len;
-        if (wad_dma && len<=128 && wad_cache[index].address==addr && wad_cache[index].len==len) {
-            memcpy(out,wad_cache[index].data,len);
-            wad_hits++;
-            return FLASH_FS_OK;
+        unsigned original=len;
+        if (wad_dma && len<=128) {
+#ifdef DOOM_LINK
+            if (wad_cached(&wad_cache,addr,out,len)) {
+#else
+            unsigned i=wad_index(addr,len);
+            unsigned tag=len<=16?wad_small[i].tag:wad_cache[i].tag;
+            if (tag==(addr|(len<<24))) {
+                memcpy(out,len<=16?wad_small[i].data:wad_cache[i].data,len);
+#endif
+                wad_hits++;
+                return FLASH_FS_OK;
+            }
         }
         wad_bytes+=len; wad_reads++;
         bool fast=wad_dma;
@@ -685,7 +725,7 @@ flash_fs_error_t flash_fs_raw_read_bytes(uint32_t addr, void *buf, uint32_t len)
             flash_fs_raw_spi_xfer(0xff);
             if (len>=12 && len<=65535 && !spi_timeout) {
                 wad_transfer(out,len);
-                if (defer_column && len<=128) {
+                if (defer_column && len<=128 && packed_direct(addr)) {
                     column_dma.out=out;
                     column_dma.addr=addr;
                     column_dma.len=len;
@@ -713,9 +753,7 @@ flash_fs_error_t flash_fs_raw_read_bytes(uint32_t addr, void *buf, uint32_t len)
         __DSB();
 #ifdef DOOM_GPU
         if (fast && !spi_timeout && original<=128) {
-            memcpy(wad_cache[index].data,buf,original);
-            wad_cache[index].address=addr;
-            wad_cache[index].len=original;
+            wad_store(addr,buf,original);
         }
         wad_cycles+=DWT->CYCCNT-started;
 #endif

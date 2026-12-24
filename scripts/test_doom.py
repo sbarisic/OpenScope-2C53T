@@ -1,5 +1,8 @@
 """Exercise the host-side installer with synthetic data only."""
+import hashlib
+from pathlib import Path
 import struct
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -7,6 +10,33 @@ import doom
 
 
 class InstallerTests(unittest.TestCase):
+    def test_incremental_backup_refreshes_crc_protected_headers(self):
+        def header(value):
+            body = struct.pack('<7I', value, 0, 0, 0, 0, 0, 0)
+            return body + struct.pack('<I', doom.CRC(body))
+        old = bytearray(1 << 24)
+        new = bytearray(old)
+        for start in [doom.GAME, doom.STATE, *doom.SLOTS.values()]:
+            old[start:start+32] = header(1)
+            new[start:start+32] = header(2)
+        self.assertEqual(doom.CRC(old), doom.CRC(new))
+        new[doom.GAME+0x40000] = 3
+        new[doom.GAME+0x80000] = 4
+        def read_crc(port, command, *args):
+            _, start, n = command.split()
+            chunk = new[int(start):int(start)+int(n)]
+            return f'CRC {doom.CRC(chunk):08X}'.encode()
+        with tempfile.TemporaryDirectory() as home, patch.object(Path, 'home', return_value=Path(home)):
+            path = Path.home()/'OpenScope-backups'/'test'
+            path.mkdir(parents=True)
+            (path/(hashlib.sha256(old).hexdigest()+'.bin')).write_bytes(old)
+            package = new[doom.GAME:doom.GAME+0xc0000]
+            package[0x80000] = 5
+            with patch.object(doom,'line',read_crc), patch.object(doom,'dump',
+                    lambda port, a, n: new[a:a+n]):
+                actual = doom.backup(None,'test',incremental=True,package=package)
+                self.assertEqual(actual, new)
+
     def test_bad_layouts(self):
         image = bytearray(b'\xff' * (1 << 24))
         image[0x200000:0x209000] = bytes(9*4096)

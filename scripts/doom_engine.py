@@ -28,9 +28,45 @@ def adapt(path, s):
         s = s[:i] + new + s[s.index(end, i):]
 
     name = path.name
+    if name == "opl2.c":
+        # All twelve octaves in the pinned OPL exponential table are
+        # exact shifts. Verify the identity at build time, then fit both
+        # hot tables in the zero-wait flash window on the link guest.
+        start = s.index("static const uint16_t longExpTable[] =")
+        table = s[start:s.index("};",start)+2]
+        body = re.sub(r"/\*.*?\*/|//[^\n]*", "", table, flags=re.S)
+        values = [int(x,0) for x in re.findall(r"0x[0-9a-fA-F]+|\d+",body.split("{")[1])]
+        if len(values)!=3072 or any(v != values[i&255] >> (i>>8) for i,v in enumerate(values)):
+            raise ValueError(f"{path}: unexpected exponential table")
+        replace(table, """#ifdef DOOM_LINK
+static const uint16_t expBase[256] __attribute__((section(".text.fast.oplexp"))) = {
+""" + ",".join(map(str,values[:256])) + """
+};
+#define EXP_COUNT 3072u
+#define EXP_VALUE(x) (expBase[(x)&255] >> ((x)>>8))
+#else
+""" + table + """
+#define EXP_COUNT (sizeof(longExpTable)/sizeof(longExpTable[0]))
+#define EXP_VALUE(x) longExpTable[x]
+#endif""")
+        i=s.index('#define EXP_VALUE(x) longExpTable[x]')
+        tail=s[i:]
+        if tail.count('longExpTable[level]')!=3:
+            raise ValueError(f"{path}: changed OPL lookup sites")
+        s=s[:i]+tail.replace('sizeof(longExpTable)/sizeof(longExpTable[0])','EXP_COUNT').replace(
+            'longExpTable[level]','EXP_VALUE(level)')
+        for symbol in ('logsinrom[512]','waveMult[4][4]'):
+            replace(symbol+' =',symbol+"""
+#ifdef DOOM_LINK
+__attribute__((section(".text.fast.opl")))
+#endif
+=""")
     if name in ("extMemory.h", "doom_iwad.c"):
         s = s.replace("flash_fs_raw_read_bytes_direct", "flash_fs_raw_read_bytes")
     if name == "doom_iwad.c":
+        s='#include "packed_game.h"\n'+s
+        replace("    if (!fat12_mapped) {\n        return flash_fs_raw_read_bytes(",
+                "    if (!fat12_mapped) {\n        if (packed_active()) return packed_read(offset,dest,length);\n        return flash_fs_raw_read_bytes(")
         replace('#pragma GCC optimize ("-O0")', '')
     if name == "i_memory.h":
         replace("(512 * 1024)", "(510 * 1024)")
@@ -82,7 +118,87 @@ def adapt(path, s):
         replace("            R_RenderPlayerView(&_g->players[_g->displayplayer]);",
                 "        {\n            gpu_profile(4);\n            gpu_begin();\n            R_RenderPlayerView(&_g->players[_g->displayplayer]);\n"
                 "            gpu_sync();\n            gpu_profile(7);\n            game_double(_g->screens[0].data);\n        }")
+    if name == "p_setup.c":
+        # The level cache is shared with geometry and flats. Keep the
+        # engine's original fit checks and reservations. Reuse its flags
+        # as saturating scores once the animation and switch pass is done.
+        order = """    for (int i = 0; i < _g->numtextures; i++)
+    {
+        if (texMustBeLoaded[i])
+        {
+            R_GetTexture(i, true, &size);
+        }
+    }"""
+        replace(order, """#ifdef DOOM_LINK
+    // Count each use plus one point per 128 units of wall length.
+    // Long walls cover many columns even with very few sidedefs.
+    for (int j=0; j<_g->numlines; ++j) {
+        const line_t *line=_g->lines+j;
+        int dx=line->dx/FRACUNIT, dy=line->dy/FRACUNIT;
+        unsigned weight=1+((dx<0?-dx:dx)+(dy<0?-dy:dy))/128;
+        for (int k=0; k<2; ++k) {
+            unsigned index=line->sidenum[k];
+            if(index>=(unsigned)_g->numsides) continue;
+            const side_t *side=_g->sides+index;
+            int ids[3]={side->midtexture,side->toptexture,side->bottomtexture};
+            for(int p=0; p<3; ++p) {
+                int id=ids[p];
+                if(id>0 && id<_g->numtextures && texMustBeLoaded[id]) {
+                    unsigned score=texMustBeLoaded[id]+weight;
+                    texMustBeLoaded[id]=score<255 ? score : 255;
+                }
+            }
+        }
+    }
+    for (;;) {
+        int best=-1;
+        for(int j=0; j<_g->numtextures; ++j)
+            if(texMustBeLoaded[j] && (best<0 || texMustBeLoaded[j]>texMustBeLoaded[best]))
+                best=j;
+        if(best<0) break;
+        texMustBeLoaded[best]=0;
+        R_GetTexture(best,true,&size);
+    }
+#else
+""" + order + "\n#endif")
     if name == "r_fast_stuff.c":
+        # A converted texture has exactly one patch. Its descriptor and
+        # the immutable colormap base live in slow flash. Snapshot them
+        # once per segment instead of rereading them for every column.
+        mid = "      const texture_t *tex = R_GetOrLoadTexture(midtexture);"
+        replace("\n"+mid, """
+#ifdef DOOM_LINK
+      const texture_t middle = *R_GetOrLoadTexture(midtexture);
+      const texture_t *tex = &middle;
+#else
+""" + mid + "\n#endif")
+        tiers = "        texture_t *toptex = toptex, *bottex = bottex;"
+        replace(tiers, """#ifdef DOOM_LINK
+        texture_t upper={0}, lower={0};
+#endif
+""" + tiers)
+        for side, local, tex in [('top','upper','top'),('bot','lower','bottom')]:
+            orig = f"            {side}tex = (texture_t*) R_GetOrLoadTexture({tex}texture);"
+            replace(orig, f"""#ifdef DOOM_LINK
+            {local} = *R_GetOrLoadTexture({tex}texture);
+            {side}tex = &{local};
+#else
+{orig}
+#endif""")
+        anchor = "    fixed_t texturecolumn = 0;   // shut up compiler warning"
+        replace(anchor, anchor+"""
+#ifdef DOOM_LINK
+    byte *const wall_light = p_wad_immutable_flash_data->colormaps;
+#endif""")
+        for target in ('dcvars.colormap', 'nextColorMap'):
+            rhs = '256 * scalelight[walllights][index];'
+            orig = f"                {target} = p_wad_immutable_flash_data->colormaps + {rhs}"
+            replace("\n"+orig, f"""
+#ifdef DOOM_LINK
+                {target} = wall_light + {rhs}
+#else
+{orig}
+#endif""")
         head = "static void R_DrawColumn(const draw_column_vars_t *dcvars)\n{"
         replace(head,head+"\n    if (low_detail && (dcvars->x & 1)) return;")
         replace("    R_DrawPlanes();","    gpu_sync();\n    gpu_profile(5);\n    R_DrawPlanes();")
@@ -93,6 +209,18 @@ def adapt(path, s):
           if (!wad_finish_column()) game_fail("Texture DMA");
 #endif
           dcvars.source = nextColumnDataPtr;""")
+        # The sprite loops alternate two buffers. Start loading the next
+        # post before drawing the current one and fence before the swap.
+        for spacing in ('1 -bufferNumber', '1 - bufferNumber'):
+            read = ('column[1 - bufferNumber] = getColumnDataNonBlocking(patch, colindex, '
+                    '&columnBuffer[' + spacing + ']);')
+            replace(read, '\n#ifdef DOOM_LINK\n                wad_prefetch();\n#endif\n                '+read)
+        swap = 'bufferNumber = 1 - bufferNumber;'
+        i = s.index('FASTFUN static void R_DrawVisSprite(')
+        j = s.index('FASTFUN static inline column_t* R_GetColumn(',i)
+        if s[i:j].count(swap) != 2:
+            raise ValueError('unexpected sprite buffer swaps')
+        s=s[:i]+s[i:j].replace(swap,'\n#ifdef DOOM_LINK\n                if (!wad_finish_column()) game_fail("Sprite DMA");\n#endif\n                '+swap)+s[j:]
         # Optimize both column and span lighting. Keep the CPU-only
         # integration identical to the original single-map path.
         for var in ("dcvars","dsvars"):
@@ -100,14 +228,33 @@ def adapt(path, s):
             if s.count(old)!=(2 if var=="dcvars" else 1):
                 raise ValueError("unexpected colormap sites")
             s=s.replace(old,f"#ifdef DOOM_GPU\n    colormap = gpu_light({var}->colormap);\n#elif CACHE_ALL_COLORMAP_TO_RAM\n    colormap = {var}->colormap;")
-        replace("            planeheight = D_abs", """#ifdef DOOM_GPU
+        replace("            planeheight = D_abs", """#ifdef DOOM_LINK
+            current_flat_lump=_g->firstflat + flattranslation[pl->picnum] + pl->picnum;
+            // A sliver behind a door can cost more to stage than to
+            // draw directly. Stop counting once copying is worthwhile.
+            unsigned visible=0;
+            for (int col=pl->minx;col<=getVisplaneMaxx(pl) && visible<512;col++) {
+                unsigned t=pl->top[col], b=pl->bottom[col];
+                if (t!=255 && b>=t) visible+=b-t+1;
+            }
+            if (visible>=512) dsvars.source = gpu_flat_copy(dsvars.source);
+#elif defined(DOOM_GPU)
             dsvars.source = gpu_flat_copy(dsvars.source);
 #endif
             planeheight = D_abs""")
         # Pass actual post/texture lengths. No pointer to a temporary
         # column or its cached light table survives the next draw call.
         helper = """
-static inline void gpu_column(const draw_column_vars_t *v, unsigned length, int post)
+#ifdef DOOM_LINK
+static int current_flat_lump;
+unsigned game_flat_offset(void)
+{
+    filelump_t f;
+    getFileLumpByNum(current_flat_lump,&f);
+    return f.size==4096 ? (unsigned)f.filepos : 0;
+}
+#endif
+static __attribute__((noinline,noclone)) void gpu_column(const draw_column_vars_t *v, unsigned length, int post)
 {
 #ifdef DOOM_GPU
     if (low_detail && (v->x&1)) return;
@@ -117,18 +264,68 @@ static inline void gpu_column(const draw_column_vars_t *v, unsigned length, int 
     unsigned pos=((unsigned)v->texturemid+(unsigned)(v->yl-centery)*v->iscale)<<COLEXTRABITS;
     byte *dst=(byte *)drawvars.byte_topleft + ScreenYToOffset(v->yl) + v->x;
     const byte *light=gpu_light(v->colormap);
+    // Rounding can put the first sprite sample just below zero or
+    // the last wall sample one past a short column. Never fetch the
+    // neighbouring column or the uninitialized tail of the DMA buffer.
+    if (!length) return;
+    if (length<128 && (uint64_t)pos+(uint64_t)(count-1)*step >= ((uint64_t)length<<25)) {
+        gpu_sync();
+        for (int i=0;i<count;i++,pos+=step) {
+            unsigned index=pos>>25;
+            if(index>=length) index=index==127 ? 0 : length-1;
+            dst[320*i]=light[v->source[index]];
+        }
+        return;
+    }
     if (gpu_draw(post?GPU_POST:GPU_WALL,dst,v->source,light,count,pos,step,length)) return;
-    if (count>=48 && length>=128 && (uintptr_t)v->source>=0x08080000 &&
-        (uintptr_t)v->source<=0x080ff780) {
-        byte copy[128] __attribute__((aligned(4)));
-        memcpy(copy,v->source,128);
+    // Read aligned words, even for the common 133-byte patch stride.
+    // Copy only the words intersecting the visible range when it never wraps.
+    uintptr_t addr=(uintptr_t)v->source;
+    uint32_t copy[33];
+#ifdef DOOM_LINK
+    const byte *src=v->source;
+#endif
+#ifdef DOOM_LINK
+    // At high magnification even a short run reuses a flash word.
+    int stage=count>=16 || (count>=5 && step<(2u<<25));
+#else
+    int stage=count>=16;
+#endif
+    if (stage && addr>=0x08080000 && addr<=0x080ff780) {
+        unsigned bias=addr&3;
+        const uint32_t *from=(const uint32_t *)(addr-bias);
+        uint64_t last=(uint64_t)pos+(uint64_t)(count-1)*step;
+        unsigned first=last>UINT32_MAX ? 0 : (bias+(pos>>25))/4;
+        unsigned end=last>UINT32_MAX ? (bias+131)/4 : (bias+(last>>25))/4+1;
+        for(unsigned j=first;j<end;j++) copy[j]=from[j];
+#ifdef DOOM_LINK
+        src=(const byte *)copy+bias;
+#else
         draw_column_vars_t local=*v;
-        local.source=copy;
+        local.source=(const byte *)copy+bias;
         local.colormap=light;
         R_DrawColumn(&local);
         gpu_local_end();
         return;
+#endif
     }
+#ifdef DOOM_LINK
+    // Reuse the exact DDA state and light lookup offered to the GPU.
+    // Interleave independent loads to hide Cortex-M4 load/use stalls.
+    while (count>=4) {
+        unsigned a=src[pos>>25]; pos+=step;
+        unsigned b=src[pos>>25]; pos+=step;
+        unsigned c=src[pos>>25]; pos+=step;
+        unsigned d=src[pos>>25]; pos+=step;
+        dst[0]=light[a]; dst[320]=light[b];
+        dst[640]=light[c]; dst[960]=light[d];
+        count-=4;
+        if (count) dst+=1280;
+    }
+    for (int i=0;i<count;i++,pos+=step) dst[320*i]=light[src[pos>>25]];
+    gpu_local_end();
+    return;
+#endif
 #endif
     R_DrawColumn(v);
 #ifdef DOOM_GPU

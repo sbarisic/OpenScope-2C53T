@@ -11,6 +11,9 @@ bool wad_finish_column(void);
 void gpu_local_end(void);
 extern unsigned wad_bytes,wad_cycles,wad_hits,wad_reads;
 void gpu_boot(void);
+#ifdef DOOM_LINK
+bool gpu_test_slow(void);
+#endif
 void gpu_lcd_init(void);
 bool gpu_present(const uint8_t *,const uint16_t *,unsigned);
 void gpu_profile(unsigned section);

@@ -10,6 +10,7 @@ uint16_t game_buttons(bool in_menu);
 void game_video(void);
 void game_frame(void);
 bool game_benchmark(bool low);
+bool game_idle(void);
 bool game_benchmark_run(bool low,unsigned music,unsigned route);
 void game_lost_time(unsigned ms);
 void game_sample_frame(uint32_t now);

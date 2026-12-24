@@ -1,6 +1,7 @@
 /* Disposable memory only. Inject a torn operation at every metadata step. */
 #include "store.h"
 #include "store_host.h"
+#include "packed_game.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -39,7 +40,7 @@ static void check_unrelated(void) {
     }
 }
 int main(int argc,char **argv) {
-    assert(argc==3);
+    assert(argc==3 || argc==4);
     FILE *f=fopen(argv[1],"rb");
     assert(f && fread(before,1,sizeof before,f)==sizeof before);
     fclose(f);
@@ -95,6 +96,54 @@ int main(int argc,char **argv) {
     uint32_t prefs=42,read=0;
     assert(game_save_record(1,&prefs,4));
     assert(game_load_record(1,&read,4)&&read==prefs);
+    if(argc==4) {
+        static uint8_t packed[STATE-GAME];
+        FILE *g=fopen(argv[3],"rb");
+        assert(g);
+        unsigned m=fread(packed,1,sizeof packed,g);
+        assert(feof(g) && m>SECTOR);
+        fclose(g);
+        uint32_t sum=game_crc(0,packed,m);
+        assert(!game_replace(crc^1,m,sum));
+        assert(!game_replace(crc,STATE-GAME+1,sum));
+        memcpy(expected,chip,sizeof chip);
+        // Interrupt invalidation, erase, data, and publication in isolation.
+        // A torn final manifest must remain invisible, even after a reboot.
+        for(unsigned fault=1;fault<=4;fault++) {
+            memcpy(chip,expected,sizeof chip);
+            ops=0;
+            cut=fault<4?fault:2+2*((m+4095)/4096);
+            bool ok=game_replace(crc,m,sum);
+            for(unsigned off=0;ok && off<m;off+=SECTOR) {
+                unsigned len=m-off<SECTOR?m-off:SECTOR;
+                ok=game_chunk(off,packed+off,len,game_crc(0,packed+off,len));
+            }
+            assert((!ok || !game_commit()) && game_mount() && !game_check(&info,p));
+            assert(!memcmp(expected+STATE,chip+STATE,0x85000));
+        }
+        cut=0;
+        assert(game_replace(0,m,sum));
+        for(unsigned off=0;off<m;off+=SECTOR) {
+            unsigned len=m-off<SECTOR?m-off:SECTOR;
+            assert(game_resume(off,len,game_crc(0,packed+off,len)));
+        }
+        assert(game_commit() && game_check(&info,p) && info.crc==sum);
+        game_file_t logical;
+        assert(packed_open(info,&logical) && logical.size==n && logical.crc==crc);
+        game_identity(logical.crc);
+        assert(game_load_record(1,&read,4) && read==prefs);
+        for(unsigned i=0;i<n;i+=997) {
+            unsigned len=n-i<513?n-i:513;
+            assert(packed_read(i,p,len) && !memcmp(wad+i,p,len));
+        }
+        assert(!packed_read(n,p,1));
+        chip[GAME+m-1]^=1;
+        assert(!packed_open(info,&logical));
+        assert(!memcmp(expected+0xc86000,chip+0xc86000,sizeof chip-0xc86000));
+        memcpy(chip,expected,sizeof chip);
+        assert(game_check(&info,p));
+        puts("PASS interrupted replacement, resume, logical reads and identity");
+    }
     log_start();
     assert(log_push(wad,8192/2)&&log_push(wad+4096,80));
     assert(log_commit(wad+4176));

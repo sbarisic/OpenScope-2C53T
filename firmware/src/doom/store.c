@@ -3,6 +3,7 @@
  * need changing for this geometry. The second FAT sector must still match.
  * The 4 KiB scratch space belongs to the idle display during maintenance. */
 #include "store.h"
+#include "packed_game.h"
 #include <string.h>
 #ifndef STORE_HOST
 #include "flash_fs.h"
@@ -25,13 +26,21 @@ static const uint8_t file_name[] = "SCOPEE1 DAT";
 
 uint32_t game_crc(uint32_t crc, const void *buf, unsigned len) {
     const uint8_t *p = buf;
+    static const uint32_t table[16] = {
+        0,0x1db71064,0x3b6e20c8,0x26d930ac,0x76dc4190,0x6b6b51f4,0x4db26158,0x5005713c,
+        0xedb88320,0xf00f9344,0xd6d6a3e8,0xcb61b38c,0x9b64c2b0,0x86d3d2d4,0xa00ae278,0xbdbdf21c
+    };
     crc = ~crc;
     while (len--) {
         crc ^= *p++;
-        for (int i=0;i<8;i++) crc = (crc>>1) ^ (0xedb88320u & -(crc&1));
+        crc = (crc>>4) ^ table[crc&15];
+        crc = (crc>>4) ^ table[crc&15];
     }
     return ~crc;
 }
+#ifdef DOOM_GPU
+__attribute__((section(".text.fast.packed")))
+#endif
 bool game_get(uint32_t a, void *p, unsigned n) {
     return flash_fs_raw_read_bytes(a,p,n)==FLASH_FS_OK;
 }
@@ -173,12 +182,38 @@ static bool manifest(game_file_t *file) {
     *file=h.file;
     return true;
 }
+void game_identity(uint32_t crc) { identity=crc; }
+static bool replacing;
 bool game_begin(uint32_t length,uint32_t crc) {
+    replacing=false;
     game_file_t prev;
     transfer.size=0;
     if(!mounted||manifest(&prev)||length<12||length>STATE-GAME||!game_erase(HEADER)) return false;
     transfer=(game_file_t){length,crc};
     received=rolling=0;
+    return true;
+}
+// A distinct maintenance verb is needed to invalidate a committed game.
+// Never touch FAT, save banks, journal, or preferences during replacement.
+bool game_replace(uint32_t old_crc,uint32_t size,uint32_t crc) {
+    game_file_t old;
+    transfer.size=0;
+    if(size<32 || size>STATE-GAME || !game_mount()) return false;
+    if(manifest(&old) ? old.crc!=old_crc : old_crc!=0) return false;
+    if(!game_erase(HEADER)) return false;
+    replacing=true;
+    transfer=(game_file_t){size,crc};
+    received=rolling=0;
+    return true;
+}
+bool game_resume(unsigned off,unsigned n,uint32_t crc) {
+    if(!mounted || !replacing || !transfer.size || off!=received || !n ||
+       off%SECTOR || n>SECTOR || n>transfer.size-received ||
+       (n!=SECTOR && n!=transfer.size-received) ||
+       !game_get(GAME+off,doom_framebuffer,n) || game_crc(0,doom_framebuffer,n)!=crc)
+        return false;
+    rolling=game_crc(rolling,doom_framebuffer,n);
+    received+=n;
     return true;
 }
 bool game_chunk(uint32_t off,const uint8_t *p,unsigned n,uint32_t crc) {
@@ -192,6 +227,18 @@ bool game_chunk(uint32_t off,const uint8_t *p,unsigned n,uint32_t crc) {
 }
 bool game_commit(void) {
     if(!transfer.size||received!=transfer.size||rolling!=transfer.crc) return false;
+    if(replacing) {
+        game_file_t logical;
+        uint32_t sum=0;
+        for(unsigned i=0;i<transfer.size;i+=SECTOR) {
+            unsigned n=transfer.size-i;
+            if(n>SECTOR) n=SECTOR;
+            if(!game_get(GAME+i,doom_framebuffer,n)) return false;
+            sum=game_crc(sum,doom_framebuffer,n);
+            watchdog_feed();
+        }
+        if(sum!=transfer.crc || !packed_open(transfer,&logical)) return false;
+    }
     manifest_t h={MAGIC,transfer,0};
     h.check=game_crc(0,&h,12);
     transfer.size=0;

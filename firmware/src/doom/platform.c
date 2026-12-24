@@ -1,4 +1,6 @@
 #include "platform.h"
+#include "packed_game.h"
+#include "gpu_bus.h"
 #include "gpu.h"
 #include "at32f403a_407.h"
 #include "at32f403a_407_clock.h"
@@ -174,7 +176,15 @@ void game_service(void) {
 }
 
 static void reply(const char *text) {
-    usb_debug_raw_write((const uint8_t *)text,strlen(text));
+    size_t n=strlen(text);
+    // End ASCII replies with a short CDC packet. Preserve every byte
+    // of the line, including headers followed by binary dump data.
+    if(n && !(n%64)) {
+        usb_debug_raw_write((const uint8_t *)text,n-1);
+        text+=n-1;
+        n=1;
+    }
+    usb_debug_raw_write((const uint8_t *)text,n);
 }
 static void status(void) {
     char msg[186];
@@ -186,6 +196,24 @@ static void status(void) {
 static void dispatch(char *line) {
     char msg[256],end;
 #ifdef DOOM_GPU
+#ifdef DOOM_LINK
+    if (!strcmp(line,"gpu slow")) {
+        if(!in_shell && frames && game_idle() && gpu_test_slow()) {
+            reply("OK reboot\r\n");
+            vTaskDelay(100);
+            NVIC_SystemReset();
+        }
+        reply("ERR slow\r\n");
+        return;
+    }
+    if (!strcmp(line,"link")) {
+        snprintf(msg,sizeof msg,"link=2 render=%u fallback=%u pairs=%u saved=%u polls=%u packed=%u deciMHz=%u first=%u detail=%08lX prior=%08lX overlap=%u forwarded=%u hwcrc=%u\r\n",
+            gpu_rate,gpu_fallback,gpu_pairs,gpu_saved,gpu_polls,packed_active(),gpu_measured,gpu_first_rate,
+            (unsigned long)gpu_fault_detail,(unsigned long)gpu_first_fault,gpu_overlap,gpu_forwarded,gpu_hwcrc);
+        reply(msg);
+        return;
+    }
+#endif
     if (!strcmp(line,"profile")) {
         gpu_profile_report(msg,sizeof msg);
         reply(msg);
@@ -268,6 +296,8 @@ static void dispatch(char *line) {
     else if(!strcmp(line,"alloc")) ok=game_allocate(work);
     else if(sscanf(line,"repair %lx%c",&a,&end)==1) ok=game_repair(work,a);
     else if(sscanf(line,"begin %lu %lx%c",&a,&b,&end)==2) ok=game_begin(a,b);
+    else if(sscanf(line,"replace %lx %lu %lx%c",&a,&b,&c,&end)==3) ok=game_replace(a,b,c);
+    else if(sscanf(line,"reuse %lu %lu %lx%c",&a,&b,&c,&end)==3) ok=game_resume(a,b,c);
     else if(sscanf(line,"block %lu %lu %lx%c",&a,&b,&c,&end)==3 && b && b<=SECTOR) {
         reply("DATA\r\n");
         unsigned got=0;
@@ -347,6 +377,8 @@ void game_start(void) {
         if(!game_check(&file,doom_framebuffer)) game_fail("Install Episode 1 via USB");
     }
 #endif
+    if(!packed_open(file,&file)) game_fail("Game package error");
+    game_identity(file.crc);
     gpu_boot();
     doom_iwad_configure(GAME,file.size);
     if(!doom_iwad_validate()) game_fail("WAD failed validation");
