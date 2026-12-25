@@ -122,6 +122,16 @@ while you browse. Cursors offers Off, Time, Voltage and Both.
 Trigger mode offers Auto, Normal and Single. Choose rising or falling
 on an enabled channel under Source / edge. Level offers **Adjust level**
 and **Set midpoint**. The latter uses the current trigger source.
+
+On the streaming build, **TRIGGER → Level** shows the threshold in mV or V.
+Choose **Adjust level** to keep it on the Trigger softkey while **UP/DOWN**
+move the dotted line. Holding **TRIGGER** and tapping **UP/DOWN** also
+shows the source and threshold. The value uses the trigger channel's
+factory zero, range and probe setting, even when the other channel is
+selected for adjustment. With AC coupling it refers to the AC waveform.
+`~` marks a provisional range and `No ref` means the active zero or
+gain is unavailable.
+
 The FFT windows are Rectangular, Hann, Hamming, Blackman-Harris and Flat Top.
 
 #### Hiding the softkeys

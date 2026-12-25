@@ -205,6 +205,11 @@ float scope_cal_volts_per_div(uint8_t ch, uint8_t range_idx);
  */
 void scope_cal_range_label(uint8_t ch, uint8_t range_idx, char *out, uint32_t n);
 
+/* Signed probe-tip threshold. Both inputs use raw ADC coordinates:
+ * the applied trigger in sixteenths and the active zero in 256ths. */
+void scope_cal_trigger_label(uint8_t ch, uint8_t range_idx, int32_t level_q4,
+                             uint16_t zero_q8, char *out, uint32_t n);
+
 /* The same label at the BNC, ignoring the probe factor: for the calibration
  * dump (`fpga scope cal`), whose table must not change with a UI setting
  * (EXP-70 addendum: the first probe build moved that column). */

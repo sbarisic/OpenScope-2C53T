@@ -315,6 +315,29 @@ static void test_probe_factor(void)
     CHECK(scope_cal_volts_per_count(2, r) == v2, "unregistering restores 1x");
 }
 
+static void test_trigger_label(void)
+{
+    char v[14];
+    scope_cal_trigger_label(1, 4, 128*16, 128*256, v, sizeof v);
+    CHECK(!strcmp(v, "0V"), "zero threshold: %s", v);
+    scope_cal_trigger_label(1, 4, 128*16, 0, v, sizeof v);
+    CHECK(!strcmp(v, "No ref"), "missing factory reference: %s", v);
+    scope_cal_trigger_label(1, 10, 128*16, 128*256, v, sizeof v);
+    CHECK(!strcmp(v, "No ref"), "invalid range: %s", v);
+#ifndef SCOPE_CAL_SCALED_TEST
+    scope_cal_trigger_label(1, 0, 128*16+2, 128*256, v, sizeof v);
+    CHECK(!strcmp(v, "0.05mV"), "fractional comparator: %s", v);
+    scope_cal_trigger_label(1, 4, 128*16, 128*256+128, v, sizeof v);
+    CHECK(!strcmp(v, "-3.91mV"), "fractional zero: %s", v);
+    scope_cal_set_probe_source(probe_ch2_x10);
+    scope_cal_trigger_label(2, 4, 108*16, 128*256, v, sizeof v);
+    CHECK(!strcmp(v, "-1.572V"), "CH2 10x threshold: %s", v);
+    scope_cal_trigger_label(2, 9, 130*16, 128*256, v, sizeof v);
+    CHECK(!strcmp(v, "~7.822V"), "provisional: %s", v);
+    scope_cal_set_probe_source(NULL);
+#endif
+}
+
 int main(void)
 {
 #ifdef SCOPE_CAL_SCALED_TEST
@@ -333,6 +356,7 @@ int main(void)
     test_volts_per_div_is_derived();
     test_labels();
     test_probe_factor();
+    test_trigger_label();
 
     if (failures == 0) {
         printf("test_scope_cal: all checks passed\n");

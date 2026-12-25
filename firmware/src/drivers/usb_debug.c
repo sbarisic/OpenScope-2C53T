@@ -6437,6 +6437,14 @@ static void cmd_ui_dump(void)
                          ssd->trigger.source == TRIG_SRC_CH2 ? 2u : 1u,
                          (unsigned)fpga_acq_trig_source_get() + 1u,
                          (unsigned)ssd->running);
+#ifdef CH1_STREAM
+        char value[SOFTKEY_VALUE_MAX];
+        unsigned channel = scope_trigger_value(value, sizeof value);
+        usb_debug_printf("trigger CH%u level=%s q4=%ld zero_q8=%u adjust=%u\r\n",
+                         channel, value, (long)fpga_acq_trig_q4_get(),
+                         (unsigned)fpga_factory_zero_q8(channel - 1u),
+                         (unsigned)scope_trig_level_focus);
+#endif
     }
     usb_debug_printf("meter_ui draws=%lu full_clears=%lu partial_clears=%lu draw_us=%lu max_draw_us=%lu over_budget=%lu rendered_update=%lu last_full=%u live=%u continuity_flash=%u reading_valid=%u "
                      "reading_submode=%u updates=%lu display_updates=%lu\r\n",

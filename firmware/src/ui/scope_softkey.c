@@ -51,6 +51,12 @@ static bool ska_measure(void)
 
 static void skv_trigger(char *b, uint8_t n)
 {
+#ifdef CH1_STREAM
+    if (scope_trig_level_focus && scope_view == SCOPE_VIEW_TIME) {
+        scope_trigger_value(b, n);
+        return;
+    }
+#endif
     snprintf(b, n, "%s >", trigger_mode_labels[scope_state_get()->trigger.mode]);
 }
 

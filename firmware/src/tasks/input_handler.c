@@ -435,13 +435,25 @@ static bool set_channel_enabled(scope_state_t *ss, unsigned channel)
 }
 
 /* The level the firmware recorded as written, not a recomputation: report the
- * wire, not the setter's intent. NULL = the write failed. */
-static void trig_level_text(const char *what, char *pb, size_t n)
+ * wire, not the setter's intent. */
+static void trig_level_text(bool ok, bool midpoint, char *pb, size_t n)
 {
+    if (!ok) {
+        snprintf(pb, n, "Trig level NOT SET");
+        return;
+    }
+#ifdef CH1_STREAM
+    char value[SOFTKEY_VALUE_MAX];
+    unsigned ch = scope_trigger_value(value, sizeof value);
+    const scope_state_t *ss = scope_state_get();
+    bool ac = (ch == 2 ? ss->ch2.coupling : ss->ch1.coupling) == COUPLING_AC;
+    snprintf(pb, n, "%sCH%u %s%s", midpoint ? "50% " : "Trig ", ch, ac ? "AC " : "", value);
+#else
+    const char *what = midpoint ? "Level 50%: " : "Trig level ";
     const unsigned q = (unsigned)fpga_acq_trig_q4_get();
-    if (what == NULL)  snprintf(pb, n, "Trig level NOT SET");
-    else if (q & 15u)  snprintf(pb, n, "%s%u.%02u", what, q >> 4, (q & 15u) * 100u / 16u);
-    else               snprintf(pb, n, "%s%u", what, q >> 4);
+    if (q & 15u)  snprintf(pb, n, "%s%u.%02u", what, q >> 4, (q & 15u) * 100u / 16u);
+    else          snprintf(pb, n, "%s%u", what, q >> 4);
+#endif
 }
 
 /* UP/DOWN on the level: one ADC code a press (an eighth while averaging),
@@ -451,7 +463,7 @@ static void trig_level_key(int dir, char *pb, size_t n)
     const uint32_t now = (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
     trig_level_run_t single = {0};
     const int32_t q4 = trig_level_step(&single, fpga_acq_trig_q4_get(), dir, fpga_acq_fine_level(), now);
-    trig_level_text(fpga_apply_trigger_q4(q4) ? "Trig level " : NULL, pb, n);
+    trig_level_text(fpga_apply_trigger_q4(q4), false, pb, n);
 }
 
 /* Level -> 50%: the middle of the trigger SOURCE's record span (reg 0x06,
@@ -481,7 +493,7 @@ static void scope_key_trig_50(void)
     int32_t q4 = ((mn + mx) / 2 - (int)FPGA_ADC_OFFSET * 256 + 8) / 16;
     if (!fpga_acq_fine_level()) q4 = (q4 + 8) & ~15;
     const bool ok = fpga_apply_trigger_q4(q4);
-    trig_level_text(ok ? "Level 50%: " : NULL, pb, sizeof(pb));
+    trig_level_text(ok, true, pb, sizeof(pb));
     scope_show_popup(pb);
 }
 

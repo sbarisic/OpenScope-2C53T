@@ -9,6 +9,7 @@
 #include "scope_cal.h"
 
 #include <stdio.h>
+#include <stdbool.h>
 
 /*
  * mV per ADC count at the BNC: the shared table, derived from two units.
@@ -180,6 +181,40 @@ static void format_range_label(uint8_t ch, uint8_t range_idx, float v,
 void scope_cal_range_label(uint8_t ch, uint8_t range_idx, char *out, uint32_t n)
 {
     format_range_label(ch, range_idx, scope_cal_volts_per_div(ch, range_idx), out, n);
+}
+
+void scope_cal_trigger_label(uint8_t ch, uint8_t range_idx, int32_t level_q4,
+                             uint16_t zero_q8, char *out, uint32_t n)
+{
+    const float k = scope_cal_volts_per_count(ch, range_idx);
+    if (!zero_q8 || !(k > 0.0f)) {
+        snprintf(out, n, "No ref");
+        return;
+    }
+    /* The record's -28 correction applies to neither of these raw codes.
+     * Keep the fractional comparator setting from averaged acquisition. */
+    const float v = (level_q4 * 16 - (int32_t)zero_q8) * (k / 256.0f);
+    const float mag = v < 0 ? -v : v;
+    const bool approx = scope_cal_get_tier(ch, range_idx) == SCOPE_CAL_PROVISIONAL;
+    /* Leave room for both the approximation mark and a minus sign. */
+    if (approx && mag >= 0.09995f && mag < 0.9995f) {
+        snprintf(out, n, "~%s%umV", v < 0 ? "-" : "", (unsigned)(mag * 1000.0f + 0.5f));
+        return;
+    }
+    const bool mv = mag < (approx ? 0.9995f : 0.99995f);
+    const float value = mv ? mag * 1000.0f : mag;
+    const unsigned decimals = mv ? (value < 9.995f ? 2 : 1)
+                                 : (value < 9.9995f ? 3 : value < 99.995f ? 2 : 1);
+    const unsigned scale = decimals == 3 ? 1000u : decimals == 2 ? 100u : 10u;
+    const unsigned rounded = (unsigned)(value * scale + 0.5f);
+    if (!rounded) {
+        snprintf(out, n, "0V");
+        return;
+    }
+    const char *fmt = decimals == 3 ? "%s%s%u.%03u%s" :
+                      decimals == 2 ? "%s%s%u.%02u%s" : "%s%s%u.%u%s";
+    snprintf(out, n, fmt, approx ? "~" : "", v < 0 ? "-" : "",
+             rounded / scale, rounded % scale, mv ? "mV" : "V");
 }
 
 void scope_cal_range_label_bnc(uint8_t ch, uint8_t range_idx, char *out, uint32_t n)

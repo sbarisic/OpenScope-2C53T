@@ -5,6 +5,11 @@
 #include "stream.h"
 #include "keys.h"
 #include "sim.h"
+#include "scope_softkey.h"
+#include "scope_state.h"
+#include "fpga.h"
+#include "font.h"
+#include <string.h>
 #include <assert.h>
 #include <stdio.h>
 
@@ -35,6 +40,9 @@ void stream_enter(void)
 }
 void stream_exit(void) { leaving=true; }
 
+static uint16_t zero[] = {128*256, 127*256};
+uint16_t fpga_factory_zero_q8(uint8_t ch) { return zero[ch]; }
+
 static void tap(button_id_t b)
 {
     assert(sim_key(b));
@@ -62,6 +70,52 @@ static void save_panel(const char *file)
         fputc((c&31)*255/31,f);
     }
     fclose(f);
+}
+
+static void test_trigger_voltage(void)
+{
+    scope_state_t *ss=scope_state_get();
+    ss->ch1.vdiv_idx=4;
+    ss->ch1.probe=PROBE_10X;
+    ss->ch2.vdiv_idx=0;
+    ss->ch2.probe=PROBE_1X;
+    active_channel=1;
+    assert(fpga_apply_trigger_source(0) && fpga_apply_trigger_q4(148*16));
+    tap(BTN_TRIGGER);
+    assert(menu_current().root==IM_TRIGGER);
+    save_panel("build/trigger.ppm");
+    tap(BTN_UP); tap(BTN_RIGHT); tap(BTN_OK);
+    assert(scope_trig_level_focus);
+    const softkey_t *key=&scope_softkey_bar()->key[2];
+    char value[SOFTKEY_VALUE_MAX];
+    key->value(value,sizeof value);
+    assert(!strcmp(value,"1.564V"));
+    tap(BTN_UP);
+    save_panel("build/trigger-adjust.ppm");
+    key->value(value,sizeof value);
+    assert(!strcmp(value,"1.642V"));
+    assert(fpga_apply_trigger_source(1) && fpga_apply_trigger_q4(126*16));
+    key->value(value,sizeof value);
+    assert(!strcmp(value,"-0.40mV"));
+    zero[1]=0;
+    key->value(value,sizeof value);
+    assert(!strcmp(value,"No ref"));
+    zero[1]=127*256;
+    for (unsigned r=0;r<VDIV_COUNT;r++) {
+        ss->ch2.vdiv_idx=r;
+        for (unsigned probe=0;probe<PROBE_COUNT;probe++) {
+            ss->ch2.probe=probe;
+            for (int q=1;q<=254;q++) {
+                fpga_apply_trigger_q4(q*16);
+                key->value(value,sizeof value);
+                assert(font_string_width(value,&font_medium)<=SOFTKEY_CELL_W-5);
+            }
+        }
+    }
+    scope_softkeys_timeout();
+    key->value(value,sizeof value);
+    assert(strchr(value,'>'));
+    puts("PASS trigger voltage menu, arrows, source, no reference and label widths");
 }
 
 int main(void)
@@ -104,5 +158,6 @@ int main(void)
     assert(menu_current().root && !cl_active());
     choose(DEST_SCOPE);
     assert(current_mode==MODE_OSCILLOSCOPE && !menu_current().root);
+    test_trigger_voltage();
     puts("PASS simulated tool entry, deferred exits, selection on return, rejected CAN");
 }

@@ -38,6 +38,13 @@ const fft_config_t *fft_get_config(void) { return &g_fft; }
 /* ── action stubs: each counts, and mutates what the real one mutates ── */
 static unsigned actions;
 static menu_id_t opened;
+#ifdef CH1_STREAM
+unsigned scope_trigger_value(char *out, unsigned n)
+{
+    snprintf(out,n,"-999.9mV");
+    return 1;
+}
+#endif
 void menu_open(menu_id_t id) { actions++; opened=id; }
 
 #define CELL_TEXT_W  (SOFTKEY_CELL_W - 1 - 4)       /* cell, minus divider and left padding */

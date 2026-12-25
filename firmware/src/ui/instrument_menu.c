@@ -1,5 +1,6 @@
 #include "instrument_menu.h"
 #include "scope_state.h"
+#include "scope_cal.h"
 #include "scope_softkey.h"
 #include "scope_mask.h"
 #include "scope_strip.h"
@@ -12,6 +13,19 @@
 #include "theme.h"
 #include <stdio.h>
 #include <string.h>
+
+#ifdef CH1_STREAM
+unsigned scope_trigger_value(char *out, unsigned n)
+{
+    const uint8_t src = fpga_acq_trig_source_get();
+    const scope_state_t *ss = scope_state_get();
+    const channel_state_t *channel = src ? &ss->ch2 : &ss->ch1;
+    scope_cal_trigger_label(src + 1u, channel->vdiv_idx, fpga_acq_trig_q4_get(),
+                            fpga_factory_zero_q8(src), out, n);
+    return src + 1u;
+}
+#endif
+
 
 /* Publish a coherent cursor and path to the display in one aligned store. */
 typedef union { uint32_t word; menu_state_t path; } snapshot_t;
@@ -201,6 +215,15 @@ static void panel_row(unsigned id,unsigned i,unsigned x,unsigned y,bool focus,un
     bool checked=menu_checked(id,ch)==(int)i;
     const char *mark=panels[id].children[i]?">":"";
     const char *label=panels[id].labels[i];
+#ifdef CH1_STREAM
+    char level[24];
+    if (id==IM_TRIGGER && panels[id].children[i]==IM_LEVEL) {
+        char value[SOFTKEY_VALUE_MAX];
+        scope_trigger_value(value,sizeof value);
+        snprintf(level,sizeof level,"Level %s",value);
+        label=level;
+    }
+#endif
     unsigned w=PW-4;
     lcd_fill_rect(x,y,w,4,bg);
     lcd_fill_rect(x,y+20,w,4,bg);

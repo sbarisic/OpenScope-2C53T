@@ -11,6 +11,11 @@ typedef enum {
 enum { DEST_SCOPE, DEST_METER, DEST_GENERATOR, DEST_CAN, DEST_STREAM, DEST_SETTINGS };
 typedef struct { uint8_t root, child, row, sub; } menu_state_t;
 menu_state_t menu_current(void);
+#ifdef CH1_STREAM
+/* Formats the applied trigger and returns the one-based source channel. */
+unsigned scope_trigger_value(char *out, unsigned n);
+#endif
+
 void menu_open(menu_id_t root);
 void menu_cancel(void);
 void menu_modes(unsigned returning);

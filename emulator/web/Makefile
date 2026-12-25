@@ -75,7 +75,7 @@ $(B)/instrument_menu: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/
 	$(CC) $^ $(LIBS) -o $@
 
 # Only these units need the optional destinations for the input test.
-TOOL_PARTS = instrument_menu input_handler scope_strip
+TOOL_PARTS = instrument_menu input_handler scope_strip scope_softkey
 TOOL_O = $(addprefix $(B)/native/tool_,$(addsuffix .o,$(TOOL_PARTS) test_tool_picker))
 $(B)/native/tool_%.o: %.c $(B)/main_ui.c Makefile
 	$(CC) -c $(CF) -g -MMD -DCH1_STREAM -DCAN_LISTEN $< -o $@
