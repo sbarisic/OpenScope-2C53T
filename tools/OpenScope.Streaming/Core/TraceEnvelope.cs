@@ -11,7 +11,7 @@ public static class TraceEnvelope
     // Place the newest complete rising edge one quarter into the view.
     // Bound analysis independently of the visible span. Never arm on the
     // far side of a gap, even if a trigger-looking step lands at its edge.
-    public static int? RisingDelay(Block[] history, int span)
+    public static int? RisingDelay(Block[] history, int span, byte? weakThreshold = null)
     {
         if (history.Length == 0 || span < 4) return null;
         ulong end = history[^1].End;
@@ -37,8 +37,8 @@ public static class TraceEnvelope
             lo = Math.Min(lo, value);
             hi = Math.Max(hi, value);
         }
-        if (hi - lo < 8) return null;
-        int threshold = (lo + hi + 1) / 2;
+        if (hi - lo < 4 || (hi - lo < 8 && !weakThreshold.HasValue)) return null;
+        int threshold = hi - lo <= 9 && weakThreshold.HasValue ? weakThreshold.Value : (lo + hi + 1) / 2;
         int arm = threshold - Math.Max(2, (hi - lo) / 10);
         bool armed = false;
         int? delay = null;

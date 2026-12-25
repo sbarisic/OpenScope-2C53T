@@ -227,10 +227,13 @@ Test patterns use percentages. Raw files retain the original unsigned bytes.
 
 For repetitive high-frequency signals, use a short time span and enable
 **Rising edge**. The monitor aligns a recent upward crossing to the first
-quarter of the plot and shows **Locked**. With insufficient history, a gap
-across the candidate window or less than eight codes of variation it can
-free-run. This only changes the display and its voltage statistics. The
-recorder and audio keep their own live positions.
+quarter of the plot and shows **Locked**. For a weak signal spanning
+four to seven ADC counts it first checks for a stable repeating waveform.
+The frequency fit can use the newest 32,768 contiguous samples even when
+zoomed in. On longer spans it can extend the search to the selected window.
+The plot free-runs if there is too little history or a gap across the
+candidate window. The trigger only changes the display and its voltage
+statistics. The recorder and audio keep their own live positions.
 
 ### Inspecting fast periodic signals
 
@@ -983,6 +986,15 @@ one eighth of the sample rate the monitor checks competing harmonics
 on up to 1,024 samples. This can reject ambiguous narrow pulses. It
 cannot distinguish a true alias. The upper reporting limit is 45% of
 the sampling rate and does not specify instrument bandwidth.
+
+For small signals the fit trims the outer 2.5% at each end of the
+amplitude histogram before setting a threshold. A weak fit needs at
+least five rising edges, more than eight samples per cycle and at least
+17% of the AC energy at the fitted fundamental. This can reject narrow
+pulses. The trigger reuses the fitted threshold without changing samples.
+On replay, 2,000 windows of 32,768 samples from five ESP32 recordings
+at 1 and 10 kHz all returned the expected frequency and a rising lock.
+All 400 windows from a quiet input stayed unlocked with no reading.
 
 Replay of 355 archived ESP32 records per channel through 40 MHz yielded
 710 readings within 0.14% of the generator's reported rate. There was no

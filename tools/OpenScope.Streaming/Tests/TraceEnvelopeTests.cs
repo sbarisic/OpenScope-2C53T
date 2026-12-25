@@ -90,6 +90,46 @@ public class TraceEnvelopeTests
         Assert.Null(TraceFrequency.Estimate(history,rate,data.Length));
     }
 
+    [Theory]
+    [InlineData(0, 156)]
+    [InlineData(129, 313)]
+    [InlineData(250, 562)]
+    public void WeakPeriodicPlateausShareAValidatedRisingThreshold(int bottom,int highSamples)
+    {
+        var random=new Random(31);
+        var data=Enumerable.Range(0,32768).Select(i =>
+        {
+            int value=bottom+(i%625<highSamples ? 4 : 0)+random.Next(2);
+            if (i%109==0 && i%625>=highSamples) value=Math.Max(0,bottom-1);
+            return (byte)value;
+        }).ToArray();
+        Block[] history=data.Chunk(512).Select((v,i)=>new Block((ulong)i*512,v,0,0)).ToArray();
+        double? hz=TraceFrequency.Estimate(history,6250000,data.Length,out var threshold);
+        Assert.NotNull(hz);
+        Assert.InRange(hz.Value,9999,10001);
+        Assert.Equal((byte)(bottom+3),threshold);
+        Assert.Null(TraceEnvelope.RisingDelay(history,1250));
+        Assert.Equal((data.Length-938)%625,TraceEnvelope.RisingDelay(history,1250,threshold));
+        history[^3]=history[^3] with {Gap=512};
+        Assert.Null(TraceFrequency.Estimate(history,6250000,data.Length,out var afterGap));
+        Assert.Null(afterGap);
+        Assert.Null(TraceEnvelope.RisingDelay(history,1250,afterGap));
+    }
+
+    [Fact]
+    public void WeakEdgeFitRejectsSparseGlitchesAndUndersampledPulses()
+    {
+        // At 1/16 duty the edge fit is perfect but the fundamental
+        // accounts for less than 17% of the AC energy.
+        foreach (int period in new[]{16,6})
+        {
+            byte[] wave=Enumerable.Range(0,32768).Select(i =>
+                (byte)(i%period==0 ? 134 : 129)).ToArray();
+            Assert.Null(TraceFrequency.Estimate([new(0,wave,0,0)],6250000,wave.Length,out var threshold));
+            Assert.Null(threshold);
+        }
+    }
+
     [Fact]
     public void FrequencyRejectsGapsNoiseAndAliasingBoundary()
     {

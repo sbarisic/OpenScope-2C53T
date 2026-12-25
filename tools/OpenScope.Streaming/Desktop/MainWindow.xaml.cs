@@ -301,12 +301,13 @@ public partial class MainWindow : Window
     void DrawTrace(Block[] history, int w, int h, Ch1Scale scale, bool hasDcReference)
     {
         int span = (int)Math.Round(SpansUs[SpanBox.SelectedIndex] * (link?.Rate ?? Wire.Rate) / 1e6);
-        double? hz = TraceFrequency.Estimate(history,link?.Rate ?? Wire.Rate,span);
+        double? hz = TraceFrequency.Estimate(history, link?.Rate ?? Wire.Rate,
+            Math.Max(span, 32768), out var weakThreshold);
         if (hz.HasValue) Frequency.Text = "\u2248 " + TraceFrequency.Format(hz.Value);
         int? delay = null;
         if (EdgeLock.IsChecked == true)
         {
-            delay = TraceEnvelope.RisingDelay(history, span);
+            delay = TraceEnvelope.RisingDelay(history, span, weakThreshold);
             Rate.Text += delay.HasValue ? "  ·  Locked" : "  ·  Free";
         }
         var stats = PlotWindow(history,span,w,h,delay ?? 0);

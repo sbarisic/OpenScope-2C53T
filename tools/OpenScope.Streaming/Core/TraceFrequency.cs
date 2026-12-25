@@ -5,7 +5,13 @@ namespace OpenScope.Streaming;
 public static class TraceFrequency
 {
     public static double? Estimate(Block[] history, double rate, int window = 32768)
+        => Estimate(history,rate,window,out _);
+
+    // Reuse the validated threshold for the rising-edge display. A raw
+    // five-count range can also come from noise on a quiet input.
+    public static double? Estimate(Block[] history, double rate, int window, out byte? weakThreshold)
     {
+        weakThreshold=null;
         if (history.Length == 0 || !double.IsFinite(rate) || rate <= 0) return null;
         // A short probe handles fast signals without walking a quarter
         // second of data. If it contains too few edges, use the full span.
@@ -18,7 +24,7 @@ public static class TraceFrequency
                    history[start-1].End == history[start].First)
                 size += history[--start].Samples.Length;
             if (size < 16) return null;
-            var result = Fit(history,start,size,rate,out int edges);
+            var result = Fit(history,start,size,rate,out int edges,out weakThreshold);
             if (edges>=5 || size>=window || size<target || start==0)
             {
                 if (size>=512 && result>=rate/8 && !DominantTone(history,size,result.Value/rate))
@@ -66,12 +72,37 @@ public static class TraceFrequency
         return a*a+b*b-coefficient*a*b;
     }
 
-    static double? Fit(Block[] history, int start, int size, double rate, out int edges)
+    static double? Fit(Block[] history, int start, int size, double rate, out int edges, out byte? weakThreshold)
     {
         edges=0;
+        weakThreshold=null;
         var stats=TraceEnvelope.Draw(history,size,1,static (_,_,_,_)=>{});
         int lo=stats.Min, hi=stats.Max;
-        if (hi-lo < 8) return null;
+        if (hi-lo < 4) return null;
+        if (hi-lo <= 9)
+        {
+            // Suppress occasional outliers at either rail of a weak
+            // waveform. Use a fixed histogram even for long traces.
+            Span<int> bins=stackalloc int[256];
+            bins.Clear();
+            for (int i=start; i<history.Length; i++)
+                foreach (byte value in history[i].Samples) bins[value]++;
+            int bottom=lo, top=hi, trim=size/40;
+            while (bins[bottom]<=trim) trim-=bins[bottom++];
+            trim=size/40;
+            while (bins[top]<=trim) trim-=bins[top--];
+            if (top-bottom < 4 && hi-lo < 8) return null;
+            if (top-bottom is >= 4 and < 8)
+            {
+                if (size<128) return null;
+                int threshold=(bottom+top+1)/2;
+                double? fit=Crossings(history,start,size,rate,threshold-0.5,1,false,out edges);
+                if (!fit.HasValue || fit>=rate/8 || !Coherent(history,start,stats,fit.Value/rate))
+                    return null;
+                weakThreshold=(byte)threshold;
+                return fit;
+            }
+        }
         double level = (lo+hi)*0.5;
         double margin = Math.Max(2,(hi-lo)*0.12);
         double? hz=Crossings(history,start,size,rate,level,margin,false,out edges);
@@ -92,6 +123,24 @@ public static class TraceFrequency
         // the same stability on the opposite edge.
         if (hz.HasValue || edges<32) return hz;
         return Crossings(history,start,size,rate,level,margin,true,out _);
+    }
+
+    // Require a coherent fundamental with at least 17% of the AC
+    // energy. This second check only runs after a stable weak edge fit.
+    static bool Coherent(Block[] history,int start,TraceSummary stats,double f)
+    {
+        double mean=(double)stats.Total/stats.Count;
+        double coefficient=2*Math.Cos(2*Math.PI*f), a=0, b=0, total=0;
+        for (int i=start;i<history.Length;i++)
+            foreach (byte value in history[i].Samples)
+            {
+                double x=value-mean;
+                double next=x+coefficient*a-b;
+                b=a;
+                a=next;
+                total+=x*x;
+            }
+        return total>0 && 2*(a*a+b*b-coefficient*a*b)>=0.17*total*stats.Count;
     }
 
     static bool HighBand(Block[] history, int start, TraceSummary stats)
