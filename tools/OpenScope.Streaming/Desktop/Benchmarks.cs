@@ -150,7 +150,7 @@ public partial class MainWindow
         if (plot) System.Windows.Media.CompositionTarget.Rendering += OnRendering;
         Connect.IsEnabled = Scan.IsEnabled = Devices.IsEnabled = Ranges.IsEnabled = Coupling.IsEnabled =
             Rates.IsEnabled = Source.IsEnabled = Listen.IsEnabled = ShowTrace.IsEnabled =
-            SpanBox.IsEnabled = TuningControls.IsEnabled = Duration.IsEnabled = PlanDisk.IsEnabled = false;
+            SpanBox.IsEnabled = SpectrumZoom.IsEnabled = TuningControls.IsEnabled = Duration.IsEnabled = PlanDisk.IsEnabled = false;
         Benchmark.Content = "Cancel benchmark";
         var l = link = NewLink(port,true);
         using var cts = cancel = new CancellationTokenSource();
@@ -244,7 +244,7 @@ public partial class MainWindow
             Benchmark.Content = "Run benchmark";
             Connect.IsEnabled = Scan.IsEnabled = Devices.IsEnabled = Ranges.IsEnabled = Coupling.IsEnabled =
                 Rates.IsEnabled = Source.IsEnabled = Listen.IsEnabled = ShowTrace.IsEnabled =
-                SpanBox.IsEnabled = TuningControls.IsEnabled = Duration.IsEnabled = PlanDisk.IsEnabled = true;
+                SpanBox.IsEnabled = SpectrumZoom.IsEnabled = TuningControls.IsEnabled = Duration.IsEnabled = PlanDisk.IsEnabled = true;
             Record.IsEnabled = false;
             Record.Content = "Record raw";
         }

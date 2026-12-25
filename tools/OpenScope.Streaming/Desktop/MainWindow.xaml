@@ -115,6 +115,13 @@
    <TextBlock VerticalAlignment="Center" Text="View"/>
    <ComboBox Name="SpanBox" Margin="10,0,14,0" Width="116" ToolTip="Choose a time span or a spectrum of the newest 8,192 uninterrupted samples. This affects the display only."/>
    <CheckBox Name="EdgeLock" VerticalAlignment="Center" Foreground="#E8EFF5" Margin="0,0,12,0" Content="Rising edge" ToolTip="Align the display to a recent rising edge at 25% of the plot. Free runs if there is no suitable edge. Recording and audio stay live."/>
+   <ComboBox Name="SpectrumZoom" SelectedIndex="0" Width="94" Margin="0,0,12,0" Visibility="Collapsed"
+             ToolTip="Zoom around the tuned carrier, or from DC in Direct mode. The FFT still uses 8,192 samples.">
+    <ComboBoxItem>Full band</ComboBoxItem>
+    <ComboBoxItem>4× zoom</ComboBoxItem>
+    <ComboBoxItem>16× zoom</ComboBoxItem>
+    <ComboBoxItem>64× zoom</ComboBoxItem>
+   </ComboBox>
    <CheckBox Name="Listen" VerticalAlignment="Center" Foreground="#E8EFF5" IsChecked="True" Content="Listen"/>
    <StackPanel Name="TuningControls" Orientation="Horizontal" VerticalAlignment="Center">
     <ComboBox Name="Detector" Width="94" Margin="10,0,0,0" SelectedIndex="0" ToolTip="Audio only. Select before connecting. Recording and trace stay raw. NFM means narrowband FM.">

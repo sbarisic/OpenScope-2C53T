@@ -10,6 +10,7 @@ public partial class MainWindow
     readonly SnapshotSpectrum upperSpectrum=new(), lowerSpectrum=new();
     int spectrumWidth, spectrumHeight;
     double spectrumRate;
+    SpectrumBand spectrumBand;
 
     string tuneError="";
 
@@ -32,21 +33,9 @@ public partial class MainWindow
             Trace.Data==null || spectrumRate!=stream.Rate || spectrumWidth<2) return;
         var point=e.GetPosition(Plot);
         if (point.Y>spectrumHeight) return;
-        double scale=stream.Rate/(2*(spectrumWidth-1));
-        double hz=point.X*scale;
-        if ((Keyboard.Modifiers & ModifierKeys.Shift)==0)
-        {
-            // Snap to the closest labeled peak within eight pixels.
-            double nearest=8*scale;
-            foreach (var peak in upperSpectrum.Peaks)
-            {
-                double d=Math.Abs(peak.Hertz-point.X*scale);
-                if (d>nearest) continue;
-                nearest=d;
-                hz=peak.Hertz;
-            }
-        }
-        ApplyCarrier(Math.Round(hz));
+        double fraction=point.X/(spectrumWidth-1);
+        bool snap=(Keyboard.Modifiers & ModifierKeys.Shift)==0;
+        ApplyCarrier(spectrumBand.Tune(fraction,spectrumWidth,snap ? upperSpectrum.Peaks : []));
         e.Handled=true;
     }
 
@@ -74,11 +63,11 @@ public partial class MainWindow
         return $"{prefix}   {TraceFrequency.Format(peak.Hertz)}   {peak.Dbfs:0.0} dBFS";
     }
 
-    int BeginSpectrum(int w,int h,double rate)
+    int BeginSpectrum(int w,int h,double rate,SpectrumBand band)
     {
         int height=Math.Max(1,h-25);
-        if (SpectrumAxis.Visibility!=Visibility.Visible || spectrumWidth!=w || spectrumHeight!=height || spectrumRate!=rate)
-            SetSpectrumAxis(w,height,rate);
+        if (SpectrumAxis.Visibility!=Visibility.Visible || spectrumWidth!=w || spectrumHeight!=height || spectrumRate!=rate || spectrumBand!=band)
+            SetSpectrumAxis(w,height,rate,band);
         Zero.Visibility=Visibility.Collapsed;
         CarrierLine.Visibility=Visibility.Hidden;
         Axis.Visibility=Visibility.Hidden;
@@ -93,9 +82,14 @@ public partial class MainWindow
     void DrawStreamSpectrum(Block[] history,Link stream,int w,int h)
     {
         double rate=stream.Rate;
-        int height=BeginSpectrum(w,h,rate);
+        var tuned=stream.Tuning;
+        int zoom=SpectrumZoom.SelectedIndex switch { 1=>4, 2=>16, 3=>64, _=>1 };
+        double center=tuned.Mode==AudioMode.Direct ? 0 : tuned.CarrierHz;
+        bool ready=upperSpectrum.AnalyzeRecent(history,rate,out bool atRail,zoom,center);
+        var band=ready ? upperSpectrum.Band : SnapshotSpectrum.StreamBand(rate,zoom,center);
+        int height=BeginSpectrum(w,h,rate,band);
         Rate.Text=$"{rate/1000:0.###} kS/s    ·    8,192 samples    ·    Hann";
-        if (!upperSpectrum.AnalyzeRecent(history,rate,out bool atRail))
+        if (!ready)
         {
             Readings.Text="Waiting for uninterrupted samples";
             Reference.Text="Spectrum paused";
@@ -105,10 +99,9 @@ public partial class MainWindow
         bool analog=Source.SelectedIndex==0;
         string prefix=analog ? (atRail ? "CH1   At rail" : "CH1") : "Test signal";
         Readings.Text=SpectrumLabel(upperSpectrum,prefix);
-        if (stream.Tuning.Mode!=AudioMode.Direct)
+        if (tuned.Mode!=AudioMode.Direct)
         {
-            var tuned=stream.Tuning;
-            CarrierLine.X1=CarrierLine.X2=(w-1)*2*tuned.CarrierHz/rate;
+            CarrierLine.X1=CarrierLine.X2=(w-1)*band.Position(tuned.CarrierHz);
             CarrierLine.Y2=height;
             CarrierLine.Visibility=Visibility.Visible;
             Reference.Text=$"Tuned to {TraceFrequency.Format(tuned.CarrierHz)}";
@@ -120,8 +113,8 @@ public partial class MainWindow
 
     void DrawSpectrum(ScopeSnapshot record,int w,int h)
     {
-        int height=BeginSpectrum(w,h,record.Rate);
         upperSpectrum.Analyze(record);
+        int height=BeginSpectrum(w,h,record.Rate,upperSpectrum.Band);
         Trace.Data=SpectrumLine(upperSpectrum,w,height);
         Rate.Text=$"{record.Rate/1e6:0.######} MS/s    ·    Hann";
         Readings.Text=SpectrumLabel(upperSpectrum,record);
@@ -150,7 +143,7 @@ public partial class MainWindow
     static StreamGeometry SpectrumLine(SnapshotSpectrum spectrum,int w,int h)
     {
         // Keep the strongest bin per pixel so a narrow peak survives resizing.
-        var data=spectrum.Levels;
+        var data=spectrum.VisibleLevels;
         int points=Math.Min(w,data.Length);
         var path=new StreamGeometry();
         using (var c=path.Open())
@@ -169,11 +162,12 @@ public partial class MainWindow
         return path;
     }
 
-    void SetSpectrumAxis(int w,int h,double rate)
+    void SetSpectrumAxis(int w,int h,double rate,SpectrumBand band)
     {
         spectrumWidth=w;
         spectrumHeight=h;
         spectrumRate=rate;
+        spectrumBand=band;
         SpectrumAxis.Children.Clear();
         var grid=new StreamGeometry();
         using (var c=grid.Open())
@@ -184,7 +178,8 @@ public partial class MainWindow
                 c.BeginFigure(new(x,0),false,false);
                 c.LineTo(new(x,h),true,false);
                 if (i%2!=0) continue;
-                var text=new TextBlock { Text=i==0 ? "0 Hz" : TraceFrequency.Format(rate*(i/20.0)) };
+                double hz=band.FrequencyAt(i/10.0);
+                var text=new TextBlock { Text=hz==0 ? "0 Hz" : TraceFrequency.Format(hz) };
                 text.Measure(new Size(double.PositiveInfinity,24));
                 Canvas.SetLeft(text,Math.Clamp(x-text.DesiredSize.Width/2,0,Math.Max(0,w-text.DesiredSize.Width)));
                 Canvas.SetTop(text,h+5);

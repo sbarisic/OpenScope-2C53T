@@ -25,7 +25,8 @@ public partial class MainWindow : Window
         SpanBox.SelectionChanged += (_,_) =>
         {
             chart = SpanBox.SelectedIndex==SpansUs.Length ? Workload.Spectrum : Workload.Plot;
-            EdgeLock.IsEnabled = chart==Workload.Plot;
+            EdgeLock.Visibility = chart==Workload.Plot ? Visibility.Visible : Visibility.Collapsed;
+            SpectrumZoom.Visibility = chart==Workload.Spectrum ? Visibility.Visible : Visibility.Collapsed;
         };
         SpanBox.SelectedIndex = Array.IndexOf(SpansUs, 20000);
         Rates.Items.Add("Auto");
@@ -306,7 +307,7 @@ public partial class MainWindow : Window
         }
         var scale = DrawScale(history, w, h, dcReference);
         Frequency.Text = "";
-        if (history.Length == 0) { Dense.Source = null; Trace.Data = null; return; }
+        if (history.Length == 0 || chart==Workload.Spectrum) { Dense.Source = null; Trace.Data = null; return; }
         DrawTrace(history, w, h, scale, dcReference.HasValue);
     }
 

@@ -58,6 +58,13 @@ reference as the snapshot FFT apply. With AM or NFM selected, the dashed
 line marks the tuned carrier. The signed offset compares the strongest
 visible labeled peak to that setting. It can point to a different signal.
 
+Choose **Full band**, **4× zoom**, **16× zoom** or **64× zoom** beside
+the View selector. The zoomed plot follows the AM or NFM carrier and
+stops at DC and Nyquist. In Direct mode the left edge stays at DC.
+At 6.25 MS/s, 64× zoom shows a 48.83 kHz span. Zoom changes which
+bins appear and which peaks can be selected. The FFT uses the same
+8,192 samples, so close tones do not become easier to resolve.
+
 Switching views leaves recording and playback running. Spectrum has its
 own benchmark workload. A time-domain plot qualification does not qualify
 the spectrum display, or vice versa. Select the view before starting a

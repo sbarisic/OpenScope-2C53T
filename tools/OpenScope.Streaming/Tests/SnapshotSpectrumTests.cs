@@ -86,6 +86,59 @@ public class SnapshotSpectrumTests
         Assert.False(a.AnalyzeRecent(history[..3],rate,out _));
     }
 
+    [Theory]
+    [InlineData(0,4,0,781250)]
+    [InlineData(1562500,16,1464843.75,1660156.25)]
+    [InlineData(3113000,64,3076171.875,3125000)]
+    public void ZoomUsesActualBinFrequencies(double center,int zoom,double low,double high)
+    {
+        var band=SpectrumBand.Create(6250000,16384,zoom,center);
+        Assert.Equal(low,band.Low);
+        Assert.Equal(high,band.High);
+        Assert.Equal(low,band.FrequencyAt(-1));
+        Assert.Equal(high,band.FrequencyAt(2));
+        Assert.Equal(center,band.FrequencyAt(band.Position(center)),6);
+        Assert.Equal(16384/zoom,band.Last-band.First);
+    }
+
+    [Fact]
+    public void SnapOnlyTargetsVisiblePeaksWithinEightPixels()
+    {
+        var band=new SpectrumBand(1200,2200,10);
+        SpectralPeak[] peaks=[new(11990,-1),new(16290,-2),new(16380,-4)];
+        Assert.Equal(12000,band.Tune(0,1001,peaks));
+        Assert.Equal(16380,band.Tune(.437,1001,peaks));
+        Assert.Equal(16370,band.Tune(.437,1001,[]));
+        Assert.Equal(16470,band.Tune(.447,1001,peaks));
+    }
+
+    [Fact]
+    public void ZoomFindsAWeakerCarrierEvenWhenThreeLouderSignalsAreOutside()
+    {
+        const double rate=6250000;
+        var samples=Enumerable.Range(0,SnapshotSpectrum.StreamSamples).Select(i=>{
+            double Sine(double hz) => Math.Sin(Math.Tau*i*hz/rate);
+            return (byte)Math.Round(128+44*Sine(800000)+35*Sine(500000)+25*Sine(300000)+9*Sine(100000));
+        }).ToArray();
+        Block[] blocks=[new(0,samples,0,0)];
+        var a=new SnapshotSpectrum();
+        Assert.True(a.AnalyzeRecent(blocks,rate,out _));
+        Assert.Equal(3,a.Peaks.Length);
+        Assert.All(a.Peaks.ToArray(),p=>Assert.True(p.Hertz>250000));
+        var all=a.Levels.ToArray();
+        Assert.True(a.AnalyzeRecent(blocks,rate,out _,64,100000));
+        Assert.Equal(SnapshotSpectrum.StreamBand(rate,64,100000),a.Band);
+        Assert.Equal(all,a.Levels.ToArray());
+        Assert.Equal(all[a.Band.First..(a.Band.Last+1)],a.VisibleLevels.ToArray());
+        Assert.Single(a.Peaks.ToArray());
+        Assert.InRange(a.Peaks[0].Hertz,99998,100002);
+        Assert.False(a.AnalyzeRecent([],rate,out _,64,100000));
+        Assert.True(a.VisibleLevels.IsEmpty && a.Peaks.IsEmpty);
+        a.Analyze(Frame(samples[..1023]));
+        Assert.Equal(0,a.Band.First);
+        Assert.Equal(a.Levels.Length,a.VisibleLevels.Length);
+    }
+
     [Fact]
     public void AutomaticRatesDistinguishTheTwoRenderingWorkloads()
     {
