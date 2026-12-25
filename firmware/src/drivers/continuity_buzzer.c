@@ -2,6 +2,7 @@
  * OpenScope 2C53T - experimental continuity buzzer drive.
  */
 
+#include "meter_log.h"
 #include "continuity_buzzer.h"
 #include "continuity_veto.h"
 #include "buzzer_pwm.h"
@@ -134,7 +135,13 @@ static void hw_detect_sample(TickType_t now)
             hw.possible_break=hw.possible_break && gap<=pdMS_TO_TICKS(100);
             hw.stable=hw.resumed=now;
         } else if (hw.possible_break && now-hw.resumed>=pdMS_TO_TICKS(5)) {
-            if (meter_continuity_fast()) audio_break();
+            if (meter_continuity_fast()) {
+#ifdef METER_LOG
+                /* Confirmed resumption time, not a physical pulse width. */
+                meter_log_publish(ML_BREAK,hw.resumed,0);
+#endif
+                audio_break();
+            }
             hw.possible_break=false;
         }
     } else if (now-hw.last_edge_tick>=pdMS_TO_TICKS(4)) {
@@ -289,6 +296,10 @@ static void buzzer_task(void *arg)
         bool meter=current_mode==MODE_MULTIMETER;
         bool fast=meter && meter_submode==7 && meter_continuity_fast();
         bool monitor=meter && meter_layout==METER_LAYOUT_AUDIO;
+#ifdef METER_LOG
+        if (meter && meter_submode==7 && !force_active)
+            meter_log_contact(sounding,now);
+#endif
         audio_context(meter,meter_submode,monitor,meter_hold_enabled && meter_hold_locked,now);
         if (monitor && (fpga_meter_transition_busy() || meter_autoselect_is_running()))
             audio_invalid(meter_submode,false);

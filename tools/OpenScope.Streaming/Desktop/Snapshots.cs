@@ -5,7 +5,7 @@ namespace OpenScope.Streaming;
 public partial class MainWindow
 {
     const int FirstSnapshot = 7;
-    bool SnapshotMode => Source.SelectedIndex >= FirstSnapshot;
+    bool SnapshotMode => SourceId >= FirstSnapshot;
     SnapshotReader? snapshots;
     ScopeSnapshot? drawn;
     int drawnWidth, drawnHeight, drawnZoom;
@@ -13,10 +13,10 @@ public partial class MainWindow
     void SelectSource()
     {
         bool scope = SnapshotMode;
-        TuningControls.Visibility = Source.SelectedIndex is 0 or 1 ? Visibility.Visible : Visibility.Collapsed;
+        TuningControls.Visibility = SourceId is 0 or 1 ? Visibility.Visible : Visibility.Collapsed;
         StreamingOptions.Visibility = StreamingControls.Visibility =
-            RangeGroup.Visibility = CouplingGroup.Visibility =
-                scope ? Visibility.Collapsed : Visibility.Visible;
+            scope ? Visibility.Collapsed : Visibility.Visible;
+        RangeGroup.Visibility=CouplingGroup.Visibility=SourceId==0?Visibility.Visible:Visibility.Collapsed;
         CaptureControls.Visibility = SnapshotOptions.Visibility = scope ? Visibility.Visible : Visibility.Collapsed;
         drawn = null;
         Draw([]);
@@ -25,7 +25,7 @@ public partial class MainWindow
         Footer.Text = "";
         if (scope)
         {
-            bool fast=Source.SelectedIndex-FirstSnapshot==SnapshotReader.FastCh1;
+            bool fast=SourceId-FirstSnapshot==SnapshotReader.FastCh1;
             for (int i=1;i<=5;i++)
                 ((System.Windows.Controls.ComboBoxItem)SnapshotZoom.Items[i]).Content =
                     $"{1<<i}x  /  {(fast ? 2048 : 1024)>>i} samples";
@@ -60,24 +60,16 @@ public partial class MainWindow
             reader.LastFile="Capture connection changed. Start recording again when ready.";
     }
 
-    async Task ConnectSnapshots(Port port)
+    async Task ConnectSnapshots(IMonitor device,CancellationToken token)
     {
-        cancel = new();
-        var reader = snapshots = new SnapshotReader(new WindowsMonitor(port),Source.SelectedIndex-FirstSnapshot);
-        Scan.IsEnabled = Devices.IsEnabled = Source.IsEnabled = false;
-        Connect.Content = "Disconnect";
-        var token = cancel.Token;
-        work = Task.Run(() => reader.Run(token));
-        try { await work; Status.Text = "Disconnected"; }
-        catch (Exception ex) { Status.Text = ex.Message; }
+        var reader=snapshots=new SnapshotReader(device,SourceId-FirstSnapshot);
+        Source.IsEnabled=false;
+        try { await Task.Run(()=>reader.Run(token)); }
         finally
         {
-            CaptureFile.Text = reader.FileStatus;
-            snapshots = null;
-            cancel.Dispose();
-            cancel = null;
-            Connect.Content = "Connect";
-            Connect.IsEnabled = Scan.IsEnabled = Devices.IsEnabled = Source.IsEnabled = true;
+            CaptureFile.Text=reader.FileStatus;
+            snapshots=null;
+            Source.IsEnabled=true;
             DrawSnapshot();
         }
     }
@@ -98,7 +90,7 @@ public partial class MainWindow
         {
             if (drawn!=null) Draw([]);
             drawn=null;
-            Readings.Text=(Source.SelectedIndex-FirstSnapshot) switch
+            Readings.Text=(SourceId-FirstSnapshot) switch
             {
                 SnapshotReader.Pair => "CH1 + CH2    Paired snapshots",
                 SnapshotReader.FastCh1 => "CH1    Interleaved snapshots",

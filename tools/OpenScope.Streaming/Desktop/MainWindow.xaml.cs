@@ -39,6 +39,7 @@ public partial class MainWindow : Window
         Source.SelectionChanged += (_, _) => SelectSource();
         Detector.SelectionChanged += (_, _) => CarrierGroup.Visibility =
             Detector.SelectedIndex==0 ? Visibility.Collapsed : Visibility.Visible;
+        SetupShell();
         Loaded += Refresh;
         timer.Tick += (_, _) => Tick();
         timer.Start();
@@ -49,12 +50,14 @@ public partial class MainWindow : Window
         };
         Closing += async (_, e) =>
         {
+            reviewOpen?.Cancel();
+            Review.StopPlayback();
             if (work is not { IsCompleted: false }) return;
             e.Cancel = true;
             if (exiting) return;
             exiting = true;
             cancel?.Cancel();
-            await work;
+            try { await work; } catch(Exception ex) { Status.Text=ex.Message; }
             _ = Dispatcher.BeginInvoke(Close);
         };
     }
@@ -78,31 +81,26 @@ public partial class MainWindow : Window
         if (testing) return;
         if (cancel != null) { cancel.Cancel(); Connect.IsEnabled = false; return; }
         if (Devices.SelectedItem is not Port port) { Status.Text = "Select a scope first"; return; }
-        if (SnapshotMode) { await ConnectSnapshots(port); return; }
-        if (!CheckTuning()) return;
-        cancel = new();
-        link = NewLink(port, false);
-        tuneError="";
-        Detector.IsEnabled = Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = false;
-        Scan.IsEnabled = Devices.IsEnabled = Ranges.IsEnabled = Coupling.IsEnabled = Source.IsEnabled = false;
-        Connect.Content = "Disconnect";
-        var token = cancel.Token;
-        work = Task.Run(() => link.Run(token));
-        try { await work; Status.Text = token.IsCancellationRequested ? "Disconnected" : link.Status; }
-        catch (Exception ex) { Status.Text = ex.Message; }
-        finally
-        {
-            Footer.Text = link.FileStatus;
-            tuneError="";
-            Detector.IsEnabled = Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = true;
+        if (Navigation.SelectedIndex==3) { Status.Text="Choose an instrument to connect.";return; }
+        Review.StopPlayback();
+        cancel=new();
+        Scan.IsEnabled=Devices.IsEnabled=false;
+        Connect.Content="Disconnect";
+        var token=cancel.Token;
+        try {
+            work=RunConnected(port,new WindowsMonitor(port),token);
+            await work;
+        }
+        catch(OperationCanceledException) when(token.IsCancellationRequested) {}
+        catch(Exception ex) {Status.Text=ex.Message;}
+        finally {
             cancel.Dispose();
-            cancel = null;
-            link = null;
-            Record.Content = "Record raw";
-            Record.IsEnabled = false;
-            Connect.Content = "Connect";
-            Hint.Text = "Stopped";
-            Connect.IsEnabled = Scan.IsEnabled = Devices.IsEnabled = Ranges.IsEnabled = Coupling.IsEnabled = Source.IsEnabled = true;
+            cancel=null;
+            Connect.Content="Connect";
+            Connect.IsEnabled=Scan.IsEnabled=Devices.IsEnabled=true;
+            if(token.IsCancellationRequested)Status.Text="Disconnected";
+            if(Navigation.SelectedIndex<0)Navigation.SelectedIndex=2;
+            if(Navigation.SelectedIndex==3)DisplayPage(3);
         }
     }
 
@@ -154,9 +152,13 @@ public partial class MainWindow : Window
 
     void Tick()
     {
-        SetRendering(WindowState!=WindowState.Minimized &&
+        UpdateShell();
+        if(switching || instrument<0 || meter!=null || (cancel==null && Navigation.SelectedIndex is 2 or 3)) {
+            SetRendering(false);return;
+        }
+        SetRendering(LivePanel.IsVisible && WindowState!=WindowState.Minimized &&
             (snapshots!=null || link is { Running:true } && ShowTrace.IsChecked==true));
-        if (SnapshotMode) { if (!rendering) DrawSnapshot(); return; }
+        if (SnapshotMode) { if (!rendering && LivePanel.IsVisible) DrawSnapshot(); return; }
         Level.Text = $"{Volume.Value:P0}";
         var l = link;
         if (l == null) { displayHistory = []; Draw([]); if (!testing) Preview(); return; }
@@ -165,7 +167,7 @@ public partial class MainWindow : Window
         if (!testing) ShowQualification(l);
         Status.Text = l.Status;
         l.Volume = !testing && Listen.IsChecked == true ? (float)Volume.Value : 0;
-        Record.IsEnabled = !testing && l.Running && Source.SelectedIndex != 3;
+        Record.IsEnabled = !testing && l.Running && SourceId != 3;
         Record.Content = l.Writer == null ? "Record raw" : "Stop recording";
         Stats.Text = $"Samples {l.Received:N0}    Lost {l.Missing:N0}    Invalid {l.Bad + l.PatternErrors:N0}    Audio underruns {l.Monitor?.Underruns ?? 0}    Disk loss {l.DiskLoss + (l.Writer?.QueueDrops ?? 0)}";
         // Device counters overlap the absolute-index gap count and can
@@ -183,7 +185,7 @@ public partial class MainWindow : Window
             : "Waiting for stream";
         if (l.Running && l.DataBytesPerSecond > 0 && l.Version == 2)
             Hint.Text += $"  ·  {(double)l.Throughput / l.DataBytesPerSecond:0.00}×";
-        if (!rendering && WindowState!=WindowState.Minimized) DrawLatest(l);
+        if (LivePanel.IsVisible && !rendering && WindowState!=WindowState.Minimized) DrawLatest(l);
     }
 
     // The UI consumes these immutable block references synchronously.
@@ -231,7 +233,7 @@ public partial class MainWindow : Window
 
     Ch1Scale DrawScale(Block[] history, int w, int h, double? dcReference)
     {
-        bool analog = Source.SelectedIndex == 0, ac = Coupling.SelectedIndex == 1;
+        bool analog = SourceId == 0, ac = Coupling.SelectedIndex == 1;
         double? mean = analog ? Ch1Scale.RecentMean(history, ac ? 1 : ActiveRate / 10, ActiveRate) : null;
         double? zero = ac ? mean : dcReference;
         var scale = new Ch1Scale(Ranges.SelectedIndex, zero ?? 127.5);
@@ -344,7 +346,7 @@ public partial class MainWindow : Window
         }
         var stats = PlotWindow(history,span,w,h,delay ?? 0);
         var (count, total, min, max) = stats;
-        if (Source.SelectedIndex == 0 && count > 0)
+        if (SourceId == 0 && count > 0)
         {
             Readings.Text += $"     Vpp  {Ch1Scale.Format(scale.Span(max - min))}";
             if (Coupling.SelectedIndex == 1 || hasDcReference)

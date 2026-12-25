@@ -33,7 +33,7 @@ public partial class MainWindow
     volatile Workload chart=Workload.Plot;
     Workload Features(bool disk) => (disk ? Workload.Disk : 0) |
         (ShowTrace.IsChecked == true ? chart : 0) |
-        (Listen.IsChecked == true && Source.SelectedIndex != 3 ? Workload.Audio : 0);
+        (Listen.IsChecked == true && SourceId != 3 ? Workload.Audio : 0);
 
     static List<Qualification> LoadResults()
     {
@@ -59,7 +59,7 @@ public partial class MainWindow
     {
         get
         {
-            if (Source.SelectedIndex is not (0 or 1) || Detector.SelectedIndex<=0) return default;
+            if (SourceId is not (0 or 1) || Detector.SelectedIndex<=0) return default;
             const System.Globalization.NumberStyles style=System.Globalization.NumberStyles.AllowDecimalPoint;
             string text=Carrier.Text.Trim();
             if (!double.TryParse(text,style,System.Globalization.CultureInfo.CurrentCulture,out double khz))
@@ -79,13 +79,13 @@ public partial class MainWindow
         return false;
     }
 
-    Link NewLink(Port port, bool bench)
+    Link NewLink(Port port, bool bench, IMonitor? device=null)
     {
         var wanted = Features(PlanDisk.IsChecked == true);
         string profile = Profile(port);
         var tuning=Tuning;
-        var l = new Link(new WindowsMonitor(port), (byte)Ranges.SelectedIndex, (byte)Coupling.SelectedIndex,
-            (byte)Source.SelectedIndex, Requested) {
+        var l = new Link(device??new WindowsMonitor(port), (byte)Ranges.SelectedIndex, (byte)Coupling.SelectedIndex,
+            (byte)SourceId, Requested) {
             Tuning = tuning, Profile = profile, TraceEnabled = (wanted & (Workload.Plot|Workload.Spectrum))!=0,
             AudioEnabled = wanted.HasFlag(Workload.Audio), Volume = bench ? 0 : (float)Volume.Value
         };
@@ -98,7 +98,7 @@ public partial class MainWindow
 
     void Preview()
     {
-        double rate = Wire.Clock / (double)Requested * (Source.SelectedIndex == 3 ? 1.2 : 1);
+        double rate = Wire.Clock / (double)Requested * (SourceId == 3 ? 1.2 : 1);
         string size = PlanDisk.IsChecked == true && Rates.SelectedIndex > 0 ? $" · {rate*Seconds/1e6:N0} MB raw plus index" : "";
         Advice.Text = (Rates.SelectedIndex == 0 ? "Auto · compatibility rate until qualified" : Requested < 13 ? "* Compression needed for sustained capture" : "Manual · native sampling")
             + $"    {Features(PlanDisk.IsChecked == true)}{size}    ·    30 min on FPGA test qualifies Auto";
@@ -141,7 +141,7 @@ public partial class MainWindow
         if (disk) diskRoot = Path.GetPathRoot(pick.FolderName) ?? "";
         string stem = Path.Combine(pick.FolderName, $"CH1-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}");
         int seconds = Seconds;
-        byte source = (byte)Source.SelectedIndex;
+        byte source = (byte)SourceId;
         if (source == 3 && disk) { Status.Text = "Disable disk for MCU margin tests"; return; }
         bool plot = (mode & (Workload.Plot|Workload.Spectrum))!=0, audio = mode.HasFlag(Workload.Audio);
         testing = true;

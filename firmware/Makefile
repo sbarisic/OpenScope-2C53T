@@ -59,7 +59,7 @@ C_SOURCES += src/tasks/input_handler.c
 C_SOURCES += src/drivers/flash_fs.c
 C_SOURCES += src/drivers/flash_regions.c
 C_SOURCES += src/drivers/flash_regions_w25q.c
-C_SOURCES += src/drivers/esp_comm.c
+C_SOURCES += src/drivers/esp_comm.c src/drivers/meter_log.c
 C_SOURCES += src/drivers/stream.c
 C_SOURCES += src/drivers/watchdog.c
 C_SOURCES += src/drivers/button_scan.c src/tasks/keys.c
@@ -782,7 +782,12 @@ test-auto-off: $(BUILD_DIR)/test_auto_off
 test-stock-meter-literals:
 	python3 ../scripts/test_stock_meter_literals.py
 
-test-meter: test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals
+.PHONY: test-meter-log
+test-meter-log: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/drivers tests/test_meter_log.c -o $(BUILD_DIR)/test_meter_log
+	$(BUILD_DIR)/test_meter_log
+
+test-meter: test-meter-log test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals
 
 # Redraw gate (B2): counts full-area repaints for the scope/siggen screens
 # against a transcription of the pre-B2 logic. See tests/test_redraw_gate.c.
@@ -1426,7 +1431,7 @@ stream-header:
 
 CAN_LISTEN ?= 1
 DISPLAY_PIPELINE ?= 1
-guest-stream: CFLAGS += -DSTREAM_BITMAP -DSCOPE_BODY_DMA $(if $(filter 1,$(DISPLAY_PIPELINE)),-DDISPLAY_PIPELINE) $(if $(filter 1,$(CAN_LISTEN)),-DCAN_LISTEN) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
+guest-stream: CFLAGS += $(if $(filter 1,$(DISPLAY_PIPELINE)),-DMETER_LOG) -DSTREAM_BITMAP -DSCOPE_BODY_DMA $(if $(filter 1,$(DISPLAY_PIPELINE)),-DDISPLAY_PIPELINE) $(if $(filter 1,$(CAN_LISTEN)),-DCAN_LISTEN) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
 guest-stream: LDSCRIPT = ld/at32f403a_guest.ld
 guest-stream: clean stream-header all
 

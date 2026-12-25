@@ -221,6 +221,19 @@ Note: Entering an FFT view claims the shared memory pool (88KB). Returning to ti
 
 ## Multimeter Mode
 
+### Record on a Windows PC
+
+Press **Connect** in the [Windows monitor](../tools/OpenScope.Streaming/README.md).
+Choose **MENU → Multimeter → OK** on the handheld or **Multimeter** in the
+sidebar. Click **Record session**. If you switch instruments, the meter log
+pauses and resumes in the same file when you return.
+
+Use **MOVE** to select a function locally, or select a function on Windows
+and confirm **Apply**. Both controls use the same instrument transition.
+Close the handheld picker before making a PC change. **OK** marks HOLD or
+resume in the PC log. The handheld freezes the number while PC acquisition
+continues. Fast continuity adds brief break events to the contact timeline.
+
 The four buttons directly under the screen are **softkeys**: the bar along the
 bottom edge of the screen says what each one does, right above it, and its
 current value. Softkeys arrived with the softkey UI (2026-10-06; spec

@@ -33,6 +33,7 @@ extern void system_clock_config(void);
 #include "watchdog.h"
 #include "scope_state.h"
 #include "scope_cal.h"
+#include "meter_log.h"
 #include "input_handler.h"
 #include "instrument_menu.h"
 #include "settings_apps.h"
@@ -1272,10 +1273,18 @@ static void vInputTask(void *pvParameters)
         if (button_scan_recover(&held)) input_key_resync(held, xDisplayQueue);
         else input_keys(got ? &event : NULL, xTaskGetTickCount(), xDisplayQueue);
 
+#ifdef METER_LOG
+        extern void input_meter_remote(QueueHandle_t dq, bool local);
+        input_meter_remote(xDisplayQueue,got);
+#endif
         /* Auto power-off: countdown for the last 30 s, then off. */
 #ifdef CH1_STREAM
 #ifdef CAN_LISTEN
         if (cl_active()) (void)input_auto_off_activity(xDisplayQueue);
+        else
+#endif
+#ifdef METER_LOG
+        if (meter_log_active()) (void)input_auto_off_activity(xDisplayQueue);
         else
 #endif
         if (stream_active()) (void)input_auto_off_activity(xDisplayQueue);

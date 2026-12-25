@@ -96,7 +96,7 @@ public partial class MainWindow
             return;
         }
         Trace.Data=SpectrumLine(upperSpectrum,w,height);
-        bool analog=Source.SelectedIndex==0;
+        bool analog=SourceId==0;
         string prefix=analog ? (atRail ? "CH1   At rail" : "CH1") : "Test signal";
         Readings.Text=SpectrumLabel(upperSpectrum,prefix);
         if (tuned.Mode!=AudioMode.Direct)

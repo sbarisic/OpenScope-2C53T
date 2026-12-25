@@ -5,6 +5,11 @@ namespace OpenScope.Streaming;
 // thousands of overlapping line segments on each refresh.
 public sealed class TraceRaster
 {
+    public bool Light { get; set; }
+    uint Tint(uint a,bool secondary) => secondary
+        ? (a<<24)|(131*a/255<<16)|(49*a/255<<8)|(151*a/255)
+        : (a<<24)|(100*a/255<<8)|(175*a/255);
+
     uint[] pixels = [];
     int width, height;
 
@@ -107,7 +112,7 @@ public sealed class TraceRaster
     void Paint(int at,double intensity,bool blue)
     {
         uint a=(uint)(Math.Min(1,intensity)*255+0.5);
-        uint color=blue ? (a<<24)|(98*a/255<<16)|(203*a/255<<8)|a
+        uint color=Light ? Tint(a,blue) : blue ? (a<<24)|(98*a/255<<16)|(203*a/255<<8)|a
                         : (a<<24)|(a<<16)|(203*a/255<<8)|(105*a/255);
         pixels[at]=Math.Max(pixels[at],color);
     }
@@ -143,14 +148,14 @@ public sealed class TraceRaster
         int start = (int)a, end = (int)b;
         Edge(x+start*width, Math.Min(b,start+1)-a);
         for (int i = x+(start+1)*width; i < end*width; i+=width)
-            pixels[i]=0xFFFFCB69;
+            pixels[i]=Light?0xFF0064AF:0xFFFFCB69;
         if (end < height && end > start) Edge(x+end*width,b-end);
     }
 
     void Edge(int index, double fraction)
     {
         uint a = (uint)(255*fraction+0.5);
-        uint color = (a<<24) | (a<<16) | (203*a/255<<8) | (105*a/255);
+        uint color = Light ? Tint(a,false) : (a<<24) | (a<<16) | (203*a/255<<8) | (105*a/255);
         pixels[index] = Math.Max(pixels[index],color);
     }
 }

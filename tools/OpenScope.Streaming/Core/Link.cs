@@ -6,6 +6,7 @@ public interface IMonitor
 {
     Stream Open();
     int SettleMs => 650;
+    bool ModeChanged(Stream port, bool opening) => false;
     IDisposable Listen(AudioMonitor monitor, Func<float> volume, Action<string> failed);
 }
 
@@ -56,6 +57,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
     public int WriterPeak;
     public long DiskLoss, SourceLoss, QueueLoss, DeviceFaults, FinalSamples;
     public volatile bool WriterFailed;
+    public bool ExitedOnDevice { get; private set; }
     public uint Session => id;
     volatile ushort zeroQ8;
     public double? FactoryZero
@@ -138,7 +140,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
             {
                 using var port = device.Open();
                 if (token.WaitHandle.WaitOne(device.SettleMs)) return;
-                if (!Receive(port, token)) return;
+                if (device.ModeChanged(port,true) || !Receive(port, token)) return;
             }
             catch (Exception ex)
             {
@@ -275,6 +277,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                 {
                     Running = false;
                     end = true;
+                    ExitedOnDevice = p[2] == 1;
                     Status = p[2] switch
                     {
                         0 => "Stopped",

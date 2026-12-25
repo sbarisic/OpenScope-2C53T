@@ -215,7 +215,9 @@ static uint8_t hold_stable_count;
 void meter_reset_minmaxavg(void)
 {
 #ifdef DISPLAY_PIPELINE
+#ifndef METER_LOG
     report_cursor = meter_report_count;
+#endif
     smoothing.valid = false;
     gap = reading_expired = false;
 #endif
@@ -844,6 +846,7 @@ static bool str_is_number(const char *s)
     return digit;
 }
 
+#include "meter_log.h"
 #include "meter_observe.inc"
 
 /* Live history can change prefixes while the held number is frozen. */
@@ -926,6 +929,7 @@ void meter_hold_toggle_now(void)
 
 static void meter_function_set(uint8_t m)
 {
+    if (meter_layout==METER_LAYOUT_FUSE && m!=0) meter_layout=METER_LAYOUT_BIG;
     if (meter_layout==METER_LAYOUT_AUDIO && !audio_supported(m)) meter_layout=METER_LAYOUT_BIG;
     meter_submode = m;
     meter_reset_minmaxavg();
@@ -933,6 +937,13 @@ static void meter_function_set(uint8_t m)
     if (meter_rel_enabled) meter_toggle_relative();     /* a reference in another function means nothing */
     fpga_request_meter_mode(meter_submode);             /* in the background: the UI shows dashes meanwhile */
 }
+
+#ifdef METER_LOG
+void meter_apply_function(uint8_t m)
+{
+    meter_function_set(m);
+}
+#endif
 
 void meter_function_step(int8_t dir)
 {

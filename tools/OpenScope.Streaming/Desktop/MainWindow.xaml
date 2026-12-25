@@ -1,53 +1,52 @@
 <Window x:Class="OpenScope.Streaming.MainWindow"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="OpenScope · CH1 Monitor" Width="1130" Height="760" MinWidth="980" MinHeight="645"
- Background="#0D141D" Foreground="#E8EFF5" FontFamily="Segoe UI" FontSize="14">
- <Window.Resources>
-  <Style TargetType="Button">
-   <Setter Property="Background" Value="#233447"/>
-   <Setter Property="Foreground" Value="#F6FAFF"/>
-   <Setter Property="Padding" Value="17,9"/>
-   <Setter Property="Cursor" Value="Hand"/>
-   <Setter Property="Template">
-    <Setter.Value>
-     <ControlTemplate TargetType="Button">
-      <Border Name="Plate" Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}">
-       <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-      </Border>
-      <ControlTemplate.Triggers>
-       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Plate" Property="Opacity" Value=".79"/></Trigger>
-       <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Plate" Property="Opacity" Value=".42"/></Trigger>
-      </ControlTemplate.Triggers>
-     </ControlTemplate>
-    </Setter.Value>
-   </Setter>
-  </Style>
-  <Style TargetType="ComboBox">
-   <Setter Property="Padding" Value="8,6"/><Setter Property="Margin" Value="0,6,0,0"/>
-  </Style>
- </Window.Resources>
- <Grid Margin="24">
-  <Grid.RowDefinitions>
-   <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
-   <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-  </Grid.RowDefinitions>
-  <DockPanel>
-   <TextBlock DockPanel.Dock="Right" x:Name="Status" VerticalAlignment="Center" Foreground="#74DDC7" Text="Disconnected"/>
-   <TextBlock FontSize="25" FontWeight="SemiBold">OpenScope <Run Foreground="#849CB2">/</Run> CH1 Monitor</TextBlock>
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:OpenScope.Streaming"
+ Title="OpenScope" ThemeMode="System" Width="1230" Height="810" MinWidth="1000" MinHeight="685"
+ FontFamily="Segoe UI" FontSize="14" UseLayoutRounding="True">
+ <Grid Background="{DynamicResource ShellBg}">
+  <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+  <DockPanel Name="Rail" ClipToBounds="True" Width="190" Margin="6,8,6,0">
+   <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="2,6,0,20">
+    <Button Width="40" Background="Transparent" BorderThickness="0" Click="CollapseRail" ToolTip="Toggle navigation" AutomationProperties.Name="Toggle navigation" FontFamily="Segoe MDL2 Assets" Content="&#xE700;"/>
+    <TextBlock Name="Brand" Text="OpenScope" FontSize="18" FontWeight="SemiBold" Margin="8,0" VerticalAlignment="Center"/>
+   </StackPanel>
+   <ComboBox Name="GraphTheme" DockPanel.Dock="Bottom" Margin="2,12" SelectedIndex="0" ToolTip="Graph theme" AutomationProperties.Name="Graph theme">
+    <ComboBoxItem>System plots</ComboBoxItem><ComboBoxItem>Light plots</ComboBoxItem><ComboBoxItem>Dark plots</ComboBoxItem>
+   </ComboBox>
+   <ListBox Name="Navigation" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="Workspace">
+    <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"><Setter Property="Padding" Value="10,12"/><Setter Property="Margin" Value="0,2"/></Style></ListBox.ItemContainerStyle>
+    <ListBoxItem ToolTip="Oscilloscope" AutomationProperties.Name="Oscilloscope"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Width="33" FontSize="17" VerticalAlignment="Center" Text="&#xE95E;"/><TextBlock Text="Oscilloscope"/></StackPanel></ListBoxItem>
+    <ListBoxItem ToolTip="Streaming" AutomationProperties.Name="Streaming"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Width="33" FontSize="17" VerticalAlignment="Center" Text="&#xE9D2;"/><TextBlock Text="Streaming"/></StackPanel></ListBoxItem>
+    <ListBoxItem ToolTip="Multimeter" AutomationProperties.Name="Multimeter"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Width="33" FontSize="17" VerticalAlignment="Center" Text="&#xEC4A;"/><TextBlock Text="Multimeter"/></StackPanel></ListBoxItem>
+    <ListBoxItem ToolTip="Recordings" AutomationProperties.Name="Recordings"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Width="33" FontSize="17" VerticalAlignment="Center" Text="&#xE8B7;"/><TextBlock Text="Recordings"/></StackPanel></ListBoxItem>
+    <ListBoxItem ToolTip="Diagnostics" AutomationProperties.Name="Diagnostics"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Width="33" FontSize="17" VerticalAlignment="Center" Text="&#xE9D9;"/><TextBlock Text="Diagnostics"/></StackPanel></ListBoxItem>
+   </ListBox>
   </DockPanel>
-  <Grid Grid.Row="1" Margin="0,20,0,18">
-   <Grid.ColumnDefinitions>
-    <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="155"/>
-    <ColumnDefinition Width="100"/><ColumnDefinition Width="155"/><ColumnDefinition Width="125"/>
-   </Grid.ColumnDefinitions>
-   <StackPanel><TextBlock Text="FNIRSI 2C53T"/><ComboBox Name="Devices"/></StackPanel>
-   <Button Grid.Column="1" Name="Scan" Click="Refresh" VerticalAlignment="Bottom" Margin="8,0,18,0" Content="Scan"/>
-   <StackPanel Name="RangeGroup" Grid.Column="2" Margin="0,0,12,0"><TextBlock Text="CH1 scale · 1×"/><ComboBox Name="Ranges" ToolTip="Voltage per vertical division at the CH1 connector. Smaller values give more sensitivity. ≈ marks provisional scales. Disconnect to change."/></StackPanel>
-   <StackPanel Name="CouplingGroup" Grid.Column="3" Margin="0,0,12,0"><TextBlock Text="Coupling"/><ComboBox Name="Coupling" SelectedIndex="1"><ComboBoxItem>DC</ComboBoxItem><ComboBoxItem>AC</ComboBoxItem></ComboBox></StackPanel>
-   <StackPanel Name="SnapshotOptions" Grid.Column="2" Grid.ColumnSpan="2" Margin="0,0,12,0" Visibility="Collapsed">
-    <TextBlock Text="Snapshot view"/>
-    <ComboBox Name="SnapshotZoom" SelectedIndex="0" ToolTip="Zoom, fold a stable waveform or show a Hann spectrum of one capture. Spectral peaks may include harmonics and aliases.">
+  <Border Grid.Column="1" Background="{DynamicResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="10,0,0,0" Padding="21,17" Margin="0,5,0,0">
+   <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+    <DockPanel Margin="0,0,0,18">
+     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+      <ComboBox Name="Devices" Width="215" ToolTip="FNIRSI 2C53T USB port" AutomationProperties.Name="Device"/>
+      <Button Name="Scan" Click="Refresh" Margin="8,0" Content="Scan"/>
+      <Button Name="Connect" Content="Connect" MinWidth="108" Click="ToggleLink"/>
+     </StackPanel>
+     <TextBlock Name="PageHeading" FontWeight="SemiBold" FontSize="26"/>
+    </DockPanel>
+    <StackPanel Grid.Row="1" Name="IdlePanel" Visibility="Collapsed" VerticalAlignment="Center" HorizontalAlignment="Center">
+     <TextBlock Text="{Binding Text, ElementName=Status}" TextAlignment="Center" FontWeight="SemiBold" FontSize="20" TextWrapping="Wrap" MaxWidth="580"/>
+     <TextBlock Text="Choose Oscilloscope, Streaming or Multimeter in the sidebar or on the handheld." TextAlignment="Center" Margin="0,10,0,0"/>
+    </StackPanel>
+    <Grid Name="LivePanel" Grid.Row="1">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <WrapPanel Grid.Row="1" Margin="0,0,0,13">
+      <StackPanel Margin="0,0,14,0"><TextBlock Text="Source" Margin="0,0,0,4"/><ComboBox Name="Source" Width="175" AutomationProperties.Name="Source"/></StackPanel>
+      <StackPanel Name="RangeGroup" Margin="0,0,14,0"><TextBlock Text="CH1 scale · 1×" Margin="0,0,0,4"/><ComboBox Name="Ranges" Width="150" AutomationProperties.Name="CH1 scale"/></StackPanel>
+      <StackPanel Name="CouplingGroup" Margin="0,0,14,0"><TextBlock Text="Coupling" Margin="0,0,0,4"/><ComboBox AutomationProperties.Name="Coupling" Name="Coupling" Width="90" SelectedIndex="1"><ComboBoxItem>DC</ComboBoxItem><ComboBoxItem>AC</ComboBoxItem></ComboBox></StackPanel>
+      <StackPanel Name="SnapshotOptions" Width="220" Visibility="Collapsed">
+       <TextBlock Text="Capture view" Margin="0,0,0,4"/>
+       <ComboBox AutomationProperties.Name="Capture view" Name="SnapshotZoom" SelectedIndex="0" ToolTip="Zoom, fold a stable waveform or show a Hann spectrum of one capture. Spectral peaks may include harmonics and aliases.">
      <ComboBoxItem>Full record</ComboBoxItem>
      <ComboBoxItem>2x  /  512 samples</ComboBoxItem>
      <ComboBoxItem>4x  /  256 samples</ComboBoxItem>
@@ -57,64 +56,61 @@
      <ComboBoxItem>Fold one cycle</ComboBoxItem>
      <ComboBoxItem>Spectrum (FFT)</ComboBoxItem>
     </ComboBox>
-   </StackPanel>
-   <StackPanel Grid.Column="4" Margin="0,0,12,0"><TextBlock Text="Source"/><ComboBox Name="Source" SelectedIndex="0"><ComboBoxItem>Analog input</ComboBoxItem><ComboBoxItem>FPGA test</ComboBoxItem><ComboBoxItem>MCU test</ComboBoxItem><ComboBoxItem>MCU +20%</ComboBoxItem><ComboBoxItem>FPGA runs</ComboBoxItem><ComboBoxItem>FPGA triangle</ComboBoxItem><ComboBoxItem>Packed ramp</ComboBoxItem><ComboBoxItem>Scope CH1</ComboBoxItem><ComboBoxItem>Scope CH2</ComboBoxItem><ComboBoxItem>CH1 + CH2</ComboBoxItem><ComboBoxItem>CH1 250 MS/s</ComboBoxItem></ComboBox></StackPanel>
-   <Button Grid.Column="5" Name="Connect" Content="Connect" VerticalAlignment="Bottom" Foreground="#072721" Background="#70E1C5" Click="ToggleLink"/>
-  </Grid>
-  <StackPanel Grid.Row="2" Margin="0,0,0,14">
-   <DockPanel Name="StreamingOptions">
-    <Button Name="Benchmark" DockPanel.Dock="Right" Content="Run benchmark" Click="RunBenchmark"/>
-    <TextBlock Text="Sample rate" VerticalAlignment="Center"/>
-    <ComboBox Name="Rates" Width="160" Margin="12,0,20,0" ToolTip="Auto uses qualified rates for this setup. Disconnect before changing rate."/>
-    <CheckBox Name="ShowTrace" Foreground="#E8EFF5" VerticalAlignment="Center" IsChecked="True" Content="Live trace" Margin="0,0,18,0"/>
-    <CheckBox Name="PlanDisk" Foreground="#E8EFF5" VerticalAlignment="Center" IsChecked="True" Content="Include disk" ToolTip="Include recording in Auto selection and in benchmarks. Ordinary recordings always start manually." Margin="0,0,18,0"/>
-    <ComboBox Name="Duration" Width="113" SelectedIndex="0" Margin="0,0,12,0" HorizontalAlignment="Left">
-     <ComboBoxItem>30 s check</ComboBoxItem><ComboBoxItem>10 min</ComboBoxItem><ComboBoxItem>30 min</ComboBoxItem>
-    </ComboBox>
-   </DockPanel>
-   <TextBlock Name="Advice" TextWrapping="Wrap" Foreground="#FFCB69" Margin="0,8,0,0"/>
-  </StackPanel>
-  <Border Grid.Row="3" Background="#080F17" BorderBrush="#29394B" BorderThickness="1" CornerRadius="8" Padding="16">
+      </StackPanel>
+      <StackPanel Name="StreamingOptions" Orientation="Horizontal">
+       <StackPanel><TextBlock Text="Sample rate" Margin="0,0,0,4"/><ComboBox Name="Rates" Width="158" AutomationProperties.Name="Sample rate"/></StackPanel>
+       <CheckBox Name="ShowTrace" VerticalAlignment="Bottom" IsChecked="True" Content="Live trace" Margin="14,0,8,0"/>
+       <CheckBox Name="PlanDisk" VerticalAlignment="Bottom" IsChecked="True" Content="Include disk" ToolTip="Include recording when qualifying a rate"/>
+      </StackPanel>
+     </WrapPanel>
+     <StackPanel Grid.Row="2" Margin="0,0,0,12">
+      <StackPanel Name="BenchOptions" Orientation="Horizontal" Margin="0,0,0,10">
+       <ComboBox AutomationProperties.Name="Benchmark duration" Name="Duration" SelectedIndex="0" Width="140"><ComboBoxItem>30 s check</ComboBoxItem><ComboBoxItem>10 min</ComboBoxItem><ComboBoxItem>30 min</ComboBoxItem></ComboBox>
+       <Button Name="Benchmark" Content="Run benchmark" Click="RunBenchmark" Margin="10,0,0,0"/>
+      </StackPanel>
+      <TextBlock Name="Advice" TextWrapping="Wrap" Opacity=".8"/>
+     </StackPanel>
+     <Border Grid.Row="3" Background="{DynamicResource PlotBg}" BorderBrush="{DynamicResource GridInk}" BorderThickness="1" CornerRadius="8" Padding="16">
    <Grid>
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <DockPanel Margin="0,0,0,12">
-     <TextBlock Name="Rate" DockPanel.Dock="Right" Foreground="#98ADBF" Text="250 kS/s    ·    8-bit"/>
-     <TextBlock Name="Readings" Foreground="#FFCB69" FontWeight="SemiBold"/>
+     <TextBlock Name="Rate" DockPanel.Dock="Right" Foreground="{DynamicResource TextInk}" Text="250 kS/s    ·    8-bit"/>
+     <TextBlock TextTrimming="CharacterEllipsis" Name="Readings" Foreground="{DynamicResource Ink}" FontWeight="SemiBold"/>
     </DockPanel>
     <Grid Grid.Row="1" Margin="0,0,0,8">
-     <Canvas Name="Axis" Width="83" HorizontalAlignment="Left" TextBlock.Foreground="#A4B8CA" TextBlock.FontSize="13"/>
-     <Canvas Name="SpectrumAxis" Margin="96,0,0,0" TextBlock.Foreground="#A4B8CA" TextBlock.FontSize="13" Visibility="Hidden" IsHitTestVisible="False"/>
+     <Canvas Name="Axis" ClipToBounds="True" Width="83" HorizontalAlignment="Left" TextBlock.Foreground="{DynamicResource TextInk}" TextBlock.FontSize="13"/>
+     <Canvas ClipToBounds="True" Name="SpectrumAxis" Margin="96,0,0,0" TextBlock.Foreground="{DynamicResource TextInk}" TextBlock.FontSize="13" Visibility="Hidden" IsHitTestVisible="False"/>
      <Canvas Name="Plot" Background="Transparent" MouseLeftButtonDown="TuneFromSpectrum" Margin="96,0,0,0" ClipToBounds="True">
-      <Path Name="GridLines" Stroke="#1F3041" StrokeThickness="1"/>
-      <Line Name="ZeroLine" Stroke="#609E9C" StrokeDashArray="5,4" Visibility="Hidden"/>
+      <Path Name="GridLines" Stroke="{DynamicResource GridInk}" StrokeThickness="1"/>
+      <Line Name="ZeroLine" Stroke="{DynamicResource AuxInk}" StrokeDashArray="5,4" Visibility="Hidden"/>
       <Image Name="Dense" SnapsToDevicePixels="True" IsHitTestVisible="False"/>
-      <Path Name="Trace" Stroke="#FFCB69" StrokeThickness="1.25"/>
-      <Line Name="CarrierLine" Stroke="#74DDC7" StrokeDashArray="4,3" Visibility="Hidden"/>
-      <Path Name="Trace2" Stroke="#62CBFF" StrokeThickness="1.25"/>
+      <Path Name="Trace" Stroke="{DynamicResource Ink}" StrokeThickness="1.25"/>
+      <Line Name="CarrierLine" Stroke="{DynamicResource AuxInk}" StrokeDashArray="4,3" Visibility="Hidden"/>
+      <Path Name="Trace2" Stroke="{DynamicResource Ink2}" StrokeThickness="1.25"/>
      </Canvas>
     </Grid>
-    <DockPanel Grid.Row="2" Height="29">
-     <TextBlock Name="Hint" ToolTip="Delivered samples per second, DATA bytes per second and decoded bytes per DATA byte, including framing. Values below 1 indicate overhead." DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#93AABD" Text="Select USB Streaming on the scope to connect."/>
+    <DockPanel Grid.Row="2" MinHeight="33">
+     <TextBlock Name="Hint" ToolTip="Delivered samples per second, DATA bytes per second and decoded bytes per DATA byte, including framing. Values below 1 indicate overhead." DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="{DynamicResource TextInk}" Text="Select USB Streaming on the scope to connect."/>
      <Button Name="Zero" DockPanel.Dock="Left" Padding="10,4" Margin="0,0,12,0" Click="SetZero" Content="Set 0 V" Visibility="Collapsed" ToolTip="Apply a known 0 V to CH1, let it settle, then click to capture the reference for this DC session."/>
-     <TextBlock Name="Frequency" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,18,0" Foreground="#FFCB69" FontWeight="SemiBold" ToolTip="Estimated from consecutive samples. Slow signals can use the full selected time span. Unstable edges or insufficient cycles leave this blank. Above-band signals can alias."/>
-     <TextBlock Name="Reference" VerticalAlignment="Center" Foreground="#74DDC7"/>
+     <TextBlock Name="Frequency" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,18,0" Foreground="{DynamicResource Ink}" FontWeight="SemiBold" ToolTip="Estimated from consecutive samples. Slow signals can use the full selected time span. Unstable edges or insufficient cycles leave this blank. Above-band signals can alias."/>
+     <TextBlock Name="Reference" VerticalAlignment="Center" Foreground="{DynamicResource AuxInk}"/>
     </DockPanel>
    </Grid>
   </Border>
-  <TextBlock Grid.Row="4" Name="Stats" TextWrapping="Wrap" Margin="0,14" FontFamily="Consolas" Foreground="#B2C7D9" Text="Waiting for live samples"/>
+  <TextBlock Grid.Row="4" Name="Stats" TextWrapping="Wrap" Margin="0,14" FontFamily="Consolas" Text="Waiting for live samples"/>
   <DockPanel Name="CaptureControls" Grid.Row="5" Visibility="Collapsed">
-   <Button Name="RecordCaptures" DockPanel.Dock="Right" Content="Record captures" Background="#963D4B" Click="ToggleCaptures" IsEnabled="False"
+   <Button Name="RecordCaptures" DockPanel.Dock="Right" Content="Record captures" Click="ToggleCaptures" IsEnabled="False"
            ToolTip="Save each new capture to JSON Lines. Snapshot views only affect the display."/>
    <StackPanel VerticalAlignment="Center" Margin="0,0,15,0">
-    <TextBlock Text="Independent captures · Gaps between records · No audio" Foreground="#E8EFF5"/>
-    <TextBlock Name="CaptureFile" Foreground="#9BB2C7" TextTrimming="CharacterEllipsis"/>
+    <TextBlock Text="Independent captures · Gaps between records · No audio"/>
+    <TextBlock Name="CaptureFile" TextTrimming="CharacterEllipsis"/>
    </StackPanel>
   </DockPanel>
-  <DockPanel Name="StreamingControls" Grid.Row="5">
-   <Button Name="Record" DockPanel.Dock="Right" Content="Record raw" Background="#963D4B" Click="ToggleRecording" IsEnabled="False"/>
+  <WrapPanel Name="StreamingControls" Grid.Row="5">
+   <Button Name="Record" Margin="0,0,12,0" DockPanel.Dock="Right" Content="Record raw" Click="ToggleRecording" IsEnabled="False"/>
    <TextBlock VerticalAlignment="Center" Text="View"/>
    <ComboBox Name="SpanBox" Margin="10,0,14,0" Width="116" ToolTip="Choose a time span or a spectrum of the newest 8,192 uninterrupted samples. This affects the display only."/>
-   <CheckBox Name="EdgeLock" VerticalAlignment="Center" Foreground="#E8EFF5" Margin="0,0,12,0" Content="Rising edge" ToolTip="Align the display to a recent rising edge at 25% of the plot. Free runs if there is no suitable edge. Recording and audio stay live."/>
+   <CheckBox Name="EdgeLock" VerticalAlignment="Center" Margin="0,0,12,0" Content="Rising edge" ToolTip="Align the display to a recent rising edge at 25% of the plot. Free runs if there is no suitable edge. Recording and audio stay live."/>
    <ComboBox Name="SpectrumZoom" SelectedIndex="0" Width="94" Margin="0,0,12,0" Visibility="Collapsed"
              ToolTip="Zoom around the tuned carrier, or from DC in Direct mode. The FFT still uses 8,192 samples.">
     <ComboBoxItem>Full band</ComboBoxItem>
@@ -122,7 +118,7 @@
     <ComboBoxItem>16× zoom</ComboBoxItem>
     <ComboBoxItem>64× zoom</ComboBoxItem>
    </ComboBox>
-   <CheckBox Name="Listen" VerticalAlignment="Center" Foreground="#E8EFF5" IsChecked="True" Content="Listen"/>
+   <CheckBox Name="Listen" VerticalAlignment="Center" IsChecked="True" Content="Listen"/>
    <StackPanel Name="TuningControls" Orientation="Horizontal" VerticalAlignment="Center">
     <ComboBox Name="Detector" Width="94" Margin="10,0,0,0" SelectedIndex="0" ToolTip="Audio only. Select before connecting. Recording and trace stay raw. NFM means narrowband FM.">
      <ComboBoxItem>Direct</ComboBoxItem><ComboBoxItem>AM</ComboBoxItem><ComboBoxItem>NFM</ComboBoxItem>
@@ -132,9 +128,44 @@
      <TextBlock Text="kHz" VerticalAlignment="Center"/>
     </StackPanel>
    </StackPanel>
-   <Slider Margin="12,0,8,0" Minimum="0" Maximum="2" Value="0.25" Width="110" Name="Volume" VerticalAlignment="Center"/>
+   <Slider Margin="12,0,8,0" Minimum="0" Maximum="2" Value="0.25" Width="110" AutomationProperties.Name="Monitor volume" Name="Volume" VerticalAlignment="Center"/>
    <TextBlock Name="Level" VerticalAlignment="Center"/>
+  </WrapPanel>
+  <TextBlock Grid.Row="6" Name="Footer" TextTrimming="CharacterEllipsis" Margin="0,12,0,0" Text="Select FPGA pattern for qualification. Benchmarks exercise the audio endpoint at zero gain."/>
+
+    </Grid>
+    <Grid Grid.Row="1" Name="MeterPanel" Visibility="Collapsed">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+     <DockPanel Margin="0,0,0,12">
+      <Button DockPanel.Dock="Right" Name="RecordMeter" Content="Record session" Click="ToggleMeterFile" IsEnabled="False"/>
+      <StackPanel Orientation="Horizontal">
+       <TextBlock Text="Function" VerticalAlignment="Center" Margin="0,0,12,0"/>
+       <ComboBox Name="Functions" Width="205" AutomationProperties.Name="Meter function"/>
+       <Button Name="Apply" Click="ApplyMeter" Content="Apply" Margin="8,0,0,0" IsEnabled="False"/>
+      </StackPanel>
+     </DockPanel>
+     <DockPanel Grid.Row="1" Margin="0,0,0,10">
+      <TextBlock Name="LiveNumber" FontSize="44" FontWeight="SemiBold" MinWidth="240" Text="—"/>
+      <TextBlock Name="MeterNotice" TextWrapping="Wrap" VerticalAlignment="Center" Margin="18,0,0,0" Text="Select Multimeter on the 2C53T, then connect to see readings."/>
+     </DockPanel>
+     <TextBlock Grid.Row="2" Name="MeterPath" TextTrimming="CharacterEllipsis" Margin="0,0,0,4"/>
+     <local:HistoryPanel Grid.Row="3" x:Name="History"/>
+    </Grid>
+    <Grid Grid.Row="1" Name="ArchivePanel" Visibility="Collapsed">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+     <DockPanel Margin="0,0,0,8">
+      <Button Click="OpenRecording" Content="Open recording…" Margin="0,0,12,0"/>
+      <TextBlock Name="FileInfoLabel" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Text="Meter session, oscilloscope capture or continuous CH1 stream"/>
+     </DockPanel>
+     <TextBlock Name="ReviewStatus" Grid.Row="1" TextWrapping="Wrap" Margin="0,0,0,8"/>
+     <local:HistoryPanel Grid.Row="2" x:Name="Review"/>
+    </Grid>
+   </Grid>
+  </Border>
+  <DockPanel Grid.Row="1" Grid.ColumnSpan="2" Margin="16,7">
+   <Button Name="GlobalStop" DockPanel.Dock="Right" Click="StopActive" Margin="10,0,0,0" Visibility="Collapsed" Content="Stop recording"/>
+   <TextBlock Name="GlobalInfo" DockPanel.Dock="Right" VerticalAlignment="Center" FontWeight="SemiBold" Margin="12,0,0,0"/>
+   <TextBlock Name="Status" VerticalAlignment="Center" MinHeight="24" TextTrimming="CharacterEllipsis" Text="Disconnected"/>
   </DockPanel>
-  <TextBlock Grid.Row="6" Name="Footer" TextTrimming="CharacterEllipsis" Margin="0,12,0,0" Foreground="#9BB2C7" Text="Select FPGA pattern for qualification. Benchmarks exercise the audio endpoint at zero gain."/>
  </Grid>
 </Window>

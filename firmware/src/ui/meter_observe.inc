@@ -79,6 +79,9 @@ static void filtered_reading(meter_reading_t *r)
 
 bool meter_observe(void)
 {
+#ifdef METER_LOG
+    meter_log_sync();
+#endif
     static uint32_t previous, dropped;
     static uint8_t mode, range, decimals;
     static const char *source_unit;
@@ -94,11 +97,20 @@ bool meter_observe(void)
             smoothing.valid = false;
             gap = true;
             hold_stable_count = 0;
+#ifdef METER_LOG
+            if (skipped) meter_log_publish(ML_HISTORY_LOSS,h.received,skipped);
+            if (dropped!=meter_rx_dropped)
+                meter_log_publish(ML_RX_LOSS,h.received,meter_rx_dropped-dropped);
+#endif
             dropped = meter_rx_dropped;
         }
         previous = h.update_count;
         if (h.submode != meter_submode || h.result_class != METER_RESULT_NORMAL ||
             !str_is_number(h.display_str) || !h.unit_suffix) {
+#ifdef METER_LOG
+            meter_log_publish(h.submode==meter_submode && h.result_class==METER_RESULT_OVERLOAD ?
+                              ML_OVERLOAD : ML_INVALID,h.received,h.reject_reason);
+#endif
             audio_invalid(meter_submode,h.submode==meter_submode && h.result_class==METER_RESULT_OVERLOAD);
             smoothing.valid = false;
             gap = true;
@@ -140,6 +152,9 @@ bool meter_observe(void)
         const char *unit = h.unit_suffix;
         resistance_in_ohms(mode, &unit, &value, &dec);
         changed |= !history_unit || strcmp(history_unit, unit);
+#ifdef METER_LOG
+        meter_log_value(mode,h.received,value,dec,unit);
+#endif
         history_units(unit, dec);
         meter_update_stats(value);
         ++measure_stats.accepted;
@@ -152,6 +167,9 @@ bool meter_observe(void)
     if (smoothing.valid && xTaskGetTickCount()-smoothing.tick >
                            (mode == 9 ? 15000u : 3000u)) {
         smoothing.valid = false;
+#ifdef METER_LOG
+        meter_log_publish(ML_STALE,xTaskGetTickCount(),0);
+#endif
         reading_expired = true;
         gap = true;
         changed = true;

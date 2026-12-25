@@ -156,14 +156,28 @@ public sealed class AudioMonitor
         return sum;
     }
 
-    public void Read(Span<float> output, float gain)
+    // A saved stream has an exact sample clock. Reuse kernels across gaps,
+    // start at the requested sample, and supply zero context on both edges.
+    internal int LookAhead => Radius+(int)Math.Ceiling(rate/OutputRate)+2;
+    internal void SeekOffline()
+    {
+        head=0;
+        pos=previous=dc=0;
+        Array.Clear(ring, Capacity-Radius, Radius);
+    }
+    internal void PadOffline()
+    {
+        for(int i=0;i<LookAhead;i++) ring[head++ & (Capacity-1)]=0;
+    }
+
+    public void Read(Span<float> output, float gain, bool offline=false)
     {
         lock (gate)
         {
             output.Clear();
-            if (!primed && head - pos < Target) return;
+            if (!offline && !primed && head - pos < Target) return;
             primed = true;
-            double error = (head - pos - Target) / (double)Target;
+            double error = offline ? 0 : (head - pos - Target) / (double)Target;
             double step = rate / OutputRate * (1 + Math.Clamp(error * 0.004, -0.002, 0.002));
             for (int i = 0; i < output.Length; i++)
             {

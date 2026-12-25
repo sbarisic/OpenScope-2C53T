@@ -13,6 +13,7 @@
  */
 
 #include "../ui/scope_mask.h"
+#include "meter_log.h"
 #include "input_handler.h"
 #include "instrument_menu.h"
 #include "acquire_rate.h"
@@ -1644,6 +1645,30 @@ static void accepted_key(button_id_t b,QueueHandle_t dq,bool recovery,bool repea
         audio_cue(held?FX_LIVE:FX_HOLD);
     else audio_cue(b==BTN_MENU ? FX_BACK : b==BTN_OK ? FX_ACCEPT : FX_CLICK);
 }
+
+#ifdef METER_LOG
+void input_meter_remote(QueueHandle_t dq, bool local)
+{
+    bool blocked=local || keys.held || meter_picker_active() || monitor_editing() ||
+                 settings_app_active() || stream_active();
+#ifdef CAN_LISTEN
+    blocked=blocked || cl_active();
+#endif
+    menu_id_t root=menu_current().root;
+    int dest=instrument_take(blocked || (root && root!=IM_MODES && root!=IM_RETURN));
+    if (dest>=0) {
+        menu_cancel();
+        enter_destination((unsigned)dest);
+        input_key_resync(keys.held,dq);
+        send_cmd(dq,DCMD_REDRAW_ALL);
+        return;
+    }
+    if (meter_log_input(blocked || root)) {
+        audio_cue(FX_FUNCTION);
+        send_cmd(dq,DCMD_DRAW_METER);
+    }
+}
+#endif
 
 void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
 {

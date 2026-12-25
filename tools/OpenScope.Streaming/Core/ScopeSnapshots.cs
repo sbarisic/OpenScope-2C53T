@@ -132,6 +132,7 @@ public sealed class SnapshotReader(IMonitor device, int channel)
     volatile int generation;
     public int Connection => generation;
     public bool CanRecord { get { lock (gate) return connected && Latest!=null && archive==null && closing.IsCompleted; } }
+    public int Backlog { get { lock(gate) return archive?.Backlog??0; } }
     public bool Recording { get { lock (gate) return archive!=null; } }
     public volatile string LastFile = "";
     public string FileStatus
@@ -192,7 +193,8 @@ public sealed class SnapshotReader(IMonitor device, int channel)
             try
             {
                 using var port=device.Open();
-                if (cancel.WaitHandle.WaitOne(device.SettleMs)) return;
+                if (cancel.WaitHandle.WaitOne(device.SettleMs) || device.ModeChanged(port,true)) return;
+                long nextProbe=Environment.TickCount64+350;
                 lock (gate)
                 {
                     generation++;
@@ -204,6 +206,11 @@ public sealed class SnapshotReader(IMonitor device, int channel)
                 RecordsPerSecond=0;
                 while (!cancel.IsCancellationRequested)
                 {
+                    if (Environment.TickCount64>=nextProbe)
+                    {
+                        if (device.ModeChanged(port,false)) return;
+                        nextProbe=Environment.TickCount64+350;
+                    }
                     port.Write(request,0,request.Length);
                     var frame=ReadCapture(port,channel,buffer);
                     long now=Environment.TickCount64;

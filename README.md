@@ -1,6 +1,6 @@
 # OpenScope for the FNIRSI 2C53T
 
-**Continuous CH1 recording over USB, a Windows signal monitor and a multimeter you can use by ear.** This is the experimental `continuous-streaming` branch of [David Clawson’s OpenScope](https://github.com/DavidClawson/OpenScope-2C53T). The firmware runs on the original hardware with the case closed.
+**Log a multimeter session, capture both scope channels or stream CH1 to Windows.** This is the experimental `continuous-streaming` branch of [David Clawson’s OpenScope](https://github.com/DavidClawson/OpenScope-2C53T). The firmware runs on the original hardware with the case closed.
 
 [Build and install](#getting-started) · [Windows monitor](#record-and-listen-on-windows) · [Meter audio](#meter-audio) · [Button manual](docs/button_manual.md) · [Bench results](docs/design/ch1_streaming.md#dual-image-bench-results)
 
@@ -30,17 +30,29 @@ For a recording you can play back, use **USB Streaming**. For a close look at fa
 
 ## Record and listen on Windows
 
+### Log voltage, current, resistance or continuity
+
+![Windows Multimeter showing a simulated voltage trace with two dips, statistics and a segment selector](docs/screenshots/readme-meter-pc.png)
+
+In **OpenScope.Monitor.exe**, click **Connect**. The app follows the handheld. Select **Multimeter** in the sidebar or use **MENU → Multimeter** on the device, then click **Record session**. Switching to Oscilloscope or Streaming pauses the meter log. Returning resumes the same file with a marked gap. Use **MOVE** on the handheld or select a function and press **Apply** on the PC. Each confirmed change starts a segment in the same `.osmeter` file. **HOLD** freezes the handheld digits while the PC keeps logging fresh filtered readings.
+
+Use **Recordings** to reopen a session, inspect an interruption or export CSV. You can review another recording while capture continues. **Follow Live** returns the meter graph to the latest segment. The screenshots use simulated signals.
+
+[Windows guide, file formats and recovery](tools/OpenScope.Streaming/README.md)
+
+### Stream CH1 and listen
+
 ![CH1 Monitor plotting a simulated 500 Hz waveform over a 10 ms window at 250 kS/s](docs/screenshots/readme-monitor.png)
 
 *The Windows application rendered this example with simulated input.*
 
 1. Connect the scope by USB. Choose **MENU → USB Streaming** and wait for **Waiting for PC**. The scope briefly disconnects as it restarts with the streaming FPGA image.
-2. Open **OpenScope.Monitor.exe**, scan for the scope and select **Analog input**. Choose the CH1 scale, coupling and **Auto** rate. Leave **Include disk** checked if you plan to record.
+2. Open **OpenScope.Monitor.exe**, choose **Streaming**, scan for the scope and select **Analog input**. Choose the CH1 scale, coupling and **Auto** rate. Leave **Include disk** checked if you plan to record.
 3. Choose **Direct** for a microphone or piezo pickup. For a modulated signal, choose [AM or narrowband FM](docs/design/ch1_streaming.md#live-am-and-narrowband-fm) and enter the carrier in kHz. Enable **Listen**, start at low volume and click **Connect**.
 4. Click **Record raw**. The [recording](docs/design/ch1_streaming.md#files-and-audio) contains unsigned 8-bit samples in `.u8` and timing, scale and gap information in `.jsonl`. Listening and demodulation leave those samples unchanged.
-5. Stop recording and disconnect in the app. Press **OK** on the scope to restart into the instrument image and return to the mode picker.
+5. Stop recording. Select **Oscilloscope** or **Multimeter** in the sidebar, or press **OK** on the scope to return to the mode picker. Windows reconnects after the FPGA image changes.
 
-The monitor keeps the recording rate fixed and marks lost samples. After a cable interruption, start a new recording manually. For higher rates, [benchmark the workload](docs/design/ch1_streaming.md#rate-qualification) with the features you intend to use. A 30-second check is useful for screening. Auto qualification uses the 30-minute FPGA test.
+Streaming keeps the recording rate fixed and marks lost samples. Restart CH1 and scope recordings manually after a cable interruption. Meter sessions resume automatically on the same USB serial. For higher rates, [benchmark the workload](docs/design/ch1_streaming.md#rate-qualification) with the features you intend to use. Open **Diagnostics** for the test patterns. A 30-second check is useful for screening. Auto qualification uses the 30-minute FPGA test.
 
 ## On the handheld
 

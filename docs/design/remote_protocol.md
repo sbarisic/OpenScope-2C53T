@@ -14,6 +14,81 @@ replies, including matching generation and timebase, before reconstructing
 CH1. Ordinary `GET_WAVEFORM` replies never authorize interleaving.
 See [fast CH1](ch1_streaming.md#fast-ch1-and-the-frequency-counter).
 
+## Instrument selection
+
+On connection, send `STR_CAPS` (0x30, payload 0x01). Byte 1 of the 12-byte
+0xA0 reply reports the stream state. State 0 allows instrument queries.
+Check only between complete captures, outside a running data stream.
+
+| Request | Payload | Reply |
+|---|---|---|
+| 0x2E query | Empty | 0x98 with current mode, remembered meter function and switch pending (three u8) |
+| 0x2E select | Last observed mode, last observed meter function, destination (three u8) | 0x98 with pending set if queued, otherwise NAK |
+
+Current modes are Scope (0), Meter (1), Generator (2) and Settings (3).
+Allowed destinations are Scope (0), Meter (1, functions 0–7) and USB Streaming (4).
+The input task rechecks the source and function and discards blocked or stale
+requests after at most 500 ms. Confirm the result by reading state again.
+Do not replay a selection after a lost reply.
+
+For an active stream, stop acquisition first. In the waiting state, 0x34 with
+ASCII `FWC1` requests the same exit as **OK**. Expect USB to restart without
+an acknowledgement. Reopen the same serial number and check the mode before
+requesting a destination from the returning mode picker.
+
+## Filtered meter log v1
+
+The default `guest-stream` build adds these commands in the instrument image
+with DISPLAY_PIPELINE enabled. The original GET_METER command remains available.
+Use the normal 0xAA frame, big-endian payload length and XOR check. Multi-byte
+payload fields below are little-endian. Implementations are in
+[meter_log.c](../../firmware/src/drivers/meter_log.c) and
+[MeterProtocol.cs](../../tools/OpenScope.Streaming/Core/MeterProtocol.cs).
+
+| Request | Payload | Reply |
+|---|---|---|
+| 0x2B state | Nonzero proposed boot label (u32) | 0x95 header. Start polling at its first sequence |
+| 0x2C read | Boot label, next requested sequence (two u32) | 0x96 header and up to eight records |
+| 0x2D select | Boot label, nonzero request ID, expected generation (three u32), function (u8) | 0x97 header. Poll for confirmation |
+
+| Header offset | Field |
+|---|---|
+| 0–3 | Version 1, current function, flags, request result (four u8) |
+| 4, 8, 12 | Boot label, function generation, latest request ID (u32) |
+| 16, 20, 24 | Current tick, first sequence, overwritten records before first (u32) |
+| 28–31 | Record count, supported function mask 0xFF, last target or 255, milliseconds per tick (1) |
+
+Functions 0–7 are DC V, AC V, DC mA, DC A, AC mA, AC A, resistance and
+continuity. Other local functions are unsupported. 255 indicates another
+instrument. Flag bits 0–4 are selector confirmed, Fast continuity, display
+HOLD, switching or auto-select busy, and closed contact. Request results
+0–5 are idle, queued, applying, confirmed, rejected and failed. A queued
+request does not confirm a relay switch. The input task checks generation,
+local activity, picker state and request age again before using the normal
+function setter. Wait for fresh numeric data or OL after confirmation.
+
+Each 20-byte record holds sequence, source tick, generation (three u32),
+signed detail (i32), function, kind, unit ID and decimal places (four u8).
+For kind 0, divide detail by 10 raised to the decimal places. Unit IDs
+0–7 are V, mV, A, mA, Ω, kΩ, MΩ and µA. Only numeric records use those units.
+
+| Kind | Meaning |
+|---|---|
+| 0–3 | Filtered value, function ready, HOLD, resume |
+| 4–6 | OL, invalid report, stale |
+| 7–9 | Contact, open, brief break confirmed by the Fast detector |
+| 10–11 | Lost report history, serial receive loss. Detail carries the count |
+| 12–15 | Threshold, Fast, switching, selector unconfirmed |
+
+The first state query assigns a volatile boot label. Query again after each
+reconnect and follow the current function. Never replay a previous select.
+The ring orders readings and events together across 64 entries. Advance by
+lost count plus returned count modulo 2³². A repeated read of retained data
+does not consume it. A new boot resets the ring. Tick differences are also
+modulo 2³². Report timestamps can precede a contact event published earlier.
+A break timestamp records when the detector resumed. Pulse width is unknown.
+Polling inhibits auto-off in meter mode for two seconds after the last read.
+
 The following describes the existing snapshot protocol.
 
 **Status:** §6 first task implemented, plus `BUTTON` (M4), `GET_METER` (M3 one-shot) and

@@ -19,6 +19,7 @@ sealed class SnapshotArchive
 
     public Task Completion { get; }
     public string Name { get; }
+    public int Backlog => queue.Reader.Count;
     public long Dropped => Interlocked.Read(ref dropped);
     public long Saved => Interlocked.Read(ref saved);
     public volatile string? Error;

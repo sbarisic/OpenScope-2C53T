@@ -1,6 +1,14 @@
 # Continuous CH1 streaming (experimental)
 
-Choose **MENU → USB Streaming** and wait for **Waiting for PC**. The
+In the [Windows monitor](../../tools/OpenScope.Streaming/README.md), choose
+**Streaming** for analog CH1 and **Diagnostics** for FPGA and MCU patterns
+and rate qualification. Use **Oscilloscope** for individual captures or
+**Multimeter** for filtered meter logging in the instrument image.
+**Recordings** opens a saved stream by its JSONL index or matching U8 file.
+
+Select **Streaming** in the connected sidebar or choose **MENU → USB Streaming**
+on the handheld. The app follows handheld changes and reconnects by USB serial.
+A connected receiver can start sampling as soon as the streaming image is ready. The
 `guest-stream` firmware contains two FPGA configurations. Entering streaming
 restarts the MCU and loads the streaming image. **OK** stops it and restarts
 into the instrument image with the mode picker open. USB briefly disappears

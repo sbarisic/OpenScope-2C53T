@@ -6,6 +6,7 @@
  */
 
 #include "esp_comm.h"
+#include "meter_log.h"
 #include "stream.h"
 #ifdef CAN_LISTEN
 #include "can_listen.h"
@@ -793,6 +794,16 @@ void esp_comm_process(const esp_packet_t *pkt)
         stream_request(pkt->cmd,pkt->payload,pkt->payload_len);
         return;
     }
+#ifdef METER_LOG
+    if (pkt->cmd==0x2e) {
+        instrument_command(pkt->payload,pkt->payload_len);
+        return;
+    }
+    if (pkt->cmd>=0x2b && pkt->cmd<=0x2d) {
+        meter_log_command(pkt->cmd,pkt->payload,pkt->payload_len);
+        return;
+    }
+#endif
     if (pkt->cmd==STR_CAPS) {
         uint8_t idle[STREAM_MAX_CAPS];
         unsigned ext=pkt->payload_len==2 && pkt->payload[0]==2 && pkt->payload[1]<=7 ? pkt->payload[1] : 0;

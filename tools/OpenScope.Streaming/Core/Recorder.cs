@@ -7,6 +7,7 @@ namespace OpenScope.Streaming;
 public sealed class Recorder
 {
     readonly Channel<Block> blocks;
+    public int Backlog => blocks.Reader.Count;
     public int PeakBacklog { get; private set; }
     readonly Task writer;
     string reason = "interrupted";
