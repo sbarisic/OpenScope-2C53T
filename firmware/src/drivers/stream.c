@@ -151,6 +151,11 @@ stream_view_t stream_view(void)
     return copy;
 }
 
+static inline bool stream_data_frame(const frame_t *f)
+{
+    return f->bytes[1]==STR_COMPACT || f->bytes[1]==STR_GROUP ||
+           (f->bytes[1]==STR_DATA && f->bytes[4]==2);
+}
 void stream_usb_irq(void)
 {
     if (head == tail)
@@ -168,10 +173,8 @@ void stream_usb_irq(void)
     uint8_t *packet=f->bytes+offset;
     static uint8_t joined[64] __attribute__((aligned(4)));
     unsigned next=(tail+1u)%SLOTS;
-    if (n<64 && next!=head &&
-        (f->bytes[1]==STR_COMPACT || f->bytes[1]==STR_GROUP || (f->bytes[1]==STR_DATA && f->bytes[4]==2)) &&
-        queue[next].bytes[1]==f->bytes[1] && queue[next].length>64 &&
-        (queue[next].length+n)%64) {
+    if (n<64 && next!=head && stream_data_frame(f) && stream_data_frame(&queue[next]) &&
+        queue[next].length>64-n && (queue[next].length+n)%64) {
         extra=64-n;
         memcpy(joined,packet,n);
         memcpy(joined+n,queue[next].bytes,extra);

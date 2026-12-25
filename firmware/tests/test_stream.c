@@ -10,7 +10,7 @@ static bool connected = true, pending, blocked;
 static uint16_t tag;
 static bool read_failure;
 static bool predict, noisy, periodic;
-static unsigned size;
+static unsigned size, packets, short_packets;
 static uint8_t bytes[STREAM_SLOTS * STREAM_BYTES + 32768];
 static int stalled;
 #ifdef STREAM_BITMAP
@@ -36,6 +36,8 @@ bool stream_usb_push(uint8_t *p, uint16_t n)
     if (blocked)
         return false;
     assert(n <= 64 && size + n <= sizeof bytes);
+    packets++;
+    if (n<64) short_packets++;
     memcpy(bytes + size, p, n);
     size += n;
     return true;
@@ -253,6 +255,14 @@ static void check_period(void)
 
 int main(int argc, char **argv)
 {
+    for (unsigned mask=0;mask<256;mask++) {
+        uint32_t a=0xfefefefeu,b=0x5a5a5a5au;
+        for (unsigned i=0;i<4;i++) {
+            a|=((mask>>i)&1u)<<(8*i);
+            b|=((mask>>(4+i))&1u)<<(8*i);
+        }
+        assert(str_lanes(a,b)==mask);
+    }
     check_period();
     for (unsigned pred=0;pred<=6;pred++) {
         unsigned width=pred==1||pred==2 ? 128 : 64;
@@ -481,7 +491,32 @@ int main(int argc, char **argv)
     clustered[9]=27;
     request(STR_START,clustered,10);
     assert(size==56 && bytes[54]==27);
+    /* Queue an A6, an A5 and a second A6 while USB is busy. Check
+     * that both mixed boundaries share a packet. Stop stays separate. */
+    blocked=true;
+    predict=true;
+    for (unsigned i=0;i<6;i++) sample();
+    predict=false;
+    sample();
+    predict=true;
+    for (unsigned i=0;i<6;i++) sample();
+    predict=false;
     request(STR_STOP,clustered,4);
+    assert(!size);
+    blocked=false;
+    packets=short_packets=0;
+    pump();
+    unsigned off=0;
+    const unsigned types[]={STR_GROUP,STR_COMPACT,STR_GROUP,STR_STATE};
+    for (unsigned i=0;i<4;i++) {
+        const uint8_t *f=bytes+off;
+        assert(f[0]==0xaa && f[1]==types[i]);
+        unsigned length=5u+(f[2]<<8)+f[3];
+        assert(off+length<=size);
+        if (i<3) assert(str_get(f+length-5)==str_crc(f+4,length-9));
+        off+=length;
+    }
+    assert(off==size && short_packets==2 && packets==(size-56+63)/64+1);
     ext[1]=5;
     request(STR_CAPS,ext,2);
     assert(size==73 && bytes[67]==11);

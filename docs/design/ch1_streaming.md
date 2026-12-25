@@ -854,6 +854,18 @@ rose from 4.89 to 6.06 MS/s with recording alone. Both runs had gaps.
 Offline checks of the updated encoder and decoder matched 44,106,240
 recorded samples and 19,526,656 synthetic samples.
 
+The next build folds eight parity bits together and lets queued A5 and
+A6 frames share a 64-byte USB packet. Control replies stay separate.
+On a later combined test at 6.25 MS/s, 10 kHz at 50% duty recorded
+37,642,752 samples and 20 kHz at 90% duty recorded 25,145,856 samples.
+Both files passed the length and index checks with zero gaps or audio
+underruns. On the 20 kHz file a hysteretic count (arm ≤ 130, rise ≥ 132)
+gave 80,468 edges at 312 or 313 samples apart and a 20,000.387 Hz fit.
+Duty cycle affected compressibility. In the same session
+10 kHz at 25% duty lost 1,730,048 samples, and 20 kHz at 75% duty
+lost 1,536 samples with recording alone. Check the loss counters even
+if the monitor shows a stable frequency.
+
 ### Earlier rate experiments
 
 An early D=2 test dropped 5,120 samples in 6 s, in bursts about 0.5 or

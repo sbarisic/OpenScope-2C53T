@@ -9,9 +9,12 @@
 #define STR_PAIR_MAX 84u
 #define STR_GROUP_MAX 6u
 
-static inline uint32_t str_lanes(uint32_t x)
+/* Fold eight parity bits in one multiply. Each byte holds a low
+ * and high nibble bit. No partial product exceeds 17*(1+2+4+8). */
+static inline unsigned str_lanes(uint32_t a, uint32_t b)
 {
-    return ((x & 0x01010101u) * 0x10204080u) >> 28;
+    uint32_t lanes=(a&0x01010101u) | ((b&0x01010101u)<<4);
+    return (lanes*0x01020408u)>>24;
 }
 
 /* For a cluster of three adjacent codes use a sparse plane of
@@ -35,7 +38,7 @@ static inline unsigned str_ternary(const uint8_t *samples, unsigned center, uint
             distance+=samples[j]>center ? samples[j]-center : center-samples[j];
 #endif
         if (distance>128) return 0;
-        unsigned mask=str_lanes(a^ref) | (str_lanes(b^ref)<<4);
+        unsigned mask=str_lanes(a^ref,b^ref);
         out[2+i/64]|=(uint8_t)(1u<<((i/8)&7));
         out[bytes++]=(uint8_t)mask;
         while (mask) {
@@ -97,23 +100,28 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
     for (unsigned i=0;i<128;i++) {
         unsigned codes=p[i];
 #if defined(__ARM_FEATURE_SIMD32) && !defined(STREAM_TEST)
-        if (!(codes & (codes>>1) & 0x55)) {
+        /* A sum of at most four unit steps cannot equal -128. Mark
+         * escape groups in the table to avoid a second code scan. */
 #define STR_BIN_DS(x) (((x)&3)==2 ? -1 : (int)((x)&3))
 #define STR_BIN_ACC(a,b,c,d) ((uint32_t)(uint8_t)(a) | ((uint32_t)(uint8_t)(a+b)<<8) | \
             ((uint32_t)(uint8_t)(a+b+c)<<16) | ((uint32_t)(uint8_t)(a+b+c+d)<<24))
-#define STR_BIN_DELTA(x) STR_BIN_ACC(STR_BIN_DS(x),STR_BIN_DS((x)>>2),STR_BIN_DS((x)>>4),STR_BIN_DS((x)>>6))
+#define STR_BIN_DELTA(x) (((x)&((x)>>1)&0x55) ? 0x80808080u : STR_BIN_ACC(STR_BIN_DS(x),STR_BIN_DS((x)>>2),STR_BIN_DS((x)>>4),STR_BIN_DS((x)>>6)))
 #define STR_BIN_ROW4(x) STR_BIN_DELTA(x),STR_BIN_DELTA(x+1),STR_BIN_DELTA(x+2),STR_BIN_DELTA(x+3)
 #define STR_BIN_ROW16(x) STR_BIN_ROW4(x),STR_BIN_ROW4(x+4),STR_BIN_ROW4(x+8),STR_BIN_ROW4(x+12)
 #define STR_BIN_ROW64(x) STR_BIN_ROW16(x),STR_BIN_ROW16(x+16),STR_BIN_ROW16(x+32),STR_BIN_ROW16(x+48)
-            static const uint32_t steps[]={STR_BIN_ROW64(0),STR_BIN_ROW64(64),STR_BIN_ROW64(128),STR_BIN_ROW64(192)};
+        static const uint32_t steps[]={
+            STR_BIN_ROW64(0),STR_BIN_ROW64(64),STR_BIN_ROW64(128),STR_BIN_ROW64(192)
+        };
 #undef STR_BIN_ROW64
 #undef STR_BIN_ROW16
 #undef STR_BIN_ROW4
 #undef STR_BIN_DELTA
 #undef STR_BIN_ACC
 #undef STR_BIN_DS
-            uint32_t four=__UADD8(steps[codes],prev*0x01010101u);
-            sum+=__USAD8(four,0);
+        uint32_t d=steps[codes];
+        if (d!=0x80808080u) {
+            uint32_t four=__UADD8(d,prev*0x01010101u);
+            sum=__USADA8(four,0,sum);
             __builtin_memcpy(samples+4*i,&four,4);
             prev=four>>24;
             continue;
@@ -159,14 +167,16 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
         compact=high-low<=7;
     }
     out[0]=(uint8_t)base;
+#if defined(__ARM_FEATURE_SIMD32) && !defined(STREAM_TEST)
+    uint32_t repeat=base*0x01010101u;
+#endif
     for (unsigned i=0;i<512;i+=8) {
         uint32_t a,b;
         __builtin_memcpy(&a,samples+i,4);
         __builtin_memcpy(&b,samples+i+4,4);
-        out[2+i/8]=(uint8_t)(str_lanes(a) | (str_lanes(b)<<4));
+        out[2+i/8]=(uint8_t)str_lanes(a,b);
 #if defined(__ARM_FEATURE_SIMD32) && !defined(STREAM_TEST)
-        uint32_t ref=base*0x01010101u;
-        if (((__USUB8(a,ref)|__USUB8(b,ref)) & 0xfefefefeu)==0) continue;
+        if (((__USUB8(a,repeat)|__USUB8(b,repeat)) & 0xfefefefeu)==0) continue;
 #endif
         for (unsigned j=i;j<i+8;j++) {
             if ((unsigned)samples[j]-base<=1) continue;
@@ -175,6 +185,9 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
                 unsigned next=samples[j]-(samples[j]>base);
                 unsigned distance=next>base ? next-base : base-next;
                 base=next;
+#if defined(__ARM_FEATURE_SIMD32) && !defined(STREAM_TEST)
+                repeat=base*0x01010101u;
+#endif
                 /* The parity bit selects which side of the previous
                  * pair moved. Short hops need only an index delta. */
                 unsigned gap=j-last;
