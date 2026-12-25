@@ -6,21 +6,36 @@ namespace OpenScope.Streaming;
 public sealed class AudioMonitor
 {
     public const int OutputRate = 48000;
-    const int Radius = 96, Phases = 128, Capacity = 131072;
-    const int Target = Wire.Rate * 115 / 1000; // plus the endpoint buffer
-    static readonly float[][] Kernel = BuildKernel();
-    readonly float[] ring = new float[Capacity];
+    const int Phases = 128;
+    readonly int Radius, Capacity;
+    readonly int Target;
+    readonly double rate, pole;
+    readonly float[][] Kernel;
+    readonly float[] ring;
+
+    public AudioMonitor(double rate = Wire.Rate)
+    {
+        this.rate = rate;
+        Radius = (int)Math.Ceiling(96 * rate / Wire.Rate);
+        Capacity = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Ceiling(rate / 2));
+        Target = (int)(rate * 0.115);
+        pole = Math.Pow(0.9995, Wire.Rate / rate);
+        ring = new float[Capacity];
+        pos = Radius;
+        Kernel = BuildKernel();
+    }
     readonly object gate = new();
     long head;
-    double pos = Radius, previous, dc;
+    double pos, previous, dc;
     bool primed;
+    public long Played { get; private set; }
     public long Underruns { get; private set; }
     public long Overruns { get; private set; }
     public int Buffered { get { lock (gate) return (int)(head - pos); } }
 
-    static float[][] BuildKernel()
+    float[][] BuildKernel()
     {
-        const double cut = 21000.0 / Wire.Rate;
+        double cut = 21000.0 / rate;
         var result = new float[Phases][];
         for (int p = 0; p < Phases; p++)
         {
@@ -47,7 +62,7 @@ public sealed class AudioMonitor
             {
                 // After a starvation event the endpoint has already played
                 // silence. Do not schedule the same outage a second time.
-                if (primed && block.Gap < Target)
+                if (primed && block.Gap < (ulong)Target)
                     for (int i = 0; i < (int)block.Gap; i++) ring[head++ & (Capacity - 1)] = 0;
                 else
                 {
@@ -60,7 +75,7 @@ public sealed class AudioMonitor
             foreach (var b in block.Samples)
             {
                 double x = (b - 128) / 128.0;
-                dc = x - previous + 0.9995 * dc;
+                dc = x - previous + pole * dc;
                 previous = x;
                 ring[head++ & (Capacity - 1)] = (float)dc;
             }
@@ -80,7 +95,7 @@ public sealed class AudioMonitor
             if (!primed && head - pos < Target) return;
             primed = true;
             double error = (head - pos - Target) / (double)Target;
-            double step = (double)Wire.Rate / OutputRate * (1 + Math.Clamp(error * 0.004, -0.002, 0.002));
+            double step = rate / OutputRate * (1 + Math.Clamp(error * 0.004, -0.002, 0.002));
             for (int i = 0; i < output.Length; i++)
             {
                 long n = (long)pos;
@@ -95,6 +110,7 @@ public sealed class AudioMonitor
                 float y = 0;
                 for (int j = 0; j < k.Length; j++) y += k[j] * ring[(start + j) & (Capacity - 1)];
                 output[i] = Math.Clamp(y * gain, -1, 1);
+                Played++;
                 pos += step;
             }
         }

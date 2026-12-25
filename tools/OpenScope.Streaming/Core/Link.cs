@@ -9,7 +9,7 @@ public interface IMonitor
     IDisposable Listen(AudioMonitor monitor, Func<float> volume, Action<string> failed);
 }
 
-public sealed class Link(IMonitor device, byte range, byte coupling, byte source)
+public sealed class Link(IMonitor device, byte range, byte coupling, byte source, byte divisor = 50)
 {
     public volatile string Status = "Connecting";
     public volatile string AudioError = "";
@@ -18,6 +18,19 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
     public volatile float Volume = 0.25f;
     public long Received, Missing, Bad, PatternErrors;
     public volatile int Throughput;
+    public volatile bool TraceEnabled = true, AudioEnabled = true;
+    public double Rate => (double)Wire.Clock / divisor * (source == 3 ? 1.2 : 1);
+    public byte Divisor => divisor;
+    public volatile uint BuildToken;
+    public Func<uint, byte>? AutoDivisor;
+    public volatile bool CleanStop;
+    public volatile byte Version;
+    public volatile uint[] Counters = [];
+    public volatile string Profile = "";
+    public long LastRead, WorstReadMs, LatestTrace;
+    public int WriterPeak;
+    public long DiskLoss, SourceLoss, QueueLoss, DeviceFaults, FinalSamples;
+    public volatile bool WriterFailed;
     public uint Session => id;
     volatile ushort zeroQ8;
     public double? FactoryZero
@@ -28,7 +41,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
             return q == 0 ? null : q / 256.0;
         }
     }
-    public AudioMonitor? Monitor;
+    public volatile AudioMonitor? Monitor;
     public readonly object Gate = new();
     public readonly Queue<Block> Trace = new();
     public Recorder? Writer;
@@ -53,9 +66,11 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
         try
         {
             await w.Finish(why, end).ConfigureAwait(false);
+            WriterPeak = w.PeakBacklog;
+            Interlocked.Add(ref DiskLoss, w.QueueDrops);
             FileStatus = $"{why} · {w.RawPath}";
         }
-        catch (Exception ex) { FileStatus = "Recording error · " + ex.GetBaseException().Message; }
+        catch (Exception ex) { WriterFailed = true; FileStatus = "Recording error · " + ex.GetBaseException().Message; }
     }
 
     public void Record(string stem, uint session)
@@ -63,7 +78,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
         lock (Gate)
         {
             if (!Running || session != id || Writer != null || !closing.IsCompleted) return;
-            Writer = new(stem, id, range, coupling != 0, source, next, FactoryZero);
+            Writer = new(stem, id, range, coupling != 0, source, next, FactoryZero, divisor, Version, Profile);
             FileStatus = Writer.RawPath;
         }
     }
@@ -74,14 +89,19 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
         lock (Gate)
         {
             next = block.End;
-            Trace.Enqueue(block);
-            while (Trace.Count > 128) Trace.Dequeue();
             if (Writer?.Completion.IsFaulted == true) _ = CloseFile("Write failed");
             Writer?.Add(block);
+            if (TraceEnabled)
+            {
+                Trace.Enqueue(block);
+                while (Trace.Count > Math.Ceiling(Rate / (4 * Wire.Samples)) + 1) Trace.Dequeue();
+                LatestTrace = Environment.TickCount64;
+            }
+            else Trace.Clear();
         }
         Interlocked.Add(ref Received, block.Samples.Length);
         Interlocked.Add(ref Missing, (long)block.Gap);
-        if (source != 3) Monitor!.Add(block);
+        if (AudioEnabled && source != 3) Monitor?.Add(block);
     }
 
     public async Task Run(CancellationToken token)
@@ -121,16 +141,24 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
         var timeline = new Timeline(id);
         var parser = new FrameReader();
         var input = new byte[16384];
-        Monitor = new();
+        Version = 0;
+        CleanStop = false;
+        Counters = [];
+        LastRead = WorstReadMs = LatestTrace = DiskLoss = 0;
+        SourceLoss = QueueLoss = DeviceFaults = FinalSamples = 0;
+        WriterPeak = 0;
+        WriterFailed = false;
+        Monitor = null;
         Received = Missing = Bad = PatternErrors = 0;
         Throughput = 0;
         IDisposable? sound = null;
         bool started = false, end = false;
         long measuredAt = 0, measuredSamples = 0;
         long last = Environment.TickCount64, ping = last;
+        byte probe = 2, codecs = 1;
         void Send(byte cmd)
         {
-            var bytes = Wire.Request(cmd, id, range, coupling, source);
+            var bytes = Wire.Request(cmd, id, range, coupling, source, started ? Version : probe, divisor, codecs);
             port.Write(bytes, 0, bytes.Length);
         }
         void Handle(byte cmd, byte[] p)
@@ -138,6 +166,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
             if (end) return;
             if (cmd == 0x82)
             {
+                if (!started && probe == 2) { probe = 1; Send(Wire.Caps); return; }
                 if (p[0] == 8) throw new IOException("Previous session still active");
                 Status = $"Scope rejected request ({p[0]})";
                 end = true;
@@ -145,7 +174,14 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
             }
             if (cmd == Wire.Capabilities && !started)
             {
-                if (p[0] != 1 || p[2] != 1 || ReadUInt32LittleEndian(p.AsSpan(4)) != Wire.Rate ||
+                BuildToken = p[0] == 2 && p.Length >= 19 ? ReadUInt32LittleEndian(p.AsSpan(p.Length-4)) : 0;
+                if (AutoDivisor != null) divisor = AutoDivisor(BuildToken);
+                bool legacy = p[0] == 1 && p.Length == 12 && divisor == 50 &&
+                    ReadUInt32LittleEndian(p.AsSpan(4)) == Wire.Rate;
+                bool native = p[0] == 2 && p.Length >= 19 && p.Length == 18 + p[13] &&
+                    ReadUInt32LittleEndian(p.AsSpan(4)) == Wire.Clock && (p[12] & 1) != 0 &&
+                    divisor is >= 12 and <= 50 && p.AsSpan(14,p[13]).Contains(divisor);
+                if ((!legacy && !native) || p[2] != 1 ||
                     ReadUInt16LittleEndian(p.AsSpan(8)) != 512 || (p[3] & 1 << coupling) == 0 ||
                     (ReadUInt16LittleEndian(p.AsSpan(10)) & 1 << range) == 0)
                 {
@@ -154,11 +190,25 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                     return;
                 }
                 if (p[1] == 0) { Status = "Select USB Streaming on the scope"; end = true; return; }
+                Version = p[0];
+                UpdateAudio();
+                if (native) codecs = (byte)(p[12] & 3);
                 started = true;
                 Send(Wire.Start);
             }
-            else if (cmd == Wire.State && started && p[0] == 1 && ReadUInt32LittleEndian(p.AsSpan(4)) == id)
+            else if (cmd == Wire.Counters && Version == 2 && ReadUInt32LittleEndian(p) == id)
             {
+                Counters = Enumerable.Range(1,10).Select(i => ReadUInt32LittleEndian(p.AsSpan(i*4))).ToArray();
+            }
+            else if (cmd == Wire.State && started && ReadUInt32LittleEndian(p.AsSpan(4)) == id)
+            {
+                if (p[0] != Version || ReadUInt32LittleEndian(p.AsSpan(8)) != id ||
+                    (Version == 1 ? p.Length != 44 : p.Length != 50 ||
+                     ReadUInt32LittleEndian(p.AsSpan(44)) != Wire.Clock || p[48] != divisor || p[49] != codecs))
+                    throw new InvalidDataException("Session or rate mismatch");
+                SourceLoss = ReadInt64LittleEndian(p.AsSpan(24));
+                QueueLoss = ReadInt64LittleEndian(p.AsSpan(32));
+                DeviceFaults = ReadUInt32LittleEndian(p.AsSpan(40));
                 if (p[1] != 2)
                 {
                     Running = false;
@@ -172,6 +222,8 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                         _ => $"Stream ended · reason {p[2]}"
                     };
                     ulong final = ReadUInt64LittleEndian(p.AsSpan(16));
+                    FinalSamples = (long)final;
+                    CleanStop = p[2] == 0 && final == timeline.Next;
                     if (final > timeline.Next) Interlocked.Add(ref Missing, (long)(final - timeline.Next));
                     _ = CloseFile(p[2] > 1 ? "Interrupted" : Status, final);
                     return;
@@ -191,9 +243,13 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                     Running = true;
                     measuredAt = last = Environment.TickCount64;
                 }
+                if (Version == 2 && !token.IsCancellationRequested) Send(Wire.Stats);
             }
-            else if (cmd == Wire.Data && Running && timeline.Accept(p) is Block b)
+            else if (cmd == Wire.Data && Running)
             {
+                if (p[0] != Version || (p[1] & 8) != 0 && codecs != 3)
+                    throw new InvalidDataException("Unnegotiated DATA");
+                if (timeline.Accept(p) is not Block b) return;
                 last = Environment.TickCount64;
                 Publish(b);
                 if (last - measuredAt >= 1000)
@@ -204,21 +260,49 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                 }
             }
         }
+        bool listening = false;
+        Task audioChange = Task.CompletedTask;
+        void UpdateAudio()
+        {
+            bool desired = AudioEnabled && source != 3;
+            if (listening == desired) return;
+            listening = desired;
+            void Change()
+            {
+                try
+                {
+                    sound?.Dispose();
+                    sound = null;
+                    Monitor = null;
+                    if (!desired) return;
+                    AudioError = "";
+                    var monitor = new AudioMonitor(Rate);
+                    sound = device.Listen(monitor, () => Volume, message => AudioError = "Audio stopped · " + message);
+                    Monitor = monitor;
+                }
+                catch (Exception ex) { AudioError = "Audio unavailable · " + ex.Message; }
+            }
+            // Prepare the initial endpoint before START. Later endpoint
+            // changes must never stall serial reads during a recording.
+            if (!started) Change();
+            else audioChange = audioChange.ContinueWith(_ => Change(), TaskScheduler.Default);
+        }
         try
         {
             AudioError = "";
-            try
-            {
-                if (source != 3) sound = device.Listen(Monitor, () => Volume, message => AudioError = "Audio stopped · " + message);
-            }
-            catch (Exception ex) { AudioError = "Audio unavailable · " + ex.Message; }
             last = ping = Environment.TickCount64;
             Send(Wire.Caps);
             while (!token.IsCancellationRequested && !end)
             {
+                if (started) UpdateAudio();
                 int n;
                 try { n = port.Read(input, 0, input.Length); }
                 catch (TimeoutException) { n = 0; }
+                if (n > 0) {
+                    var stamp = Environment.TickCount64;
+                    if (LastRead != 0 && Running) WorstReadMs = Math.Max(WorstReadMs, stamp - LastRead);
+                    LastRead = stamp;
+                }
                 parser.Feed(input.AsSpan(0, n), Handle);
                 Bad = parser.BadFrames + timeline.Rejected;
                 long now = Environment.TickCount64;
@@ -226,28 +310,38 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                 if (now - last > 1800) throw new IOException("No sample data");
                 if (now - ping >= 500)
                 {
-                    if (!started) Send(Wire.Caps);
+                    if (!started) { probe = 1; Send(Wire.Caps); }
                     else if (!Running) Send(Wire.Start);
-                    else Send(Wire.Status);
+                    else {
+                        Send(Wire.Status);
+                    }
                     ping = now;
                 }
             }
             if (token.IsCancellationRequested && started && !end)
             {
                 Send(Wire.Stop);
-                long until = Environment.TickCount64 + 250;
+                long until = Environment.TickCount64 + 500;
+                bool retried = false;
                 while (!end && Environment.TickCount64 < until)
                 {
                     try { parser.Feed(input.AsSpan(0, port.Read(input, 0, input.Length)), Handle); }
-                    catch (TimeoutException) { break; }
+                    catch (TimeoutException) { }
+                    if (!end && !retried && Environment.TickCount64 >= until - 300)
+                    {
+                        Send(Wire.Stop);
+                        retried = true;
+                    }
                 }
             }
+            Bad = parser.BadFrames + timeline.Rejected;
             return false;
         }
         finally
         {
             Running = false;
             zeroQ8 = 0;
+            audioChange.GetAwaiter().GetResult();
             sound?.Dispose();
         }
     }

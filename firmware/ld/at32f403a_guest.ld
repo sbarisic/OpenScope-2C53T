@@ -71,6 +71,22 @@ SECTIONS
     . = ALIGN(4);
     *font.o(.text .text.*)
     *fpga.o(.text .text.*)
+    /* Every 512 source samples need 8-9 CDC IN completions. Keep the
+     * complete ISR-to-PMA refill path in the zero-wait window. Leave
+     * the shell, control requests and descriptors in ordinary .text. */
+    *stream.o(.text .text.*)
+    *can_listen.o(.text .text.*)
+    *usb_debug.o(.text.USBFS_L_CAN1_RX0_IRQHandler .text.usb_debug_connected .text.stream_usb_*)
+    *usbd_int.o(.text.usbd_irq_handler .text.usbd_ept*_handler)
+    *usbd_core.o(.text.usbd_core_in_handler .text.usbd_ept_send)
+    *cdc_class.o(.text.class_in_handler .text.usb_vcp_send_data)
+    *at32f403a_407_usb.o(.text.usb_write_packet)
+    /* The reader blocks on RX completion once per bank. */
+    *tasks.o(.text.xTaskGetTickCount* .text.xTaskGetCurrentTaskHandle .text.vTaskSwitchContext
+             .text.ulTaskGenericNotifyTake .text.vTaskGenericNotifyGiveFromISR
+             .text.prvAddCurrentTaskToDelayedList .text.prvResetNextTaskUnblockTime)
+    *list.o(.text.uxListRemove .text.vListInsertEnd)
+    *port.o(.text.PendSV_Handler .text.vPortEnterCritical .text.vPortExitCritical)
     *lcd.o(.text .text.*)
     *button_scan.o(.text .text.*)
     *scope_ui.o(.text .text.*)

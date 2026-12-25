@@ -4073,13 +4073,15 @@ static void fpga_scope_write_reg(uint8_t reg, uint8_t val)
 /* cap3_top.v, slow ADC clock and SPI mode 3. Read the design marker
  * before touching mode registers: the old trigger-only image cannot stream.
  * The normal scope state remains in RAM, unchanged throughout this visit. */
-bool stream_hw_start(uint8_t range, uint8_t ac, bool pattern)
+bool stream_hw_start(uint8_t range, uint8_t ac, bool pattern, uint8_t divisor, bool codec)
 {
-    uint8_t marker[16];
+    uint8_t marker[20];
     SPI3_CS_ASSERT();
-    for (unsigned i=0;i<16;i++) marker[i]=spi3_xfer(i?0xff:0x0e);
+    for (unsigned i=0;i<sizeof marker;i++) marker[i]=spi3_xfer(i?0xff:0x0e);
     SPI3_CS_DEASSERT();
     if (marker[14]!=0x53 || marker[15]!=1) return false;
+    if ((divisor!=50 || codec) && (marker[18]!=0xd2 || !(marker[19]&1) ||
+            (codec && !(marker[19]&2)))) return false;
     fpga_scope_write_reg(0x30,0);
     fpga_scope_write_reg(0x0d,0);
     fpga_scope_write_reg(0x01,0x0c);
@@ -4091,17 +4093,20 @@ bool stream_hw_start(uint8_t range, uint8_t ac, bool pattern)
         return false;
     }
     vTaskDelay(pdMS_TO_TICKS(100));  /* verify relay settling on the bench */
-    fpga_scope_write_reg(0x30,pattern?3:1);
+    /* cap3 register 35 is sampled only while stopped. 30 commits
+     * the stable divisor to the oscillator domain. STOP restores 50. */
+    if (divisor!=50) fpga_scope_write_reg(0x35,divisor);
+    fpga_scope_write_reg(0x30,(pattern?3:1) | (codec?8:0));
     return true;
 }
 uint16_t stream_hw_zero_q8(void) { return zero_stream ? fpga_factory_zero_q8(0) : 0; }
 bool stream_hw_ready(void) { return !(GPIOC->idt & 1u); }
 
-bool stream_hw_read(uint16_t *tag,uint8_t *samples)
+bool stream_hw_read(uint16_t *tag,uint8_t *samples,uint16_t *stored,bool codec)
 {
     /* See tb_stream.v. 8-byte preamble, 512 samples. An early CS
-     * release leaves this same bank pending. The 60 MHz polled read is
-     * bounded by spi3_xfer and must be measured against the 2.048 ms bank. */
+     * release leaves this same bank pending. Clock the preamble before
+     * starting the bounded DMA body transfer into the unpublished slot. */
     uint8_t h[8];
     uint32_t errors=fpga.spi3_hw_timeouts;
     SPI3_CS_ASSERT();
@@ -4109,10 +4114,16 @@ bool stream_hw_read(uint16_t *tag,uint8_t *samples)
     bool ok=h[1]==0xc3 && h[2]==0x31 && h[3]==0xd3;
     if (ok) {
         *tag=h[4] | ((uint16_t)h[5]<<8);
-        for (unsigned i=0;i<STREAM_N;i++) {
+        *stored=codec ? (uint16_t)(h[6]|(h[7]<<8)) : STREAM_N;
+        ok=*stored>=65 && *stored<=STREAM_N && errors==fpga.spi3_hw_timeouts;
+#ifdef CAN_LISTEN
+        if (ok) ok=spi3_receive_body(samples,*stored);
+#else
+        for (unsigned i=0;ok && i<*stored;i++) {
             samples[i]=spi3_xfer(0xff);
-            if (errors!=fpga.spi3_hw_timeouts) { ok=false; break; }
+            ok=errors==fpga.spi3_hw_timeouts;
         }
+#endif
     }
     SPI3_CS_DEASSERT();
     return ok;
@@ -4387,6 +4398,9 @@ void EXINT0_IRQHandler(void)
  * byte out is stale. The window is now 1027 bytes: opcode, dummy, stale, then
  * 1024 samples. Longer windows (1043, 2063 bytes) caused no fault in EXP-58.
  */
+#if defined(CAN_LISTEN) && defined(SCOPE_BODY_DMA)
+static bool pair_failed;
+#endif
 static uint8_t fpga_warmtest_read_channel(uint8_t opcode, volatile uint8_t *buf)
 {
     SPI3_CS_ASSERT();
@@ -4403,8 +4417,21 @@ static uint8_t fpga_warmtest_read_channel(uint8_t opcode, volatile uint8_t *buf)
     if (opcode == 0x04)
         fpga.spi3_first_byte = s0;         /* debug overlay "1:" field */
 
+#if defined(CAN_LISTEN) && defined(SCOPE_BODY_DMA)
+    /* EXP-58 requires all three prefix bytes under the same CS.
+     * DMA leaves the channel private until the complete pair passes. */
+    if (!spi3_receive_body(buf,1024)) {
+        pair_failed=true;
+        SPI3_CS_DEASSERT();
+        return s0;
+    }
+#endif
     for (int i = 0; i < 1024; i++) {
+#if defined(CAN_LISTEN) && defined(SCOPE_BODY_DMA)
+        uint8_t raw = buf[i];
+#else
         uint8_t raw = spi3_xfer(0xFF);
+#endif
         if (i < 4) {
             if (opcode == 0x04) fpga.diag_ch1_raw[i] = raw;
             else                fpga.diag_ch2_raw[i] = raw;
@@ -4754,6 +4781,9 @@ static void fpga_warmtest_acq_task(void *pv)
         volatile uint8_t *w1 = acq_write_ch1();
         volatile uint8_t *w2 = acq_write_ch2();
         fpga.arm_read_cyc = DWT->CYCCNT;
+#if defined(CAN_LISTEN) && defined(SCOPE_BODY_DMA)
+        pair_failed=false;
+#endif
         uint8_t s1 = fpga_warmtest_read_channel(0x04, w1);
         if (acq_pair_gap_ms) vTaskDelay(pdMS_TO_TICKS(acq_pair_gap_ms));
 #if FPGA_HW_EDGE_SELECT
@@ -4766,6 +4796,13 @@ static void fpga_warmtest_acq_task(void *pv)
         }
 #endif
         uint8_t s2 = fpga_warmtest_read_channel(0x05, w2);
+#if defined(CAN_LISTEN) && defined(SCOPE_BODY_DMA)
+        if (pair_failed) {
+            fpga.spi3_hw_timeouts++;
+            vTaskDelay(pdMS_TO_TICKS(1));
+            continue;
+        }
+#endif
 #if FPGA_HW_EDGE_SELECT
         for (int i = 0; avg_rec && i < FPGA_ADC_BUF_SIZE; i++) {
             avg_apply(&w1[i], &acq_stage_frac[0][i], (uint8_t)acq_stage_frac[0][i]);

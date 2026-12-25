@@ -122,11 +122,18 @@ HOT_FUNCTIONS = (
 )
 
 
-def hot_code_violations(table: dict[str, int]) -> list[str]:
+STREAM_HOT_FUNCTIONS = (
+    "stream_poll", "stream_usb_irq", "stream_usb_push", "spi3_receive_body",
+    "DMA1_Channel1_IRQHandler", "USBFS_L_CAN1_RX0_IRQHandler", "usbd_irq_handler",
+    "usbd_ept_send", "usb_vcp_send_data", "usb_write_packet", "ulTaskGenericNotifyTake",
+)
+
+
+def hot_code_violations(table: dict[str, int], functions=HOT_FUNCTIONS) -> list[str]:
     """Lines describing each HOT_FUNCTIONS entry that is missing from the
     symbol table or links at or above ZERO_WAIT_END. Also checks `_efast`."""
     bad = []
-    for name in HOT_FUNCTIONS:
+    for name in functions:
         addr = table.get(name)
         if addr is None:
             bad.append(f"{name}: missing from the image (renamed? update HOT_FUNCTIONS)")
@@ -420,7 +427,12 @@ class FirmwareBuildTests(unittest.TestCase):
         functions, so a hot object dropped from `.fast`, or a hot function
         moved to a new file, shows up here rather than as a slower screen.
         """
-        result = self._assert_builds("guest")
+        self._check_hot_symbols("guest", HOT_FUNCTIONS)
+        if CHECK_STREAM:
+            self._check_hot_symbols("stream", STREAM_HOT_FUNCTIONS)
+
+    def _check_hot_symbols(self, target, functions):
+        result = self._assert_builds(target)
         elf = result.spec.cwd / result.spec.build_dir / "firmware.elf"
         out = subprocess.run(["arm-none-eabi-nm", str(elf)], capture_output=True,
                              text=True, check=True).stdout
@@ -429,7 +441,7 @@ class FirmwareBuildTests(unittest.TestCase):
             parts = line.split()
             if len(parts) == 3:
                 table[parts[2]] = int(parts[0], 16)
-        bad = hot_code_violations(table)
+        bad = hot_code_violations(table, functions)
         self.assertEqual(bad, [], "\n" + "\n".join(bad) + "\nAdd the object to `.fast` in "
                          "firmware/ld/at32f403a_guest.ld (see EXP-95).")
 

@@ -26,8 +26,9 @@ bool stream_usb_push(uint8_t *p, uint16_t n)
     size += n;
     return true;
 }
-bool stream_hw_start(uint8_t r, uint8_t ac, bool pattern)
+bool stream_hw_start(uint8_t r, uint8_t ac, bool pattern, uint8_t divisor, bool codec)
 {
+    assert(divisor>=12 && divisor<=50); (void)codec;
     assert(ac <= 1 && r == 3 && (!pattern || ac == 1));
     tag = 0;
     return true;
@@ -42,8 +43,9 @@ bool stream_hw_ready(void)
 {
     return pending;
 }
-bool stream_hw_read(uint16_t *idx, uint8_t *samples)
+bool stream_hw_read(uint16_t *idx, uint8_t *samples, uint16_t *stored, bool codec)
 {
+    *stored=512; (void)codec;
     assert(pending);
     pending = false;
     *idx = tag++;
@@ -156,6 +158,34 @@ int main(int argc, char **argv)
     stream_poll();
     assert(stalled == 1 && stream_view().mode == STR_WAIT);
     blocked = false;
+    uint8_t v2[]={198,0,0,0,3,1,1,25,1};
+    caps[0]=2;
+    request(STR_CAPS,caps,1);
+    assert(size==62 && bytes[4]==2 && str_get(bytes+8)==STREAM_CLOCK && bytes[17]==39);
+    assert(str_crc((const uint8_t *)"123456789",9)==0xcbf43926u);
+    request(STR_START,v2,9);
+    assert(size==55 && bytes[4]==2 && bytes[52]==25);
+    v2[7]=13;
+    request(STR_START,v2,9);
+    assert(size==6 && bytes[1]==0x82 && bytes[4]==8);
+    sample();
+    assert(size==545 && bytes[4]==2 && str_crc(bytes+4,536)==str_get(bytes+540));
+    request(STR_STATS,v2,4);
+    assert(size==49 && bytes[1]==STR_STATS_R && str_get(bytes+8)==1);
+    blocked=true;
+    for (int j=0;j<8;j++) sample();
+    blocked=false;
+    pump();
+    assert(size==8*545);
+    for (unsigned j=0;j<8;j++) {
+        uint8_t *f=bytes+j*545;
+        assert(f[0]==0xaa && f[4]==2 && str_get(f+12)==512*(j+1));
+        assert(str_crc(f+4,536)==str_get(f+540));
+    }
+    request(STR_STOP,v2,4);
+    v2[0]++; v2[7]=11;
+    request(STR_START,v2,9);
+    assert(bytes[1]==0x82 && bytes[4]==13);
     stream_exit();
     stream_poll();
     assert(!stream_active());

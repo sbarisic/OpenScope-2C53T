@@ -43,6 +43,9 @@ bool flash_fs_is_ready(void);
 flash_fs_error_t flash_fs_raw_read_jedec(uint8_t *manufacturer,
                                          uint8_t *memory_type,
                                          uint8_t *capacity);
+#ifdef CAN_LISTEN
+bool flash_fs_read_bench(uint32_t *poll, uint32_t *dma);
+#endif
 flash_fs_error_t flash_fs_raw_read_bytes(uint32_t addr, void *buf, uint32_t len);
 
 /* ── Raw WRITE primitives (faithful reimpl of the stock W25Q128 driver) ──

@@ -5,8 +5,8 @@ namespace OpenScope.Streaming;
 
 public sealed class Recorder
 {
-    readonly Channel<Block> blocks = Channel.CreateBounded<Block>(new BoundedChannelOptions(2048)
-    { SingleReader = true, SingleWriter = true });
+    readonly Channel<Block> blocks;
+    public int PeakBacklog { get; private set; }
     readonly Task writer;
     string reason = "interrupted";
     ulong? final;
@@ -14,8 +14,13 @@ public sealed class Recorder
     public long QueueDrops { get; private set; }
     public Task Completion => writer;
 
-    public Recorder(string stem, uint session, int range, bool ac, int source, ulong? start = null, double? factoryZero = null)
+    public Recorder(string stem, uint session, int range, bool ac, int source, ulong? start = null, double? factoryZero = null, byte divisor = 50, byte protocol = 1, string? profile = null)
     {
+        // Preserve the original queue at 250 kS/s and budget at least
+        // two seconds of decoded samples even at the highest native rate.
+        int capacity = Math.Max(2048, (int)Math.Ceiling(2.0 * Wire.Clock / divisor / Wire.Samples));
+        blocks = Channel.CreateBounded<Block>(new BoundedChannelOptions(capacity)
+        { SingleReader = true, SingleWriter = true });
         RawPath = stem + ".u8";
         var utc = DateTimeOffset.UtcNow;
         writer = Task.Run(async () =>
@@ -29,7 +34,7 @@ public sealed class Recorder
                 session,
                 utc,
                 start,
-                rate = Wire.Rate,
+                rate = (double)Wire.Clock / divisor, clockHz = Wire.Clock, divisor, protocol, profile,
                 range,
                 ac,
                 source,
@@ -58,6 +63,7 @@ public sealed class Recorder
     public void Add(Block b)
     {
         if (!blocks.Writer.TryWrite(b)) QueueDrops += b.Samples.Length;
+        PeakBacklog = Math.Max(PeakBacklog,blocks.Reader.Count);
     }
 
     public Task Finish(string why, ulong? position)

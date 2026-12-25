@@ -22,6 +22,16 @@ class RecordingTests(unittest.TestCase):
         self.path.with_suffix(".jsonl").write_text("".join(json.dumps(r) + "\n" for r in self.rows))
         return check(self.path, strict)
 
+    def test_native_rate(self):
+        self.rows[0].update(protocol=2, clockHz=12500000, divisor=13, rate=12500000 / 13)
+        self.assertEqual(self.read()["samples"], 4)
+        for key, invalid in [("protocol", 1), ("clockHz", 10000000), ("divisor", 12), ("rate", 961538)]:
+            old = self.rows[0][key]
+            self.rows[0][key] = invalid
+            with self.assertRaises(ValueError):
+                self.read()
+            self.rows[0][key] = old
+
     def test_loss(self):
         self.assertEqual(self.read()["samples"], 4)
         self.rows[0]["start"] = 0

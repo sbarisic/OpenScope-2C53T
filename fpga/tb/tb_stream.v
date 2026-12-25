@@ -67,7 +67,22 @@ module tb_stream;
             frame('h30,0,2); #2000;
         end
     endtask
-    initial begin #40000000; $fatal(1,"timeout"); end
+    // Check full-precision group sums through the actual dual-bank wire.
+    // The testbench observes the ADC bus, never the DUT accumulator.
+    integer divisor, total, observed, pos, ix;
+    reg native_test=0;
+    reg [7:0] reference[0:511];
+    always @(negedge osc) if (native_test && dut.s_en)
+        level <= (level*73 + 19) & 255;
+    always @(posedge osc) if (native_test && dut.re2 && dut.s_en && pos<512) begin
+        total=total+level;
+        observed=observed+1;
+        if (observed==divisor) begin
+            reference[pos]=(total+divisor/2)/divisor;
+            pos=pos+1; total=0; observed=0;
+        end
+    end
+    initial begin #120000000; $fatal(1,"timeout"); end
 
     initial begin
         #2000; frame(1,'h0C,2); frame('h0D,0,2); frame('h30,3,2);
@@ -89,12 +104,42 @@ module tb_stream;
         frame('h30,0,2); alternate=0;
         frame('h0E,0,18);
         if ({rx[16],rx[17]} !== 16'hCA01) $fatal(1,"CAN version");
+`ifdef STREAM_BITMAP
+        // Exercise V2 under the same CS framing as the MCU, including
+        // a header-only read that must leave the bank retryable.
+        level=255; #1000;
+        frame('h35,25,2); frame('h30,9,2);
+        wait(!ready_n); first=$time;
+        frame('h31,0,8); frame('h31,0,73);
+        if ({rx[7],rx[6],rx[8],rx[71],rx[72]} !== 40'h0041feffff)
+            $fatal(1,"encoded constant");
+        wait(!ready_n); if ($time-first!=1024000) $fatal(1,"500k period");
+        frame('h30,0,2); #2000;
+        frame('h35,12,2); frame('h30,11,2); readbank(0,1);
+        if ({rx[7],rx[6]}!==512) $fatal(1,"literal length");
+        frame('h30,0,2); #2000;
+`endif
+        frame('h35,25,2); frame('h30,3,2);
+        wait(!ready_n); first=$time; readbank(0,1);
+        wait(!ready_n); if ($time-first!=1024000) $fatal(1,"native period");
+        readbank(1,1); frame('h30,0,2); #2000;
         level=255; #1000; monitor(0,0);
         level=35; #1000; monitor(1,255);
         monitor(0,0); monitor(2,255); monitor(6,0);
         level=5; seq=1; #500; drive_can=1;
         // Allow the initial low to pass through the input register.
         monitor(1,8'h99); drive_can=0;
+        for (divisor=12;divisor<=50;divisor=divisor+1) begin
+            frame('h35,divisor,2);
+            observed=0; pos=0; total=0; native_test=1;
+            frame('h30,1,2);
+            wait (!ready_n); frame('h31,0,520);
+            if (pos!=512) $fatal(1,"early publication");
+            for (ix=0;ix<512;ix=ix+1)
+                if (rx[ix+8]!==reference[ix]) $fatal(1,"divisor %d sample %d got %d expected %d",divisor,ix,rx[ix+8],reference[ix]);
+            native_test=0;
+            frame('h30,0,2); #2000;
+        end
         // Switching back with the same timebase must still arm a fresh record.
         level=8'd43; #2500000; level=8'd231; #2500000;
         frame(4,0,1027);

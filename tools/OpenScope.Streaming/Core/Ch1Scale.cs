@@ -36,16 +36,16 @@ public readonly record struct Ch1Scale(int Range, double Zero)
 
     // Use up to 250 ms, independently of display zoom. Never include a
     // previous run of samples across a gap in a newly established zero.
-    public static double? RecentMean(Block[] history, int minimum = 1)
+    public static double? RecentMean(Block[] history, int minimum = 1, int rate = Wire.Rate)
     {
         int n = 0, sum = 0;
         for (int i = history.Length - 1; i >= 0; i--)
         {
             var block = history[i];
-            int take = Math.Min(block.Samples.Length, Wire.Rate / 4 - n);
+            int take = Math.Min(block.Samples.Length, rate / 4 - n);
             foreach (byte value in block.Samples.AsSpan(block.Samples.Length - take)) sum += value;
             n += take;
-            if (n == Wire.Rate / 4 || block.Gap != 0) break;
+            if (n == rate / 4 || block.Gap != 0) break;
         }
         return n < minimum ? null : (double)sum / n;
     }

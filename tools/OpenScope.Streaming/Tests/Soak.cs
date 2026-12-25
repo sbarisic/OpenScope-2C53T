@@ -7,19 +7,25 @@ namespace OpenScope.Streaming;
 // Copy through the actual wire parser, raw writer, and 48 kHz resampler.
 public class Soak
 {
-    [Fact]
-    public async Task SamplePipeline()
+    [Theory]
+    [InlineData(50)]
+    [InlineData(14)]
+    [InlineData(12)]
+    public async Task SamplePipeline(byte divisor)
     {
         ulong count = Environment.GetEnvironmentVariable("CH1_SOAK") == "1" ? 450000000UL : 250000UL;
+        double rate = Wire.Clock / (double)divisor;
+        byte version = divisor == 50 ? (byte)1 : (byte)2;
+        if (version == 2) count = (count + 511) / 512 * 512;
         string stem = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        var recorder = new Recorder(stem, 123, 3, true, 1);
+        var recorder = new Recorder(stem, 123, 3, true, 1, divisor:divisor, protocol:version);
         var timeline = new Timeline(123);
         var parser = new FrameReader();
-        var speaker = new AudioMonitor();
+        var speaker = new AudioMonitor(rate);
         var audio = new float[480];
-        ulong played = 0;
+        long pulls = 0;
         var p = new byte[540];
-        p[0] = 1;
+        p[0] = version;
         p[1] = 4;
         WriteUInt32LittleEndian(p.AsSpan(4), 123);
         WriteUInt32LittleEndian(p.AsSpan(20), 123);
@@ -29,10 +35,10 @@ public class Soak
             if (cmd != Wire.Data || !Wire.PatternMatches(b)) throw new InvalidDataException();
             recorder.Add(b);
             speaker.Add(b);
-            while (timeline.Next >= played + 30000)
+            while (timeline.Next >= rate * (0.12 + pulls * 0.01))
             {
                 speaker.Read(audio, 0.2f);
-                played += 2500;
+                pulls++;
             }
         }
         try

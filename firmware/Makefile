@@ -239,7 +239,7 @@ CFLAGS += -fdata-sections -ffunction-sections
 CFLAGS += -std=gnu11
 CFLAGS += -Os -g
 # The packed receiver has just 327.68 us per bank with the display running.
-$(BUILD_DIR)/can_rx.o $(BUILD_DIR)/can_monitor.o: CFLAGS += -O2
+$(BUILD_DIR)/can_rx.o $(BUILD_DIR)/can_monitor.o $(BUILD_DIR)/stream.o: CFLAGS += -O2
 # Preserve the same float operations and 4096-point CMSIS transform.
 $(BUILD_DIR)/fft.o $(BUILD_DIR)/arm_rfft_fast_f32.o $(BUILD_DIR)/arm_cfft_f32.o \
 $(BUILD_DIR)/arm_cfft_radix8_f32.o $(BUILD_DIR)/arm_cmplx_mag_f32.o: CFLAGS += -O2
@@ -1402,7 +1402,7 @@ stream-header:
 
 CAN_LISTEN ?= 1
 DISPLAY_PIPELINE ?= 1
-guest-stream: CFLAGS += $(if $(filter 1,$(DISPLAY_PIPELINE)),-DDISPLAY_PIPELINE) $(if $(filter 1,$(CAN_LISTEN)),-DCAN_LISTEN) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
+guest-stream: CFLAGS += -DSCOPE_BODY_DMA $(if $(filter 1,$(DISPLAY_PIPELINE)),-DDISPLAY_PIPELINE) $(if $(filter 1,$(CAN_LISTEN)),-DCAN_LISTEN) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
 guest-stream: LDSCRIPT = ld/at32f403a_guest.ld
 guest-stream: clean stream-header all
 

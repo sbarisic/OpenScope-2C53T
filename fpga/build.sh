@@ -26,6 +26,11 @@ sim() {   # name, vvp argument, iverilog arguments
 "$B/iverilog" -g2012 -DSIM_BEHAV -s tb_stream -o out/stream.vvp tb/tb_stream.v tb/sim_rpll.v rtl/cap3_top.v
 "$B/vvp" -n out/stream.vvp +nofast > out/stream.log
 grep -q '^PASS stream' out/stream.log
+# Simulate the alternate wire format separately. It exceeds the device's
+# placement budget and must stay out of production synthesis.
+"$B/iverilog" -g2012 -DSIM_BEHAV -DSTREAM_BITMAP -s tb_stream -o out/bitmap.vvp tb/tb_stream.v tb/sim_rpll.v rtl/cap3_top.v
+"$B/vvp" -n out/bitmap.vvp +nofast > out/bitmap.log
+grep -q '^PASS stream' out/bitmap.log
 sim tb +nofast & T1=$!
 sim tb_hold "+holdonly +nofast" -Ptb.HOLD=4950000 & T2=$!      # the real 198 ms hold
 sim tb_fast +fastonly & T3=$!

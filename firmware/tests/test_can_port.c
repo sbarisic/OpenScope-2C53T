@@ -51,7 +51,10 @@ static bool streaming,updating;
 #define xTaskGetTickCount() ticks
 #define pdMS_TO_TICKS(t) (t)
 #define vTaskDelay(n) (ticks+=(n))
-#define ulTaskNotifyTake(a,b) (ticks+=(b),0)
+static bool complete_body;
+void DMA1_Channel1_IRQHandler(void);
+static unsigned wait_body(unsigned ticks_to_wait);
+#define ulTaskNotifyTake(a,b) wait_body(b)
 #define fw_loader_active() updating
 #define stream_active() streaming
 #define persist_is_initialized() false
@@ -66,6 +69,18 @@ void cl_ui_reset(void) {}
 unsigned cl_analog_start(cm_session *s) { assert(s); return err; }
 void cl_analog_stop(void) { stops++; }
 #include "../src/drivers/can_listen.c"
+
+static unsigned wait_body(unsigned ticks_to_wait)
+{
+    ticks+=ticks_to_wait;
+    if (complete_body) {
+        assert((TX->ctrl & 0x91)==0x11 && (RX->ctrl & 0x91)==0x81);
+        assert(TX->dtcnt==RX->dtcnt && TX->dtcnt==512);
+        assert(*(uint8_t*)TX->maddr==0xff && (SPI3->ctrl2&3)==3);
+        DMA1_Channel1_IRQHandler();
+    }
+    return 0;
+}
 
 static void complete(unsigned tag)
 {
@@ -83,6 +98,16 @@ static void complete(unsigned tag)
 int main(void)
 {
     dma.src_sel0=0xabc; dma.src_sel1=0x34;
+    uint8_t target[512];
+    complete_body=true;
+    dma.sts=2;
+    assert(!cl_session && spi3_receive_body(target,512));
+    assert(!ready && !transfer && !acquired && dma.src_sel0==0xabc && dma.src_sel1==0x34);
+    dma.sts=8;
+    assert(!spi3_receive_body(target,512));
+    complete_body=false;
+    assert(!spi3_receive_body(target,512));
+    assert(!ready && !transfer && !acquired && dma.src_sel0==0xabc && dma.src_sel1==0x34);
     cl_enter(); assert(!cl_active());
     fpga.initialized=true;
     streaming=true; cl_enter(); assert(!cl_active()); streaming=false;

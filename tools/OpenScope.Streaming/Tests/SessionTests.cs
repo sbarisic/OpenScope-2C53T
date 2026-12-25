@@ -11,6 +11,7 @@ public sealed class SessionTests
     {
         public int Opens, Starts;
         public volatile ushort ZeroQ8;
+        public volatile byte NativeDivisor;
         public volatile bool PullCable, PressOk, WrongDevice;
         public int SettleMs => 0;
         public Stream Open()
@@ -25,19 +26,42 @@ public sealed class SessionTests
         sealed class Endpoint(FakeScope owner) : MemoryStream
         {
             readonly Queue<byte[]> frames = new();
-            readonly byte[] state = new byte[44];
+            readonly byte[] state = new byte[owner.NativeDivisor == 0 ? 44 : 50];
             ulong first;
             public override void Write(byte[] data, int offset, int count)
             {
                 if (data[1] == Wire.Caps)
                 {
+                    if (state.Length == 50)
+                    {
+                        byte d = owner.NativeDivisor;
+                        byte[] caps = [2,1,1,3,0,0,0,0,0,2,255,3,1,2,50,d,d,0,0,0];
+                        WriteUInt32LittleEndian(caps.AsSpan(4),Wire.Clock);
+                        frames.Enqueue(Wire.Wrap(Wire.Capabilities,caps));
+                        return;
+                    }
                     frames.Enqueue(Wire.Wrap(Wire.Capabilities, [1, 1, 1, 3, 0x90, 0xd0, 3, 0, 0, 2, 255, 3]));
+                    return;
+                }
+                if (data[1] == Wire.Stats)
+                {
+                    byte[] counters = new byte[44];
+                    data.AsSpan(4,4).CopyTo(counters);
+                    frames.Enqueue(Wire.Wrap(0xa4,counters));
                     return;
                 }
                 if (data[1] == Wire.Start)
                 {
                     owner.Starts++;
                     state[0] = 1; state[1] = 2;
+                    if (state.Length == 50)
+                    {
+                        Assert.Equal(14,count);
+                        state[0] = 2;
+                        WriteUInt32LittleEndian(state.AsSpan(44),Wire.Clock);
+                        state[48] = data[11];
+                        state[49] = data[12];
+                    }
                     data.AsSpan(4, 4).CopyTo(state.AsSpan(4));
                     data.AsSpan(4, 4).CopyTo(state.AsSpan(8));
                     state[12] = data[8]; state[13] = data[9]; state[3] = data[10];
@@ -59,7 +83,7 @@ public sealed class SessionTests
                 {
                     Thread.Sleep(2);
                     var p = new byte[540];
-                    p[0] = 1;
+                    p[0] = state[0];
                     WriteUInt16LittleEndian(p.AsSpan(2), 512);
                     state.AsSpan(4, 4).CopyTo(p.AsSpan(4));
                     state.AsSpan(4, 4).CopyTo(p.AsSpan(20));
@@ -111,6 +135,34 @@ public sealed class SessionTests
             await job;
         }
         Assert.Null(link.FactoryZero);
+    }
+
+    [Fact]
+    public async Task ReconnectNegotiatesFreshNativeRate()
+    {
+        var scope = new FakeScope { NativeDivisor = 25 };
+        var link = new Link(scope, 3, 0, 0) { AudioEnabled = false, AutoDivisor = fw => (byte)fw };
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var job = Task.Run(() => link.Run(cancel.Token));
+        try
+        {
+            await Until(() => link.Running && link.Received > 0 && link.Counters.Length == 10);
+            Assert.Equal(500000d,link.Rate);
+            uint initial = link.Session;
+            scope.NativeDivisor = 14;
+            scope.PullCable = true;
+            await Until(() => link.Running && link.Session != initial && link.Received > 0);
+            Assert.Equal(Wire.Clock / 14d,link.Rate);
+            Assert.Equal(2,link.Version);
+            Assert.Equal(0,link.Bad);
+        }
+        finally
+        {
+            cancel.Cancel();
+            await job;
+        }
+        Assert.True(link.CleanStop);
+        Assert.Equal(link.Received,link.FinalSamples);
     }
 
     [Fact]

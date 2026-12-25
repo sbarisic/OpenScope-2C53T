@@ -11,6 +11,7 @@ void cl_enter(void);
 void cl_request(bool run, bool leave);
 void cl_poll(void);
 void cl_ready_irq(void);
+bool spi3_receive_body(volatile uint8_t *dst, unsigned count);
 void cl_ui_reset(void);
 void cl_ui_invalidate(void);
 void cl_key(unsigned key);

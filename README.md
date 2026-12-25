@@ -2,7 +2,8 @@
 
 **Experimental CH1 streaming branch.** See the [build, receiver and bench guide](docs/design/ch1_streaming.md)
 for the integrated USB mode and Windows monitor. The regular release image
-does not include this feature. Hardware qualification is pending.
+does not include this feature. Short trials reached 892.857 kS/s on one
+2C53T. Auto starts at 250 kS/s until you qualify a rate on your PC.
 
 **Open-source firmware for the FNIRSI 2C53T, a $76 handheld oscilloscope, multimeter and signal generator.**
 

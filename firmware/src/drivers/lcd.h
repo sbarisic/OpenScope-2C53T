@@ -27,8 +27,8 @@
 /* ========================================================================
  * EXMC/FSMC memory-mapped LCD registers
  * ======================================================================== */
-#define LCD_CMD_ADDR    ((volatile uint16_t *)0x6001FFFE)  /* A17=0: command */
-#define LCD_DATA_ADDR   ((volatile uint16_t *)0x60020000)  /* A17=1: data    */
+#define LCD_CMD_ADDR    ((volatile uint16_t *)0x6001FFFE)  /* XMC A16=0: command */
+#define LCD_DATA_ADDR   ((volatile uint16_t *)0x60020000)  /* XMC A16=1: data    */
 
 /* ========================================================================
  * EXMC/FSMC peripheral registers (GD32F307 / STM32F1xx compatible)

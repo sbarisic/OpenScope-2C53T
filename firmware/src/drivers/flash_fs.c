@@ -525,6 +525,76 @@ flash_fs_error_t flash_fs_raw_read_jedec(uint8_t *manufacturer,
     return FLASH_FS_OK;
 }
 
+#ifdef CAN_LISTEN
+#include "can_listen.h"
+#include "stream.h"
+#include "task.h"
+#include "ui.h"
+
+/* Read-only A/B probe. The W25Q 03 command needs no dummy clocks.
+ * The file-system lock protects CS and the existing conservative divisor.
+ * The task scheduler is paused for one 128-byte DMA read at a time
+ * because DMA1 flexible mapping is shared with the SPI3 task. Interrupts
+ * stay live. CAN can launch DMA from EXINT, so exclude its entire session. */
+bool flash_fs_read_bench(uint32_t *poll, uint32_t *dma)
+{
+    if (!fs_mutex || xSemaphoreTake(fs_mutex,0)!=pdTRUE) return false;
+    flash_fs_raw_spi_init_once();
+    uint8_t ref[128], data[128], dummy=0xff;
+    *poll=*dma=0;
+    bool ok=true;
+    crm_periph_clock_enable(CRM_DMA1_PERIPH_CLOCK,TRUE);
+    for (unsigned i=0;ok && i<8;i++) {
+        uint32_t addr=0xd00000u+127u*i;
+        uint32_t t=DWT->CYCCNT;
+        flash_fs_raw_read_nolock(addr,ref,sizeof ref);
+        *poll+=DWT->CYCCNT-t;
+        vTaskSuspendAll();
+        if (current_mode!=MODE_MULTIMETER || cl_active() || stream_active() ||
+            ((DMA1_CHANNEL1->ctrl|DMA1_CHANNEL2->ctrl|DMA1_CHANNEL3->ctrl|
+              DMA1_CHANNEL4->ctrl|DMA1_CHANNEL5->ctrl|DMA1_CHANNEL6->ctrl|
+              DMA1_CHANNEL7->ctrl)&1u)) {
+            xTaskResumeAll();
+            ok=false;
+            break;
+        }
+        t=DWT->CYCCNT;
+        uint32_t a=DMA1->src_sel0,b=DMA1->src_sel1;
+        DMA1->src_sel0_bit.ch3_src=DMA_FLEXIBLE_SPI2_RX;
+        DMA1->src_sel0_bit.ch4_src=DMA_FLEXIBLE_SPI2_TX;
+        DMA1->src_sel1_bit.dma_flex_en=1;
+        SPI_FLASH_CS_ASSERT();
+        flash_fs_raw_spi_xfer(0x03);
+        for (int j=16;j>=0;j-=8) flash_fs_raw_spi_xfer(addr>>j);
+        DMA1->clr=0xff00;
+        DMA1_CHANNEL3->paddr=DMA1_CHANNEL4->paddr=(uintptr_t)&SPI_FLASH_SPI->dt;
+        DMA1_CHANNEL3->maddr=(uintptr_t)data;
+        DMA1_CHANNEL4->maddr=(uintptr_t)&dummy;
+        DMA1_CHANNEL3->dtcnt=DMA1_CHANNEL4->dtcnt=sizeof data;
+        __DMB();
+        DMA1_CHANNEL3->ctrl=(3u<<12)|(1u<<7)|1u;
+        DMA1_CHANNEL4->ctrl=(2u<<12)|(1u<<4)|1u;
+        SPI_FLASH_SPI->ctrl2|=3u;
+        unsigned timeout=80000;
+        while (!(DMA1->sts&0x8a00u) && --timeout) {}
+        ok=(DMA1->sts&0x8a00u)==0x200u;
+        SPI_FLASH_SPI->ctrl2&=~3u;
+        DMA1_CHANNEL3->ctrl=DMA1_CHANNEL4->ctrl=0;
+        __DSB();
+        raw_spi_settle();
+        SPI_FLASH_CS_DEASSERT();
+        DMA1->clr=0xff00;
+        DMA1->src_sel0=a;
+        DMA1->src_sel1=b;
+        *dma+=DWT->CYCCNT-t;
+        xTaskResumeAll();
+        if (ok) ok=!memcmp(ref,data,sizeof ref);
+    }
+    xSemaphoreGive(fs_mutex);
+    return ok;
+}
+#endif
+
 flash_fs_error_t flash_fs_raw_read_bytes(uint32_t addr, void *buf, uint32_t len)
 {
     uint8_t *out = (uint8_t *)buf;

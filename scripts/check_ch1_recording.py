@@ -21,7 +21,14 @@ def check(path: Path, require_continuous=False):
             entry = json.loads(line)
             kind = entry["type"]
             if i == 1:
-                if kind != "session" or entry["format"] != "unsigned-8" or entry["rate"] != 250000:
+                d = entry.get("divisor", 50)
+                protocol = entry.get("protocol", 1)
+                if (kind != "session" or entry["format"] != "unsigned-8" or
+                        type(protocol) is not int or protocol not in (1, 2) or
+                        (protocol == 1 and d != 50) or
+                        type(d) is not int or not 12 <= d <= 50 or
+                        entry.get("clockHz", 12500000) != 12500000 or
+                        entry["rate"] != 12500000 / d):
                     raise ValueError("Missing or unsupported stream header")
                 header = entry
                 position = entry.get('start')

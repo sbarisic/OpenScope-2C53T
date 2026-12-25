@@ -300,11 +300,28 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     // Monitor control is programmed with production stopped. Write 32 (low),
     // 33 (high), 34 (bit 0 differential, 1 use CH2, 2 inverted polarity),
     // then 30 05. Values remain stable until 30 00 and the next setup.
+    // 35 loads the integer CH1 decimator while stopped. 30 bit 3 selects
+    // the variable-length repeat bitmap. CAN and legacy transfers stay 520 bytes.
+    reg [5:0] divisor = 50;
+    reg wr_bank = 0, rd_bank = 0, valid_bank = 0;
+    // The full bitmap experiment exceeds the current placer budget.
+    // Keep it available for protocol simulation, never advertise it
+    // on raw-only builds. Constant folding removes the encoder entirely.
+`ifdef STREAM_BITMAP
+    localparam BITMAP_SUPPORTED = 1'b1;
+`else
+    localparam BITMAP_SUPPORTED = 1'b0;
+`endif
+    reg codec = 0;
+    reg [9:0] size0 = 512, size1 = 512;
+    wire [9:0] stored = rd_bank ? size1 : size0;
+    wire [9:0] extent = codec ? stored : 10'd512;
+    wire [12:0] last_stream_bit = {extent,3'b000} + 13'd63;
     reg [7:0] can_low = 0, can_high = 0;
     reg [2:0] can_src = 0;
     reg can_sel = 0;
     reg [1:0] clipped = 0;
-    reg wr_bank = 0, rd_bank = 0, valid_bank = 0;
+
     reg [1:0] published = 0, ps1 = 0, ps2 = 0, released = 0, rs1 = 0, rs2 = 0;
     reg [15:0] tag0 = 0, tag1 = 0, block_no = 0;
     wire [15:0] tag = rd_bank ? tag1 : tag0;
@@ -315,18 +332,22 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
         if (!csn && cnt == 15 && op == 8'h30) begin
             stream <= si;
             pattern <= sr[0];
+            codec <= BITMAP_SUPPORTED && sr[2] && !sr[1];
+            if (!si) divisor <= 50;
             can_sel <= sr[1];
             if (!si) begin released <= 0; rd_bank <= 0; end
         end
         if (!csn && !stream && cnt == 15) begin
             case (op)
+                8'h35: if ({sr[4:0],si} >= 12 && {sr[4:0],si} <= 50)
+                           divisor <= {sr[4:0],si};
                 8'h32: can_low <= {sr,si};
                 8'h33: can_high <= {sr,si};
                 8'h34: can_src <= {sr[1:0],si};
             endcase
         end
         // A truncated transaction does not free or advance the bank.
-        if (!csn && stream && op == 8'h31 && cnt == 4159 && valid_bank) begin
+        if (!csn && stream && op == 8'h31 && cnt == {3'b0,last_stream_bit} && valid_bank) begin
             released[rd_bank] <= ~released[rd_bank];
             rd_bank <= ~rd_bank;
         end
@@ -347,7 +368,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     reg  [15:0] mem2 [0:1023];
     reg  [15:0] rd2;
     wire [7:0]  rdata2 = fast ? (op[4] ? 8'h00 : f_rd2) : op[4] ? rd2[7:0] : rd2[15:8];
-    always @(posedge sclk) rd2 <= mem2[raddr];
+    always @(posedge sclk) rd2 <= mem2[stream ? {rd_bank,str_addr} : raddr];
 
     wire [15:0] j    = cnt + 16'd1;
     wire [12:0] bidx = j[15:3];
@@ -358,20 +379,29 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     reg  [7:0]  diag_q;
     always @(posedge sclk) case (c2[15:3])
                  13'd3:   diag_q <= 8'hA5;
+                 // Parallel bus bring-up masks are diagnostic-only. The
+                 // production marker replaces these four fields with the
+                 // reserved 0x80 response, freeing LUTs for the divider.
+`ifdef ADC_PAD_DIAGNOSTICS
                  13'd4:   diag_q <= seen1;   // left bus (CH1 record)
                  13'd5:   diag_q <= seen0;
                  13'd6:   diag_q <= seen1b;  // right bus (CH2 record)
                  13'd7:   diag_q <= seen0b;
+`endif
                  13'd8:   diag_q <= {armed, hit, full_r, holden, mode};
                  13'd9:   diag_q <= d_r;
                  13'd10:  diag_q <= d2_r;
+`ifdef ADC_PAD_DIAGNOSTICS
                  13'd11:  diag_q <= fills;
+`endif
                  13'd12:  diag_q <= {iob7b, ior1b, 1'b0, reg0a[1:0], 3'd0};
                  13'd13:  diag_q <= {lock_s, lock_lost, win};
                  // 14..21 used to report uncalibrated PLL counters.
                  // Stream design marker; clock verification uses a known tone.
                  13'd14:  diag_q <= 8'h53;
                  13'd15:  diag_q <= 8'h01;
+                 13'd18:  diag_q <= 8'hD2;
+                 13'd19:  diag_q <= {6'b0,BITMAP_SUPPORTED,1'b1};
                  13'd16:  diag_q <= 8'hCA;
                  13'd17:  diag_q <= 8'h01;
                  13'd22:  diag_q <= osc_result[15:8];
@@ -390,7 +420,8 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             3: str_q <= valid_bank && stream ? 8'hD3 : 8'h00;
             4: str_q <= tag[7:0];
             5: str_q <= tag[15:8];
-            6: str_q <= {7'd0,can_sel && clipped[rd_bank]};
+            6: str_q <= codec ? stored[7:0] : {7'd0,can_sel && clipped[rd_bank]};
+            7: str_q <= codec ? {6'b0,stored[9:8]} : 0;
             default: str_q <= 0;
         endcase
     end
@@ -402,7 +433,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             8'h04, 8'h14: bval = rdata;
             8'h05, 8'h15: bval = rdata2;
             8'h0E:   bval = diag_q;
-            8'h31:   bval = bidx < 8 ? str_q : rd1[15:8];
+            8'h31:   bval = bidx < 8 ? str_q : (extent[9] ? rd1[15:8] : rd2[15:8]);
             default: case (bidx[1:0])
                          2'd3: bval = 8'h54;
                          2'd0: bval = 8'h50;
@@ -674,7 +705,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             end
         end
     end
-    // CH1 uses IOR1B for bit 7 (see adc2 above). Average all 50
+    // CH1 uses IOR1B for bit 7 (see adc2 above). Average D
     // readings per output. A restoring divide uses eight spare osc
     // ticks instead of a large combinational divider on this small part.
     reg [5:0] phase50 = 0;
@@ -684,13 +715,20 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     reg skip = 0;
     wire [13:0] total50 = sum50 + adc2;
     wire [6:0] trial = quotient[13:7];
-    wire [6:0] diff50 = trial - 7'd50;
+    wire [6:0] diff50 = trial - {1'b0,divisor}; // negative iff MSB set (trial < 2*D)
     wire busy = published[wr_bank] != rs2[wr_bank];
     wire discard = column == 0 ? busy : skip;
     // d2_r and d_r are the registered CH1/CH2 values before the 50-sample
     // audio averager. Never subtract unsigned codes at 8 bits: negative
     // differences would wrap into the dominant range. The selected threshold
     // depends on the previous level, giving hysteresis on noisy edges.
+    // Samples arrive at least 24 osc ticks apart. Write each literal
+    // immediately and the bitmap byte one tick later. Only publish on
+    // the following tick so the last byte is stable before the CDC toggle.
+    reg [8:0] literals = 0;
+    reg [7:0] prev_sample = 0, bitmap = 0;
+    reg [5:0] mask_addr = 0;
+    reg mask_wr = 0, mask_bank = 0, commit = 0;
     wire [7:0] sense = can_src[1] ? d_r : d2_r;
     wire [8:0] delta = {1'b0,sense} - {1'b0,can_src[0] ? d_r : 8'd0};
     reg above = 0;
@@ -705,28 +743,46 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     wire put_byte = can_sel ? (!s_en && bitpos == 0 && pack_valid) : steps == 1;
     wire push = re2 && put_byte && !discard;
     wire [7:0] sample8 = can_sel ? pack8 : test_src ? column[7:0] ^ block_no[7:0] ^ {7'd0,column[8]} : quotient[7:0];
+    wire literal = (column==0 || sample8!=prev_sample);
+    wire [8:0] nlit = literals + (literal && literals < 448);
+    wire [9:0] coded_size = {1'b0,nlit}+10'd64;
+    wire group_end = phase50 == 1;
     always @(posedge osc) begin
         re <= stream; re2 <= re; test_src <= pattern;
         rs1 <= released; rs2 <= rs1;
         if (!re2) begin
-            phase50 <= 0; sum50 <= 25; steps <= 0;
+            phase50 <= divisor; sum50 <= divisor[5:1];
+            mask_wr <= 0; commit <= 0; literals <= 0; steps <= 0;
             bitpos <= 0; above <= 0; pack_valid <= 0; clip_seen <= 0;
             column <= 0; wr_bank <= 0; published <= 0; block_no <= 0;
         end else begin
             if (s_en) begin
-                phase50 <= phase50 == 49 ? 0 : phase50 + 1'b1;
-                sum50 <= phase50 == 49 ? 14'd25 : total50;
-                if (phase50 == 49) begin quotient <= total50; steps <= 9; end
+                phase50 <= group_end ? divisor : phase50 - 1'b1;
+                sum50 <= group_end ? {9'd0,divisor[5:1]} : total50;
+                if (group_end) begin quotient <= total50; steps <= 9; end
             end
             if (steps != 0) steps <= steps - 1'b1;
             if (steps > 1)
-                quotient <= {trial < 50 ? trial[5:0] : diff50[5:0], quotient[6:0], trial >= 50};
+                quotient <= {diff50[6] ? trial[5:0] : diff50[5:0], quotient[6:0], !diff50[6]};
             if (s_en && can_sel) begin
                 above <= high_now;
                 pack8 <= {pack8[6:0],!(high_now ^ can_src[2])};
                 clip_seen <= clip_seen | rail;
                 bitpos <= bitpos + 1'b1;
                 pack_valid <= 1;
+            end
+            mask_wr <= push && codec && &column[2:0];
+            commit <= mask_wr && &mask_addr;
+            if (commit) published[mask_bank] <= ~published[mask_bank];
+            if (push && codec) begin
+                mask_addr <= column[8:3];
+                mask_bank <= wr_bank;
+                bitmap <= {!literal,bitmap[7:1]};
+                prev_sample <= sample8;
+                literals <= &column ? 0 : nlit;
+                if (&column) begin
+                    if (wr_bank) size1 <= coded_size; else size0 <= coded_size;
+                end
             end
             if (put_byte) begin
                 if (column == 0) skip <= busy;
@@ -737,7 +793,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
                     if (!discard) begin
                         if (wr_bank) tag1 <= block_no; else tag0 <= block_no;
                         clipped[wr_bank] <= clip_seen;
-                        published[wr_bank] <= ~published[wr_bank];
+                        if (!codec) published[wr_bank] <= ~published[wr_bank];
                         wr_bank <= ~wr_bank;
                     end
                 end
@@ -746,7 +802,13 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     end
     always @(posedge osc) if (re2 ? push : we)
         mem[re2 ? {wr_bank,column} : waddr] <= re2 ? {sample8,8'b0} : {wdata,wfr};
-    always @(posedge osc) if (we) mem2[waddr] <= {wdata2, wfr2};
+    // Reuse CH2 RAM only while CH1 owns both capture ports. When
+    // 64 + literals >= 512 the raw bank wins and no literal wraps.
+    wire lit_wr = push && codec && literal && literals < 448;
+    wire [9:0] enc_addr = mask_wr ? {mask_bank,3'b0,mask_addr} :
+                                     {wr_bank,literals+9'd64};
+    always @(posedge osc) if (re2 ? (mask_wr || lit_wr) : we)
+        mem2[re2 ? enc_addr : waddr] <= re2 ? {mask_wr ? bitmap : sample8,8'b0} : {wdata2,wfr2};
     assign full = fast ? f_full : full_r;
 
     fastcap u_fast (
@@ -774,9 +836,11 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     // Keep the independent oscillator divider and window diagnostics used
     // by the T4c SPI regression. The four unqualified PLL counters have
     // been retired to make space for the streaming engine (0E bytes 14..21).
-    wire d_osc;
-    rdiv1024 u_r4 (.clk(osc), .msb(d_osc));
     reg [WBITS-1:0] wcnt = 0;
+    // Divide the same oscillator synchronously. wcnt[9] has one rising
+    // edge per 1024 osc clocks, preserving the diagnostic count without
+    // another ten generated clocks or asynchronous ripple path.
+    wire d_osc = wcnt[9];
     reg [2:0] s4 = 0;
     // A window of 2**WBITS contains only 2**(WBITS-10) divider
     // pulses. Include the top bit of the final count (1024 at WBITS=20).

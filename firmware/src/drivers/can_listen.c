@@ -98,11 +98,68 @@ static bool finish_bus(void)
     return wait!=0;
 }
 
+static void restore_bus(void)
+{
+    NVIC_DisableIRQ(DMA1_Channel1_IRQn);
+    finish_bus();
+    transfer=0;
+    NVIC_ClearPendingIRQ(DMA1_Channel1_IRQn);
+    DMA1->src_sel0=src0;
+    DMA1->src_sel1=src1;
+    acquired=false;
+}
+
+/* The acquisition task is the sole SPI3 master. CAN owns both channels
+ * for its whole run. For CH1 and scope the task has already clocked the
+ * complete command preamble and holds PB6 low. During the body, DMA1
+ * reads SPI3 into the unpublished buffer and transmits a constant dummy.
+ * An EXINT0 notification can arrive before RX. Only RX completion or
+ * the deadline releases ownership, never the wakeup by itself. */
+static volatile bool body_active;
+bool spi3_receive_body(volatile uint8_t *dst, unsigned count)
+{
+    static uint8_t dummy=0xff;
+    taskENTER_CRITICAL();
+    if (acquired || !reserve()) {
+        taskEXIT_CRITICAL();
+        return false;
+    }
+    reader=xTaskGetCurrentTaskHandle();
+    body_active=true;
+    transfer=1;
+    RX->maddr=(uintptr_t)dst;
+    TX->maddr=(uintptr_t)&dummy;
+    RX->dtcnt=TX->dtcnt=count;
+    __DMB();
+    RX->ctrl=(3u<<12)|(1u<<7)|(1u<<3)|(1u<<1)|1u;
+    TX->ctrl=(2u<<12)|(1u<<4)|1u;
+    SPI3->ctrl2 |= 3u;
+    taskEXIT_CRITICAL();
+    TickType_t start=xTaskGetTickCount();
+    while (transfer && xTaskGetTickCount()-start<2)
+        (void)ulTaskNotifyTake(pdTRUE,1);
+    taskENTER_CRITICAL();
+    bool ok=!transfer && !failed;
+    restore_bus();
+    body_active=false;
+    transfer=0;
+    taskEXIT_CRITICAL();
+    return ok;
+}
+
 void DMA1_Channel1_IRQHandler(void)
 {
     uint32_t flags=DMA1->sts;
     if (!transfer) { DMA1->clr=0xff; return; }
     if (!finish_bus() || (flags & 0x8a)!=2) failed=1;
+    if (body_active) {
+        __DMB();
+        transfer=0;
+        BaseType_t wake=pdFALSE;
+        vTaskNotifyGiveFromISR(reader,&wake);
+        portYIELD_FROM_ISR(wake);
+        return;
+    }
     uint32_t duration=DWT->CYCCNT-spi_begin;
     if (duration>cl_session->spi_cycles) cl_session->spi_cycles=duration;
     if (!failed && transfer==2) cl_session->discarded++;
@@ -124,13 +181,7 @@ static void stop(void)
     if (!acquired) return;
     taskENTER_CRITICAL();
     enabled=0;
-    NVIC_DisableIRQ(DMA1_Channel1_IRQn);
-    finish_bus();
-    transfer=0;
-    NVIC_ClearPendingIRQ(DMA1_Channel1_IRQn);
-    DMA1->src_sel0=src0;
-    DMA1->src_sel1=src1;
-    acquired=false;
+    restore_bus();
     taskEXIT_CRITICAL();
     cl_analog_stop();
     /* Scan unused stack only while capture is quiescent. */

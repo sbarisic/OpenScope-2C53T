@@ -784,8 +784,9 @@ void esp_comm_process(const esp_packet_t *pkt)
         return;
     }
     if (pkt->cmd==STR_CAPS) {
-        const uint8_t idle[]={1,STR_OFF,1,3,0x90,0xd0,3,0,0,2,0xff,3};
-        esp_comm_send_response(STR_CAPS_R,idle,sizeof idle);
+        uint8_t idle[STREAM_MAX_CAPS];
+        unsigned n=stream_caps(idle,pkt->payload_len==1 ? pkt->payload[0] : 1,STR_OFF);
+        esp_comm_send_response(STR_CAPS_R,idle,n);
         return;
     }
 #endif

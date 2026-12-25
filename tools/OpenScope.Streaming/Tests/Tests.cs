@@ -102,25 +102,31 @@ public class Tests
         finally { File.Delete(stem + ".u8"); File.Delete(stem + ".jsonl"); }
     }
 
-    static float[] Tone(double hz)
+    static float[] Tone(double hz, double rate)
     {
-        var a = new AudioMonitor();
+        var a = new AudioMonitor(rate);
         var output = new float[4800];
-        var bytes = Enumerable.Range(0, 40000).Select(i => (byte)(128 + 90 * Math.Sin(2 * Math.PI * hz * i / Wire.Rate))).ToArray();
+        var bytes = Enumerable.Range(0, (int)(rate * 0.16)).Select(i => (byte)(128 + 90 * Math.Sin(2 * Math.PI * hz * i / rate))).ToArray();
         a.Add(new Block(0, bytes, 0, 0));
         a.Read(output, 1);
         Assert.Equal(0, a.Underruns);
         return output;
     }
 
-    [Fact]
-    public void PassbandAndAliasRejection()
+    [Theory]
+    [InlineData(50)]
+    [InlineData(25)]
+    [InlineData(16)]
+    [InlineData(13)]
+    [InlineData(12)]
+    public void PassbandAndAliasRejection(int divisor)
     {
-        var tone = Tone(1000);
+        double rate = Wire.Clock / (double)divisor;
+        var tone = Tone(1000, rate);
         int rises = Enumerable.Range(1, 4799).Count(i => tone[i - 1] < 0 && tone[i] >= 0);
         Assert.InRange(rises, 99, 101);
         Assert.InRange(tone.Max(), 0.65f, 0.8f);
-        Assert.True(Tone(40000).Skip(480).Max(Math.Abs) < 0.012);
+        Assert.True(Tone(40000, rate).Skip(480).Max(Math.Abs) < 0.012);
     }
 
     [Fact]

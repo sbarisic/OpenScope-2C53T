@@ -1,9 +1,11 @@
 # Continuous CH1 streaming (experimental)
 
-This branch adds a **USB Streaming** entry at the end of Settings. It uses a single
-FPGA image for normal acquisition and continuous CH1. **OK** stops streaming
-and returns to the scope. It requires the `guest-stream` build and the Windows
-receiver. It does not enumerate as a Windows audio input.
+Choose **MENU → USB Streaming**. The same FPGA image handles normal
+acquisition and continuous CH1. **OK** stops streaming and returns to the
+mode picker. Use the `guest-stream` build and the Windows receiver. The
+instrument enumerates as USB serial. The receiver can play CH1 through
+the PC's default audio output.
+
 The instrument still defaults to the scope. Entering Multimeter selects the
 requested function on the meter chip, as in `guest-coldtrace-meter`. Allow a
 few seconds for the reading to settle. Leaving restores the scope input ranges.
@@ -102,12 +104,14 @@ font width and softkey checks.
 
 ## Try the receiver
 
-1. On a device already running the streaming guest, choose Settings → USB Streaming.
+1. On a device already running the streaming guest, choose MENU → USB Streaming.
    Launch `OpenScope.Monitor.exe` on Windows x64 with .NET 10 Desktop Runtime.
 2. Select the matching serial number and port. Use **Scan** after connecting a cable.
    Choose CH1 scale, AC or DC, and **Analog input**. Smaller voltages per
    division give more sensitivity. Start with low playback volume.
-3. **Connect** starts monitoring. Choose a time span and adjust **Listen** and
+3. Select **Auto** or a manual sample rate. Auto starts at 250 kS/s on an
+   unqualified setup. **Include disk** tells Auto to allow for recording.
+   **Connect** starts monitoring. Choose a time span and adjust **Listen** and
    volume independently. Disconnect before changing physical input settings.
 4. **Record raw** creates a new file pair. Stop recording before opening the
    finished files. Closing the app or disconnecting from it ends the session.
@@ -119,7 +123,7 @@ font width and softkey checks.
 
 The two test sources feed a repeating digital pattern. **MCU test** skips the
 FPGA, **FPGA test** exercises block transfer and **MCU +20%** checks transport
-headroom at 300 kS/s without audio or recording. None tests the analog front end.
+headroom at 120% of the requested rate without audio or recording. None tests the analog front end.
 
 ## Reproduce the build
 
@@ -195,14 +199,20 @@ It does not exercise USB, WPF rendering or a sound card.
   takes it into the streaming loop. Other clients cannot park it via
   `fpga_acq_pause`. The usual scope state stays in RAM. Exit restores the
   analog path and timebase and requests a fresh capture.
-* The FPGA runs CH1 on IOR1A, with bit 7 from IOR1B. At 12.5 MS/s it sums
-  50 readings, adds 25 and performs an eight-step integer division by 50.
-  Every 4 µs it produces a code. The two halves of the normal CH1 RAM hold
-  512 codes each. Only the high byte is needed while streaming.
+* The FPGA runs CH1 on IOR1A, with bit 7 from IOR1B. At 12.5 MS/s it averages
+  consecutive groups of D readings, rounding to the nearest integer.
+  D ranges from 50 down to 12. The uniform output rate is exactly
+  12,500,000 / D S/s relative to the FPGA clock. For example D=25 gives
+  500 kS/s. Changing D changes the averaging window and noise bandwidth.
+  No sample repetition or fractional clock division is used.
+  The two halves of the normal CH1 RAM hold 512 codes each.
+  Write D to register 0x35 while stopped. Reset defaults to D=50.
 * SPI register 0x30 selects normal (0), analog (1) or pattern (3). The
   0x0E diagnostic read at offsets 14–15 returns 53 01 hex. This replaces
   the first of four retired PLL frequency counters. The oscillator count
   and window, lock flags and normal trigger diagnostics remain available.
+  The native build omits the optional ADC pad masks to fit the FPGA.
+  Diagnostic bytes 4–7 and 11 return 0x80 placeholders.
 * A low PC0 means a complete bank is ready. EXINT0 wakes the reader, which
   also checks the level. SPI opcode 0x31 clocks 520 bytes, starting with
   `counter C3 31 D3 tagLo tagHi 00 00`. Early chip release preserves the bank.
@@ -210,12 +220,13 @@ It does not exercise USB, WPF rendering or a sound card.
   direction. Never write into a bank being read.
 * The FPGA advances its 16-bit block tag even on overflow. Extend modulo
   65,536 on the MCU. Reject implausible jumps and stop on a 500 ms source
-  timeout, well before a complete tag wrap. Each bank fills in 2.048 ms.
-  The polled 60 MHz SPI read takes at least 69.3 µs for 520 bytes. Measure
-  worst-case service time on hardware. If the task misses deadlines, inspect
-  preemption and consider DMA before changing the agreed rate.
+  timeout, well before a complete tag wrap. Bank time ranges from 2.048 ms down
+  to 491.52 µs. The MCU reads the eight prefix bytes, then uses DMA1
+  channels 1 and 2 at 60 MHz SPI3 for the body. The task waits for
+  completion before publishing the slot. CAN has exclusive ownership
+  during its session. The DMA controller mapping is restored on exit.
 * A 16-slot frame ring leaves one slot empty and reserves one for control.
-  Fourteen data slots cover 28.7 ms. Keep draining the FPGA if the ring fills
+  Fourteen data slots cover 28.7 ms at D=50 and 6.88 ms at D=12. Keep draining the FPGA if the ring fills
   and count dropped samples. Pump CDC IN in 64-byte chunks from completion
   interrupts, retaining the shared EPT1 fix. Bound a stalled TX queue at
   500 ms and stop if no host heartbeat arrives for three seconds.
@@ -244,6 +255,37 @@ A2 DATA      version:u8, flags:u8, count:u16, session:u32, first:u64,
              sequence:u32, config:u32, samples[count], crc32:u32
 82 NAK       error:u8
 ```
+
+### Native-rate extension (V2)
+
+The table above describes V1. It stays at 250 kS/s. Send CAPS with byte 2
+to discover V2. A V1 reply or an older device rejecting this probe permits
+a V1 session at D=50 only. The receiver checks the negotiated divisor,
+session ID, source, coupling, range and codec before it accepts samples.
+
+| Command | V2 payload changes |
+| --- | --- |
+| A0 | Replace rate with clock Hz. Append codec mask u8, count u8, D values (one byte each), build token u32. |
+| 31 | Require source, append D u8 and allowed codec mask u8. |
+| A1 | Append clock Hz u32, D u8 and codec mask u8. |
+| A2 | Count always 512 decoded samples. Flag 0x08 selects bitmap storage. CRC covers the header and stored bytes. |
+| 35 | Request counters with session u32. |
+| A4 | Eleven u32 fields in the order below. |
+
+The counter snapshot contains session, blocks drained, maximum SPI or
+generation cycles, maximum packing cycles, peak queue occupancy, compressed
+blocks, endpoint busy attempts, maximum USB completion gap in cycles,
+joined packets, CRC cycles and reference CRC cycles. CPU clock is 240 MHz.
+The receiver asks for counters after live STATE responses. The counters
+can trail the final STATE. Use the latter for exact sample reconciliation.
+V2 may combine the end of one frame and start of another in a USB packet.
+Parse the envelope across arbitrary USB read boundaries.
+
+The production codec mask is 1 (raw). The optional mask 3 permits a
+64-byte bitmap followed by literal bytes. Bit i (LSB first) repeats the
+preceding code. Bit zero must be clear. Use raw for 448 or more literals.
+There is no predictor across blocks. The MCU computes the CRC after SPI.
+Use the known FPGA test sequence to check SPI integrity independently.
 
 STATE bytes 14–15 hold the estimated raw ADC zero times 256, little-endian,
 for live analog DC only. Older firmware and unavailable references send
@@ -274,8 +316,9 @@ checked by C and C#.
 
 A `.u8` file contains only received sample bytes. Its `.jsonl` companion
 records the session, range, coupling, source, UTC start, starting sample index, offsets and source
-positions, explicit gaps and close reason. Budget 900 MB/hour plus the index.
-For 5,000 missing samples the graph breaks and audio advances through 20 ms of
+positions, explicit gaps and close reason. The header stores clockHz, divisor, protocol, profile and rate. Budget
+900 MB/hour at 250 kS/s or 3.75 GB/hour at D=12, plus the index.
+At 250 kS/s, for 5,000 missing samples the graph breaks and audio advances through 20 ms of
 silence. No synthetic data reaches the raw file. Long outages rebuffer.
 The disk queue is independent. A disk failure ends recording and reports the
 error while allowing live monitoring to continue.
@@ -288,11 +331,103 @@ The checker verifies offsets and the generated pattern when applicable. It
 rejects an incomplete index or a truncated raw file. Omit `--continuous` to
 inspect a file with known gaps.
 
-Audio uses a DC blocker and a 128-phase, 192-tap low-pass resampler to 48 kHz.
+Audio uses a DC blocker and a 128-phase low-pass resampler to 48 kHz.
+The 192 taps at 250 kS/s scale with the source rate.
 A small playback-rate correction tracks the sound card. The source ring aims
 for 115 ms plus WASAPI buffering. Verify overall delay independently.
 
-## Bench results
+## Rate qualification
+
+Select **FPGA test**, a manual sample rate and the consumers you want to test.
+**Run benchmark** prompts for the report folder. Choose 30 seconds for a
+quick check, 10 minutes for investigation or 30 minutes for qualification.
+Playback opens the configured Windows output at zero volume. Keep the plot
+visible during a plot test. The app writes a benchmark JSON report and,
+with disk enabled, reopens and verifies the raw file and index after STOP.
+
+| Test | Include disk | Trace | Listen |
+| --- | --- | --- | --- |
+| Recording | Yes | No | No |
+| Live display | No | Yes | No |
+| Playback | No | No | Yes |
+| Combined | Yes | Yes | Yes |
+
+Only a passing 30-minute V2 FPGA pattern test enables a higher Auto rate.
+Auto matches the machine, serial, COM port, firmware build, app build,
+recording drive and audio endpoint. A passing combined test covers its
+subsets. Results live in `%LOCALAPPDATA%/OpenScope/qualified.json`.
+If USB topology changes without changing the COM port, qualify again.
+A rate stays fixed for the session, including recording. Enabling more
+consumers can change the qualification warning. Disconnect to change rate.
+The generated pattern verifies the digital path. It cannot verify analog
+bandwidth, the input channel, or the delay through a speaker.
+
+## Native-rate bench results
+
+On one 2C53T and Windows PC, D=14 was the fastest native rate that passed
+the short trials. The 39-second combined run crossed the 16-bit FPGA tag
+wrap. The receiver checked 34,863,616 samples and the file checker verified
+34,844,160 after recording began. STOP reconciled the exact final position.
+No malformed frames, pattern errors, audio over/underruns or gaps occurred.
+These are **candidates for manual validation**. The test rendered WPF
+offscreen and opened a real Windows audio endpoint with gain set to zero.
+Foreground presentation, long-term stability, analog accuracy, wired audio
+latency and visual tearing remain unverified.
+
+| FPGA pattern workload | D=14, 892.857 kS/s | Missing at D=13, 961.538 kS/s (3 s) |
+| --- | --- | ---: |
+| Raw disk | 5 s, verified 4,493,312 bytes | 3,584 |
+| Trace | 5 s, 47 offscreen renders | 14,336 |
+| Audio | 5 s, 235,680 output samples | 5,120 |
+| Combined | 39 s, 436 offscreen renders | 4,608 |
+
+At D=13 most drops were MCU queue losses. The trace trial also lost
+512 source samples. At D=12 the MCU generator and FPGA pattern each
+delivered about 958–959 kS/s against a request for 1,041.667 kS/s.
+Both filled the 14-slot data queue. The MCU +20% test at D=16 passed
+at 937.5 kS/s. A separate D=14 open-input analog check verified 3,601,408
+file bytes with no gaps. An old V1 client still received the FPGA pattern
+at 250 kS/s. Suppressing host heartbeats stopped V2 after about 3 s.
+
+### Implementation decisions
+
+* Keep the hardware CRC with a startup check against the reference.
+  A 536-byte body took 1,364 cycles versus 36,939 for the reference in
+  the combined run. Keep the interrupt-driven USB pump and join queued V2
+  DATA boundaries. Peak queue occupancy was five in the 39-second run.
+* Keep SPI3 body DMA and zero-wait placement of the interrupt, scheduler
+  and packet code. Before relocation and stream compiler tuning the MCU
+  test delivered about 784 kS/s under overload and combined 781.25 kS/s
+  lost samples. The final guest used 585,012 bytes, with 2,304 bytes
+  between the reserved RAM end and the stack top. The FPGA used 1,780 of
+  2,304 LUTs and all four block RAMs. Timing checks passed at 151/84/71 MHz
+  for fast capture, SPI and slow capture respectively.
+* Keep raw transport. The optional bitmap prototype passed simulation and
+  decoder tests but failed physical placement. No compression speedup was
+  measured. Its extended 0x31 header requires explicit codec negotiation.
+  The production FPGA still sends fixed-size banks and has no SPI CRC.
+* Keep consolidated LCD startup and one RAMWR window for contiguous DMA
+  rows. The DMA shadow regression compared 668,928,000 pixels. A board
+  check took 7.775 ms to fill 53,760 pixels and 6.661 ms for a raw write.
+  The scope returned to scanline lock after streaming with zero LCD DMA
+  faults. One scanline probe error was recorded during the transition.
+* Keep SPI2 DMA as a read-only diagnostic (`flash readbench` in Meter).
+  Eight 128-byte reads matched byte for byte, taking 305,108 cycles against
+  423,241 polled. Streaming bypasses the W25Q. Firmware verification needs
+  fresh reads, so normal flash operations and caching remain unchanged.
+* The CAN simulator and shared DMA ownership tests passed. A live CAN bus,
+  analog measurements and a cold power cycle need separate checks.
+
+Short CH1-only AUTO captures on the same board, with leads disconnected,
+used the same two timebases. Accepted captures and displayed records are
+separate counters. Values are deltas over approximately 2.3 seconds.
+
+| Timebase sample rate | Accepted/s before → after | Displayed/s before → after |
+| --- | --- | --- |
+| 5 MS/s | 124.08 → 199.48 | 57.70 → 58.67 |
+| 125 kS/s | 47.76 → 54.32 | 47.76 → 48.67 |
+
+## Earlier V1 results
 
 On one 2C53T, the Windows receiver recorded 2,027,008 consecutive analog
 samples in about 8.1 seconds with the input disconnected. It also checked
@@ -311,7 +446,7 @@ Keep automated hardware checks under one minute. For longer manual tests:
    Test the extra 20% margin separately.
 2. Run FPGA test with rendering, audio and recording on for at least 30 minutes.
    Check the index, pattern, losses, underruns and actual duration. Exactly
-   1,800 nominal seconds corresponds to 450,000,000 samples. Use source
+   1,800 nominal seconds at D=50 correspond to 450,000,000 samples. Use source
    indices for block-aligned endpoints.
 3. Verify CH1 identity, clocks, frequency response, clipping and aliases with
    independent known analog signals. Compare a test pulse and wired PC output

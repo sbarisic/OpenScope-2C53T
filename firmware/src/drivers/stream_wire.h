@@ -17,11 +17,36 @@ static inline uint32_t str_get(const uint8_t *p)
 }
 static inline uint32_t str_crc(const uint8_t *p, unsigned n)
 {
+    /* IEEE reflected, including short tails. Keep the table in flash.
+     * The AT32 CRC block takes MSB-first words. Reverse the entire
+     * little-endian word and the result, not just the byte order. */
     uint32_t c = ~0u;
+#ifdef STREAM_HW_CRC
+    if (n >= 4) {
+        CRC->ctrl = 1;
+        do {
+            uint32_t w;
+            __builtin_memcpy(&w,p,4);
+            CRC->dt = __RBIT(w);
+            p += 4;
+            n -= 4;
+        } while (n >= 4);
+        c = __RBIT(CRC->dt);
+    }
+#endif
+#define BITSTEP(v) (((v)>>1) ^ (((v)&1u)*0xedb88320u))
+#define PAIR(v) BITSTEP(BITSTEP(v))
+#define NIB(v) PAIR(PAIR(v))
+#define ROW(a) NIB(a),NIB(a+1u),NIB(a+2u),NIB(a+3u)
+    static const uint32_t t[16]={ROW(0u),ROW(4u),ROW(8u),ROW(12u)};
+#undef ROW
+#undef NIB
+#undef PAIR
+#undef BITSTEP
     while (n--) {
         c ^= *p++;
-        for (int i = 0; i < 8; i++)
-            c = (c >> 1) ^ ((0u - (c & 1u)) & 0xedb88320u);
+        c=(c>>4)^t[c&15];
+        c=(c>>4)^t[c&15];
     }
     return ~c;
 }
@@ -37,18 +62,18 @@ static inline unsigned str_wrap(uint8_t *f, uint8_t cmd, unsigned n)
     f[n + 4] = x;
     return n + 5;
 }
-/* Samples are already in f+28. Source positions refer to the raw 250 kHz
+/* Samples are already in f+28. Source positions refer to the negotiated source
  * timeline, never to USB completion or audio playback time. */
-static inline void str_frame(uint8_t *f, uint32_t id, uint64_t first, uint32_t seq, uint8_t flags)
+static inline unsigned str_frame(uint8_t *f, uint32_t id, uint64_t first, uint32_t seq, uint8_t flags, unsigned version, unsigned stored)
 {
     uint8_t *p = f + 4;
-    p[0] = 1;
-    p[1] = flags;
+    p[0] = version;
+    p[1] = flags | (stored < STREAM_N ? 8u : 0u);
     str_put(p + 2, STREAM_N, 2);
     str_put(p + 4, id, 4);
     str_put(p + 8, first, 8);
     str_put(p + 16, seq, 4);
     str_put(p + 20, id, 4);
-    str_put(p + 536, str_crc(p, 536), 4);
-    str_wrap(f, STR_DATA, 540);
+    str_put(p + 24 + stored, str_crc(p, 24 + stored), 4);
+    return str_wrap(f, STR_DATA, 28 + stored);
 }

@@ -307,7 +307,7 @@ void draw_settings_screen(void)
         static stream_view_t prev;
         static uint32_t last;
         uint32_t now=xTaskGetTickCount();
-        bool fresh=!stream_valid || now-last>500 || v.mode!=prev.mode || stream_exit_delayed();
+        bool fresh=!stream_valid || now-last>500 || v.mode!=prev.mode || v.divisor!=prev.divisor || stream_exit_delayed();
         stream_valid=true;
         last=now;
         if (!fresh && v.source==prev.source && v.range==prev.range &&
@@ -322,10 +322,11 @@ void draw_settings_screen(void)
         const char *status=stream_exit_delayed()?"Still stopping - waiting for FPGA":v.mode==STR_LIVE?"Connected":v.mode==STR_ERROR?"Stream error":"Waiting for PC";
         font_draw_string_center(160,65,status,th->text_primary,th->background,&font_small);
         if (v.mode==STR_LIVE) {
+            unsigned rate=(v.source==3?15000000u:STREAM_CLOCK)/v.divisor;
             if (v.source)
-                snprintf(line,sizeof line,"%s TEST    %u kS/s",v.source==1?"FPGA":"MCU",v.source==3?300:250);
+                snprintf(line,sizeof line,"%s TEST    %u S/s",v.source==1?"FPGA":"MCU",rate);
             else
-                snprintf(line,sizeof line,"CH1   250 kS/s   Range %u   %s",v.range,v.ac?"AC":"DC");
+                snprintf(line,sizeof line,"CH1 %u S/s  Range %u  %s",rate,v.range,v.ac?"AC":"DC");
             font_draw_string_center(160,95,line,th->text_primary,th->background,&font_small);
         }
 #ifdef DISPLAY_PIPELINE

@@ -1369,58 +1369,7 @@ int main(void)
      * application point); scope_state stays its one home. */
     scope_cal_set_probe_source(probe_factor_from_state);
 
-    /* Initialize LCD — using proven hwtest approach */
-    {
-        /* PD6 is the panel's RESX: hold it high (stock does). Left floating,
-         * a stray low pulse resets the panel under the running app. */
-        lcd_resx_hold_high();
-
-        /* GPIO config for EXMC pins (same as hwtest) */
-        #define _GPIO_CFG(base, pin, mode, cnf) do { \
-            volatile uint32_t *r = (pin < 8) ? \
-                (volatile uint32_t *)(base + 0x00) : \
-                (volatile uint32_t *)(base + 0x04); \
-            uint8_t p = (pin < 8) ? pin : (pin - 8); \
-            uint32_t v = *r; \
-            v &= ~(0xFU << (p * 4)); \
-            v |= (((mode) | ((cnf) << 2)) << (p * 4)); \
-            *r = v; \
-        } while(0)
-
-        /* PD0,1,4,5,7,8,9,10,11,12,14,15 as AF push-pull */
-        uint8_t pd_pins[] = {0,1,4,5,7,8,9,10,11,12,14,15};
-        for (int i = 0; i < 12; i++)
-            _GPIO_CFG(0x40011400, pd_pins[i], 3, 2);
-        /* PE7-15 as AF push-pull */
-        for (int i = 7; i <= 15; i++)
-            _GPIO_CFG(0x40011800, i, 3, 2);
-
-        /* EXMC config. Write timing: stock's 0x202 is a 17 ns write at
-         * HCLK 240 MHz, the ST7789V needs >= 66 ns (LCD_EXMC_WRITE_TIMING). */
-        *(volatile uint32_t *)0xA0000000 = 0x00005010;
-        *(volatile uint32_t *)0xA0000004 = LCD_EXMC_READ_TIMING;
-        *(volatile uint32_t *)0xA0000104 = LCD_EXMC_WRITE_TIMING;
-        *(volatile uint32_t *)0xA0000000 |= 0x0001;
-        delay_ms(50);
-
-        /* LCD init — proven working sequence from hwtest */
-        lcd_write_cmd(0x01);  /* Software reset */
-        delay_ms(200);
-        lcd_write_cmd(0x11);  /* Sleep out */
-        delay_ms(200);
-        lcd_write_cmd(0x36);  /* MADCTL — landscape, flipped */
-        delay_ms(1);
-        lcd_write_data8(0xA0);
-        delay_ms(10);
-        lcd_write_cmd(0x3A);  /* Pixel format 16-bit */
-        delay_ms(1);
-        lcd_write_data8(0x55);
-        delay_ms(10);
-        lcd_write_cmd(0x29);  /* Display on */
-        delay_ms(50);
-
-        #undef _GPIO_CFG
-    }
+    lcd_init();
 
     wdt_counter_reload();
 

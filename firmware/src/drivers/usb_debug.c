@@ -1979,6 +1979,18 @@ static void cmd_flash_jedec(void)
                      manufacturer, memory_type, capacity);
 }
 
+#ifdef CAN_LISTEN
+static void cmd_flash_readbench(void)
+{
+    uint32_t poll=0,dma=0;
+    bool ok=false;
+    if (current_mode==MODE_MULTIMETER && !fw_loader_active() && fpga_acq_pause()) {
+        ok=flash_fs_read_bench(&poll,&dma);
+        fpga_acq_resume();
+    }
+    usb_debug_printf("SPI2 1024 bytes poll=%lu dma=%lu cycles verified=%u\r\n",poll,dma,(unsigned)ok);
+}
+#endif
 static void cmd_flash_read(const char *args)
 {
     char buf[64];
@@ -8680,6 +8692,10 @@ static const shell_cmd_t shell_cmds[] = {
           "trig raw <0-4095>               Write DAC1 (PA4) directly + sw trigger\r\n" "trig <range> <level>            Scope trigger DAC: range 0-9, level -100..100\r\n"),
     CMD_V("flash jedec", cmd_flash_jedec, SC_EXACT,
           "flash jedec                     Read external W25Q128 JEDEC ID\r\n"),
+#ifdef CAN_LISTEN
+    CMD_V("flash readbench", cmd_flash_readbench, SC_EXACT,
+          "flash readbench                 Compare SPI2 reads in Meter mode\r\n"),
+#endif
     CMD_A("flash read", cmd_flash_read, SC_NEEDARGS,
           "flash read <addr> <len>         Read external flash bytes (max 256)\r\n"),
     CMD_A("flash dump", cmd_flash_dump, SC_NEEDARGS,

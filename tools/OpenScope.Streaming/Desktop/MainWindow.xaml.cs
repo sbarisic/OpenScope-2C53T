@@ -19,6 +19,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Rates.Items.Add("Auto");
+        for (int d = 50; d >= 12; d--) Rates.Items.Add($"{Wire.Clock / (1000.0*d):0.###} kS/s");
+        Rates.SelectedIndex = 0;
         Ranges.ItemsSource = Enumerable.Range(0, Ch1Scale.Count).Select(Ch1Scale.RangeLabel);
         Ranges.SelectedIndex = 8;
         Ranges.SelectionChanged += (_, _) => Draw([]);
@@ -55,10 +58,12 @@ public partial class MainWindow : Window
 
     async void ToggleLink(object sender, RoutedEventArgs e)
     {
+        if (testing) return;
         if (cancel != null) { cancel.Cancel(); Connect.IsEnabled = false; return; }
         if (Devices.SelectedItem is not Port port) { Status.Text = "Select a scope first"; return; }
         cancel = new();
-        link = new(new WindowsMonitor(port), (byte)Ranges.SelectedIndex, (byte)Coupling.SelectedIndex, (byte)Source.SelectedIndex);
+        link = NewLink(port, false);
+        Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = false;
         Scan.IsEnabled = Devices.IsEnabled = Ranges.IsEnabled = Coupling.IsEnabled = Source.IsEnabled = false;
         Connect.Content = "Disconnect";
         var token = cancel.Token;
@@ -68,6 +73,7 @@ public partial class MainWindow : Window
         finally
         {
             Footer.Text = link.FileStatus;
+            Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = true;
             cancel.Dispose();
             cancel = null;
             link = null;
@@ -94,6 +100,8 @@ public partial class MainWindow : Window
                 current.FileStatus = "File already exists. Choose a new name.";
                 return;
             }
+            diskRoot = System.IO.Path.GetPathRoot(stem) ?? "";
+            if (Devices.SelectedItem is Port port) current.Profile = Profile(port);
             current.Record(stem, session);
         }
     }
@@ -102,24 +110,31 @@ public partial class MainWindow : Window
     {
         Level.Text = $"{Volume.Value:P0}";
         var l = link;
-        if (l == null) { Draw([]); return; }
+        if (l == null) { Draw([]); if (!testing) Preview(); return; }
+        l.AudioEnabled = Listen.IsChecked == true;
+        l.TraceEnabled = ShowTrace.IsChecked == true;
+        if (!testing) ShowQualification(l);
         Status.Text = l.Status;
-        l.Volume = Listen.IsChecked == true ? (float)Volume.Value : 0;
-        Record.IsEnabled = l.Running && Source.SelectedIndex != 3;
+        l.Volume = !testing && Listen.IsChecked == true ? (float)Volume.Value : 0;
+        Record.IsEnabled = !testing && l.Running && Source.SelectedIndex != 3;
         Record.Content = l.Writer == null ? "Record raw" : "Stop recording";
-        Stats.Text = $"Samples {l.Received:N0}    Lost {l.Missing:N0}    Invalid {l.Bad + l.PatternErrors:N0}    Audio underruns {l.Monitor?.Underruns ?? 0}    Disk loss {l.Writer?.QueueDrops ?? 0}";
+        Stats.Text = $"Samples {l.Received:N0}    Lost {l.Missing:N0}    Invalid {l.Bad + l.PatternErrors:N0}    Audio underruns {l.Monitor?.Underruns ?? 0}    Disk loss {l.DiskLoss + (l.Writer?.QueueDrops ?? 0)}";
         Footer.Text = string.Join("    ", new[] { l.AudioError, l.FileStatus }.Where(s => s.Length > 0));
         Hint.Text = l.Running ? $"Live  ·  {l.Throughput:N0} samples/s received" : "Waiting for stream";
         Block[] data;
         uint session;
         double? factoryZero;
+        long snapshotStamp;
         lock (l.Gate)
         {
             data = l.Running ? l.Trace.ToArray() : [];
             session = l.Session;
             factoryZero = l.FactoryZero;
+            snapshotStamp = l.LatestTrace;
         }
         Draw(data, session, factoryZero);
+        if (testing && l.Running && l.TraceEnabled && data.Length != 0)
+            pendingTrace = snapshotStamp;
     }
 
     uint referenceSession;
@@ -133,7 +148,7 @@ public partial class MainWindow : Window
             if (current.Session != referenceSession) return;
             // Require at least 100 ms of contiguous data. A railed input
             // cannot establish a useful ground reference.
-            var mean = Ch1Scale.RecentMean(current.Trace.ToArray(), Wire.Rate / 10);
+            var mean = Ch1Scale.RecentMean(current.Trace.ToArray(), (int)current.Rate / 10, (int)current.Rate);
             if (mean is > 0 and < 255) dcZero = mean;
         }
     }
@@ -141,11 +156,11 @@ public partial class MainWindow : Window
     Ch1Scale DrawScale(Block[] history, int w, int h, double? dcReference)
     {
         bool analog = Source.SelectedIndex == 0, ac = Coupling.SelectedIndex == 1;
-        double? mean = analog ? Ch1Scale.RecentMean(history, ac ? 1 : Wire.Rate / 10) : null;
+        double? mean = analog ? Ch1Scale.RecentMean(history, ac ? 1 : ActiveRate / 10, ActiveRate) : null;
         double? zero = ac ? mean : dcReference;
         var scale = new Ch1Scale(Ranges.SelectedIndex, zero ?? 127.5);
         DrawAxis(scale, analog, w, h);
-        Rate.Text = Source.SelectedIndex == 3 ? "300 kS/s    ·    Test only" : "250 kS/s    ·    8-bit";
+        Rate.Text = link is { Running:true } l ? $"{l.Rate/1000:0.###} kS/s    ·    8-bit    ·    V{l.Version}" : "8-bit";
         Readings.Text = analog ? "CH1    " + Ch1Scale.RangeLabel(scale.Range) : "Digital test pattern";
         Zero.Visibility = analog && !ac ? Visibility.Visible : Visibility.Collapsed;
         Zero.IsEnabled = analog && !ac && mean is > 0 and < 255;
@@ -209,8 +224,7 @@ public partial class MainWindow : Window
 
     void DrawTrace(Block[] history, int w, int h, Ch1Scale scale, bool hasDcReference)
     {
-        int span = new[] { 500, 5000, 25000, 62500 }[SpanBox.SelectedIndex];
-        if (Source.SelectedIndex == 3) span = span * 6 / 5;
+        int span = (int)Math.Round(new[] { 2, 20, 100, 250 }[SpanBox.SelectedIndex] * (link?.Rate ?? Wire.Rate) / 1000);
         long begin = (long)history[^1].End - span;
         int min = 255, max = 0, count = 0;
         long total = 0;
