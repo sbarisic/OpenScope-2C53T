@@ -59,7 +59,7 @@ public sealed class WindowsMonitor(Port device) : IMonitor
         try
         {
             port.Open();
-            return new SerialStream(port);
+            return new ReadAheadStream(new SerialStream(port));
         }
         catch
         {

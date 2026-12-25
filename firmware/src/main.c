@@ -606,6 +606,13 @@ static void scope_render_inner(uint32_t frame, redraw_action_t action)
  * Receives display commands via queue and renders the appropriate screen.
  * This is the only task that writes to the LCD.
  */
+#ifdef STREAM_BITMAP
+/* Chosen once, before the scheduler starts. A streaming boot shares the
+ * one-second battery/status job with the low-priority display loop. */
+static bool display_owns_status;
+static void update_status(unsigned periods);
+#endif
+
 static void vDisplayTask(void *pvParameters)
 {
     (void)pvParameters;
@@ -630,6 +637,19 @@ static void vDisplayTask(void *pvParameters)
     }
 
     for (;;) {
+        health_sample_stacks();
+#ifdef STREAM_BITMAP
+        if (display_owns_status) {
+            static TickType_t last_status;
+            TickType_t elapsed=xTaskGetTickCount()-last_status;
+            if (elapsed>=pdMS_TO_TICKS(1000)) {
+                /* No catch-up bursts of battery readings after a slow draw. */
+                TickType_t periods=elapsed/pdMS_TO_TICKS(1000);
+                last_status+=periods*pdMS_TO_TICKS(1000);
+                update_status(periods);
+            }
+        }
+#endif
 #ifdef DISPLAY_PIPELINE
         display_tick_end();
         /* Preserve the legacy 50 ms animation time base even if the
@@ -1184,7 +1204,14 @@ static void vInputTask(void *pvParameters)
         }
 #endif
 
-        uint32_t wait = input_key_wait(xTaskGetTickCount());
+        uint32_t key_tick = xTaskGetTickCount();
+        uint32_t wait = input_key_wait(key_tick);
+#ifdef STREAM_BITMAP
+        /* Keep the idle input timeout clear of the 500 ms health timer.
+         * Real button transitions still wake the queue immediately. */
+        if (display_owns_status && wait==100 && (key_tick+wait)%500u==0)
+            wait-=5u;
+#endif
         bool got = xQueueReceive(xInputQueue, &event, wait) == pdTRUE;
         uint16_t held;
         if (button_scan_recover(&held)) input_key_resync(held, xDisplayQueue);
@@ -1234,13 +1261,9 @@ bool ui_request_redraw_all(void)
     return xQueueSend(xDisplayQueue, &cmd, 0) == pdTRUE;
 }
 
-/*
- * Timer callback — runs every 1 second
- */
-static void vOneSecondTimerCallback(TimerHandle_t xTimer)
+static void update_status(unsigned periods)
 {
-    (void)xTimer;
-    uptime_seconds++;
+    uptime_seconds+=periods;
     battery_update();
     uint8_t cmd = DCMD_DRAW_STATUS_BAR;
     /* Zero timeout is intentional: timer service task is highest priority,
@@ -1249,10 +1272,16 @@ static void vOneSecondTimerCallback(TimerHandle_t xTimer)
     xQueueSend(xDisplayQueue, &cmd, 0);
 }
 
+static void vOneSecondTimerCallback(TimerHandle_t xTimer)
+{
+    (void)xTimer;
+    update_status(1);
+}
+
 /*
  * Health check timer — runs every 500ms
  *
- * Checks all registered tasks for liveness and stack health.
+ * Checks liveness and requests a separate stack diagnostic.
  * Only feeds the watchdog if everything is OK.
  */
 static void vHealthCheckCallback(TimerHandle_t xTimer)
@@ -1467,6 +1496,9 @@ int main(void)
      * appears on the bus immediately — the debug task handles data
      * once the scheduler starts. */
     usb_debug_init();
+#ifdef STREAM_BITMAP
+    unsigned image=stream_boot_image();
+#endif
 
     wdt_counter_reload();
     fpga_init();
@@ -1516,6 +1548,15 @@ int main(void)
     /* And the trigger level: the arm burst's 0xAD sits above any mid-scale
      * signal, so PC0 never completes a capture (EXP-41, 2026-09-14). */
     fpga_reconcile_trigger_after_arm();
+#ifdef STREAM_BITMAP
+    bool image_ok=stream_check_boot(image==IMAGE_USB);
+    if (!image_ok || image!=IMAGE_NORMAL) {
+        current_mode=MODE_SETTINGS;
+        if (!image_ok) stream_boot_failed();
+        else if (image==IMAGE_USB) stream_enter();
+        else menu_modes(DEST_STREAM);
+    }
+#endif
 #endif
 
     /* Create queues */
@@ -1569,11 +1610,18 @@ int main(void)
     }
 #endif
 
-    /* Create 1-second timer for uptime/status updates */
-    TimerHandle_t xSecTimer = xTimerCreate(
-        "1sec", pdMS_TO_TICKS(1000), pdTRUE, NULL, vOneSecondTimerCallback);
-    if (xSecTimer != NULL) {
-        xTimerStart(xSecTimer, 0);
+    /* At D=2 the FPGA produces a bank every 81.92 us. Battery conversion,
+     * key timeout and both software timers used to coincide each second,
+     * preempting SPI for over 400 us. Leave health at its usual priority. */
+#ifdef STREAM_BITMAP
+    display_owns_status=stream_active();
+    if (!display_owns_status)
+#endif
+    {
+        TimerHandle_t xSecTimer = xTimerCreate(
+            "1sec", pdMS_TO_TICKS(1000), pdTRUE, NULL, vOneSecondTimerCallback);
+        if (xSecTimer != NULL)
+            xTimerStart(xSecTimer, 0);
     }
 
     /* Create 500ms health check timer — monitors tasks + feeds watchdog */

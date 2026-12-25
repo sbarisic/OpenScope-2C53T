@@ -774,7 +774,7 @@ void esp_comm_process(const esp_packet_t *pkt)
             esp_comm_send_response(STR_SHELL_R, pkt->payload, 4);
         } else {
             uint8_t mode = stream_view().mode;
-            if ((mode == STR_WAIT || mode == STR_ERROR) && button_injector)
+            if ((mode == STR_WAIT || mode == STR_ERROR || mode == STR_IMAGE_ERROR) && button_injector)
                 (void)button_injector(ESP_BTN_OK);
         }
         return;
@@ -785,7 +785,8 @@ void esp_comm_process(const esp_packet_t *pkt)
     }
     if (pkt->cmd==STR_CAPS) {
         uint8_t idle[STREAM_MAX_CAPS];
-        unsigned n=stream_caps(idle,pkt->payload_len==1 ? pkt->payload[0] : 1,STR_OFF);
+        unsigned ext=pkt->payload_len==2 && pkt->payload[0]==2 && pkt->payload[1]<=4 ? pkt->payload[1] : 0;
+        unsigned n=stream_caps(idle,pkt->payload_len==1 || ext ? pkt->payload[0] : 1,STR_OFF,ext);
         esp_comm_send_response(STR_CAPS_R,idle,n);
         return;
     }

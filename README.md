@@ -2,8 +2,16 @@
 
 **Experimental CH1 streaming branch.** See the [build, receiver and bench guide](docs/design/ch1_streaming.md)
 for the integrated USB mode and Windows monitor. The regular release image
-does not include this feature. Short trials reached 892.857 kS/s on one
-2C53T. Auto starts at 250 kS/s until you qualify a rate on your PC.
+does not include this feature. On one 2C53T, short tests reached **961.5 kS/s
+raw** and **6.25 MS/s** with lossless compression on a quiet open CH1
+input and an FPGA-generated triangle. On the most sensitive range the
+same open input reached **2.5 MS/s**. Signals that compress poorly can
+drop samples at higher rates. Auto starts at 250 kS/s until you qualify a rate on your PC.
+Entering and leaving USB Streaming restarts the scope to load the selected
+FPGA image. Ordinary scope mode retains 125 MS/s burst capture. The PC
+viewer can inspect and record either channel or a synchronized pair,
+zoom up to 32× or fold a stable periodic signal into one cycle.
+There are gaps between these captures.
 
 **Open-source firmware for the FNIRSI 2C53T, a $76 handheld oscilloscope, multimeter and signal generator.**
 

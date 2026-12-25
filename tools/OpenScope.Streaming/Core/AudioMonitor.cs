@@ -1,3 +1,6 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+
 namespace OpenScope.Streaming;
 
 // Pull from a dedicated source-rate ring. Disk and waveform consumers never
@@ -54,6 +57,7 @@ public sealed class AudioMonitor
         return result;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Add(Block block)
     {
         lock (gate)
@@ -87,6 +91,28 @@ public sealed class AudioMonitor
         }
     }
 
+    // Keep the full sinc kernel at high rates. Split at the circular
+    // wrap once per output sample so each dot product is contiguous.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    static float Dot(ReadOnlySpan<float> k, ReadOnlySpan<float> samples)
+    {
+        int i=0;
+        float sum=0;
+        if (Vector.IsHardwareAccelerated)
+        {
+            int w=Vector<float>.Count;
+            Vector<float> a=default, b=default;
+            for (;i<=k.Length-2*w;i+=2*w)
+            {
+                a += new Vector<float>(k.Slice(i,w)) * new Vector<float>(samples.Slice(i,w));
+                b += new Vector<float>(k.Slice(i+w,w)) * new Vector<float>(samples.Slice(i+w,w));
+            }
+            sum=Vector.Sum(a+b);
+        }
+        for (;i<k.Length;i++) sum+=k[i]*samples[i];
+        return sum;
+    }
+
     public void Read(Span<float> output, float gain)
     {
         lock (gate)
@@ -106,9 +132,10 @@ public sealed class AudioMonitor
                     break;
                 }
                 var k = Kernel[(int)((pos - n) * Phases)];
-                int start = (int)(n - Radius + 1);
-                float y = 0;
-                for (int j = 0; j < k.Length; j++) y += k[j] * ring[(start + j) & (Capacity - 1)];
+                int start = (int)((n - Radius + 1) & (Capacity - 1));
+                int first = Math.Min(Capacity - start, k.Length);
+                float y = Dot(k.AsSpan(0,first),ring.AsSpan(start,first));
+                if (first < k.Length) y += Dot(k.AsSpan(first),ring);
                 output[i] = Math.Clamp(y * gain, -1, 1);
                 Played++;
                 pos += step;

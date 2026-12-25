@@ -43,6 +43,7 @@ typedef enum {
     SHMEM_OWNER_CAN,
     SHMEM_OWNER_TRACE,
     SHMEM_OWNER_APP,
+    SHMEM_OWNER_STREAM,   /* exclusive until the USB queue has drained */
     SHMEM_OWNER_COUNT
 } shmem_owner_t;
 
@@ -153,6 +154,7 @@ uint8_t *shared_mem_acquire(shmem_owner_t owner);
 /* Release the pool. Safe to call if not owned. */
 void shared_mem_release(void);
 void shared_mem_release_can(void);
+void shared_mem_release_stream(void);
 #define APP_RAM (24u * 1024u)
 void shared_mem_release_app(void);
 

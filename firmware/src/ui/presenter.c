@@ -50,6 +50,53 @@ void present_feedback(present_clock_t *c,uint32_t cost,bool quality)
     }
 }
 
+/* Calibrate from the time between two line reads, even when painting
+ * hid the exact rollover. Within a sweep, accumulate the total distance
+ * and elapsed time so a short, quantized interval gets little weight.
+ * Across sweeps, remove the signed change of line position from dt.
+ * One and two sweeps are distinguishable by their line counts. A
+ * two-sweep interval must fit 636..840 lines, below three times 318. */
+static void scan_probe(present_clock_t *c,uint32_t now,uint32_t dt,uint16_t line)
+{
+    if (dt>12*PRESENT_PERIOD) {
+        c->good=0;
+        c->probe_lines=c->probe_ticks=0;
+        return;
+    }
+    if (dt<2400000u && line>c->line+5u) {
+        unsigned distance=line-c->line;
+        if (dt>=7000u*distance && dt<=17000u*distance) {
+            c->probe_ticks+=dt;
+            c->probe_lines+=distance;
+        }
+    }
+    if (c->probe_lines<96u) return;
+    unsigned slope=(c->probe_ticks+c->probe_lines/2)/c->probe_lines;
+    int32_t elapsed=(int32_t)dt+((int)c->line-line)*(int)slope;
+    if (elapsed>=6000000 && elapsed<=10400000) elapsed=(elapsed+1)/2;
+    if (elapsed<3000000 || elapsed>5200000) return;
+    uint32_t per=(uint32_t)elapsed;
+    unsigned lines=(per+slope/2)/slope;
+    if (lines<318 || lines>420 || line>lines+6u || c->line>lines+6u) return;
+    if (c->good && (per<=c->probe_period-c->probe_period/20 ||
+                    per>=c->probe_period+c->probe_period/20)) c->good=0;
+    c->probe_period=c->good ? (c->probe_period*3+per)/4 : per;
+    /* Keep timer pacing until the eight-sample median is valid. */
+    unsigned i=c->good;
+    while (i && c->samples[i-1]>per) {
+        c->samples[i]=c->samples[i-1];
+        --i;
+    }
+    c->samples[i]=per;
+    if (++c->good==8) {
+        c->period=(c->samples[3]+c->samples[4])/2;
+        c->jitter=c->samples[7]-c->samples[0];
+        c->lines=(uint16_t)((c->period+slope/2)/slope);
+        c->locked=true;
+        c->next=now-line*c->period/c->lines+c->period-c->period/8;
+    }
+}
+
 /* GSCAN counts from vertical sync and includes porch lines (ST7789V
  * section 9.1.36). Never assume that the 240 logical rows are scan lines.
  * Estimate line count from the slope between samples within a sweep. */
@@ -63,8 +110,15 @@ bool present_scan(present_clock_t *c,uint32_t now,uint16_t line)
          * stall when the samples also differ in phase. */
         if (line==c->line && now-c->seen>480000u) {
             uint32_t phase=dt%c->period;
-            if (!c->locked || (phase>60000u && phase<c->period-60000u) ||
-                now-c->seen>c->period*4u) return false;
+            if (now-c->seen>c->period*4u) return false;
+            if (c->locked) {
+                if (phase>60000u && phase<c->period-60000u) return false;
+            } else {
+                /* During calibration a long paint can hide one or two
+                 * complete sweeps. Never accept a stationary panel. */
+                if (!c->probe_lines || dt<3000000u || dt>10400000u ||
+                    (dt>5200000u && dt<6000000u)) return false;
+            }
         }
         if (line!=c->line) c->seen=now;
         if (c->locked) {
@@ -80,51 +134,26 @@ bool present_scan(present_clock_t *c,uint32_t now,uint16_t line)
             if (phase>(int32_t)c->period/2) phase-=c->period;
             if (phase< -(int32_t)c->period/2) phase+=c->period;
             c->next+=phase/2;
-        } else if (dt>=5*240000u) {
-            c->have_wrap=false;
-            c->good=0;
-            c->points=0;
-        } else if (line<c->line && c->line>250 && line<100) {
-            if (c->points>=3 && c->estimate) {
-                uint32_t origin=now-line*c->estimate;
-                if (c->have_wrap) {
-                    uint32_t per=origin-c->wrap;
-                    uint32_t n=(per+c->estimate/2)/c->estimate;
-                    if (per>=3000000 && per<=5200000 && n>=318 && n<=420 &&
-                        (!c->good || (per>c->probe_period-c->probe_period/20 && per<c->probe_period+c->probe_period/20))) {
-                        c->probe_period=c->good ? (c->probe_period*3+per)/4 : per;
-                        /* Eight-element insertion sort. Keep the 60 Hz
-                         * deadline independent until the median is valid. */
-                        unsigned i=c->good;
-                        while (i && c->samples[i-1]>per) {
-                            c->samples[i]=c->samples[i-1];
-                            --i;
-                        }
-                        c->samples[i]=per;
-                        if (++c->good>=8) {
-                            c->period=(c->samples[3]+c->samples[4])/2;
-                            c->jitter=c->samples[7]-c->samples[0];
-                            c->lines=(uint16_t)((c->period+c->estimate/2)/c->estimate);
-                            c->locked=true;
-                            c->next=origin+c->period-c->period/8;
-                        }
-                    } else c->good=0;
-                }
-                c->have_wrap=true;
-                c->wrap=origin;
-            }
-            c->points=0;
-        } else if (line>c->line+5u) {
-            uint32_t slope=dt/(line-c->line);
-            if (slope>=7000 && slope<=17000) {
-                c->estimate=c->estimate ? (7*c->estimate+slope)/8 : slope;
-                if(c->points<255) ++c->points;
-            }
-        }
+        } else scan_probe(c,now,dt,line);
     } else c->seen=now;
     c->have_line=true;
     c->last=now;
     c->line=line;
+    return true;
+}
+
+/* Keep the last good phase through a single interrupted read. A
+ * second bad sample, a long absence or a failed initial probe still
+ * requires timer pacing. Invalid readings never steer the deadline. */
+bool present_observe(present_clock_t *c,uint32_t now,uint16_t line,bool delayed)
+{
+    if (!delayed && present_scan(c,now,line)) {
+        c->suspect=false;
+        return true;
+    }
+    if (!c->locked) return delayed;
+    if (c->suspect || now-c->last>2*c->period) return false;
+    c->suspect=true;
     return true;
 }
 

@@ -1,12 +1,13 @@
 # Continuous CH1 streaming (experimental)
 
-Choose **MENU → USB Streaming**. The same FPGA image handles normal
-acquisition and continuous CH1. **OK** stops streaming and returns to the
-mode picker. Use the `guest-stream` build and the Windows receiver. The
-instrument enumerates as USB serial. The receiver can play CH1 through
-the PC's default audio output.
+Choose **MENU → USB Streaming** and wait for **Waiting for PC**. The
+`guest-stream` firmware contains two FPGA configurations. Entering streaming
+restarts the MCU and loads the streaming image. **OK** stops it and restarts
+into the instrument image with the mode picker open. USB briefly disappears
+in each direction. Stop recording in the receiver before a local exit.
+A normal power-on still uses your saved startup setting.
 
-The instrument still defaults to the scope. Entering Multimeter selects the
+Entering Multimeter selects the
 requested function on the meter chip, as in `guest-coldtrace-meter`. Allow a
 few seconds for the reading to settle. Leaving restores the scope input ranges.
 This guest disables the signal generator because its DAC supplies the
@@ -27,11 +28,66 @@ the visible signal for voltage differences. `fpga scope graticule auto` fits it
 to the screen. Invalid pages retain the old fixed DAC settings and start in
 centered mode.
 
-The target is 250,000 unsigned 8-bit CH1 samples/s, with 100–200 ms of total
-wired playback delay. Short hardware runs reached the target rate. See the bench results below.
-The raw recording contains the FPGA's 250 kS/s output, before audio processing.
-A 50-point boxcar attenuates some out-of-band signals but does not prevent all
-aliases. The 48 kHz resampler cannot undo aliases already present at 250 kS/s.
+The receiver records unsigned 8-bit CH1 samples before audio processing.
+The compatibility rate is 250 kS/s. Manual selection offers rates up to
+6.25 MS/s. Rates marked with an asterisk depend on the input compressing
+enough for USB. A signal change can exceed the link budget at any time,
+even after a clean start. The playback latency target is 100–200 ms.
+A boxcar average attenuates some out-of-band signals but does not prevent
+all aliases. The 48 kHz resampler cannot undo aliases in the input.
+
+For faster signals select **Oscilloscope** on the device, enable the channel
+and use Normal acquisition. Choose **Scope CH1**, **Scope CH2** or **CH1 + CH2** on the PC
+before connecting. The timebase, range and trigger stay under device control.
+The monitor requests individual records at up to 125 MS/s and skips the first
+unreliable code. Zoom from 1× (1,023 usable codes) to 32× (32 centered codes).
+The paired view displays CH1 above CH2. It issues a single mask-3 request
+and requires matching capture IDs, ordered samples, timebase and length.
+Each vertical axis is relative to its own record mean. Vpp and estimated frequency
+use the whole record, even when zoomed. A blank frequency means the record
+did not yield a stable estimate. These records have gaps. Choose **Analog
+input** in USB Streaming for continuous recording and audio.
+
+### Recording independent scope captures
+
+Click **Record captures** while connected to a scope source. Choose a new
+`*.scope.jsonl` file. Recording starts with the next distinct capture ID.
+The writer keeps both channels of a pair together. It ignores duplicates,
+including repeated reads in STOP. Changing zoom or folding leaves the
+stored samples unchanged. On disconnect the file closes and the viewer
+reconnects. Start a new file manually to resume.
+
+The first line identifies the format and UTC start time. Each subsequent
+`capture` row has the device ID, timebase, sample rate in Hz (zero if
+unverified), ordering flag and one or two channel objects. The current guest records the timebase and both ranges at capture
+commit. Earlier firmware reports them at request time. Resume acquisition
+after a setting change before analyzing a new record.
+The sample array in each channel is Base64-encoded unsigned bytes with
+the unreliable head already removed. The gain applies to differences
+at the BNC. Voltage offset is unknown. To read a pair in Python, use
+
+```python
+import base64, json
+
+with open("example.scope.jsonl", encoding="utf-8") as file:
+    for line in file:
+        row = json.loads(line)
+        if row["type"] != "capture":
+            continue
+        for channel in (row["first"], row["second"]):
+            if channel:
+                samples = base64.b64decode(channel["samples"], validate=True)
+                print(row["id"], channel["channel"], len(samples), min(samples), max(samples))
+```
+
+`arrivalUs` uses the PC monotonic clock relative to recording start.
+`skippedCommits` counts missing pairs of increments in the MCU generation
+counter between distinct acquisitions. `queueDrops` counts complete records
+lost to a full disk queue. Both counts are cumulative in a recording.
+The final `end` line reports totals and the stop reason. If it is absent,
+treat the recording as incomplete. There is acquisition dead time even when
+both counters are zero. Never concatenate rows to estimate a frequency.
+
 The CH1 picker shows approximate volts per division at the connector (1×).
 Each division spans 32 codes. The [CH1 gain table](../calibration/scope_gain.md)
 comes from other units. The two widest scales marked ≈ are provisional.
@@ -45,6 +101,30 @@ new session's reference. With older firmware or an invalid page, only Vpp
 is reported until you set zero. The dashed line marks the active reference.
 Readings cover the visible time window. “At rail” indicates possible clipping.
 Test patterns use percentages. Raw files retain the original unsigned bytes.
+
+For repetitive high-frequency signals, use a short time span and enable
+**Rising edge**. The monitor aligns a recent upward crossing to the first
+quarter of the plot and shows **Locked**. With insufficient history, a gap
+across the candidate window or less than eight codes of variation it can
+free-run. This only changes the display and its voltage statistics. The
+recorder and audio keep their own live positions.
+
+### Inspecting fast periodic signals
+
+In a scope source, **Snapshot view → Fold one cycle** plots all the
+measured samples of one record by phase. On a paired capture CH1 sets
+the horizontal position for both channels. A rise through the fitted
+fundamental's mean is placed one quarter across the display. Each
+division spans one tenth of the fitted period. The instrument keeps
+its native sampling clock. A sparse set of dots can occur when the two
+clocks are closely related. No lines are drawn across missing phases.
+
+Folding needs an ordered record, a verified timebase and at least 16
+cycles. The viewer estimates phase drift between the two halves, then
+checks tone strength and phase consistency across four quarters. If it
+cannot establish a stable reference it shows the full time record with
+an explanation below the plot. A stable alias can still pass these checks.
+Use the normal time view for transients.
 
 ## Factory zero in guest-stream
 
@@ -121,9 +201,15 @@ font width and softkey checks.
    If the scope has rebooted, enter the menu again and reconnect. Start a new
    recording manually. Closing the app or pressing OK is a deliberate stop.
 
-The two test sources feed a repeating digital pattern. **MCU test** skips the
-FPGA, **FPGA test** exercises block transfer and **MCU +20%** checks transport
-headroom at 120% of the requested rate without audio or recording. None tests the analog front end.
+**FPGA test** changes every sample and exercises worst-case raw transfer.
+**FPGA runs** repeats each code eight times. **FPGA triangle** changes by four
+codes per step and reverses direction every 32 samples. Both exercise the
+compressor, transport and decoder together. **Packed ramp** uses the
+same FPGA samples as **FPGA test** with the MCU lag codec enabled.
+Only the plain FPGA test can qualify Auto. The receiver checks the exact
+sample sequence for each pattern. **MCU test** skips the FPGA. **MCU +20%** checks transport headroom at 120% of
+the requested rate without audio or recording. Only Analog input uses
+real CH1 measurements.
 
 ## Reproduce the build
 
@@ -142,10 +228,10 @@ python3 -m unittest scripts.test_ownfpga_rates
 
 The build produces `firmware/build/firmware.bin` for the **factory IAP guest**
 at 0x08007000. Verify the reset vector, app size (maximum 757,760 bytes),
-embedded design and unit recovery files before a separately authorized update.
+both embedded designs and unit recovery files before a separately authorized update.
 Do not install the bootloader, option-byte files or a DFU image. A unit that ran
 the stock FPGA design may need a full power cycle including removal of USB
-power. Switching via the menu after that does not reprogram the FPGA.
+power. Switching images only rewrites volatile FPGA configuration.
 
 **Startup on Boot** saves Scope or Meter in the dedicated 2 KiB internal
 flash page at `0x080FF800`. The selection changes only after readback succeeds.
@@ -195,17 +281,33 @@ It does not exercise USB, WPF rendering or a sound card.
 
 ## Acquisition and timing
 
-* The existing acquisition task owns SPI3. At a transaction boundary the menu
-  takes it into the streaming loop. Other clients cannot park it via
-  `fpga_acq_pause`. The usual scope state stays in RAM. Exit restores the
-  analog path and timebase and requests a fresh capture.
+* The instrument image includes the full fast capture engine and CAN.
+  The streaming image uses its four block RAMs for raw and compressed CH1.
+  A configured FPGA interprets SPI3 traffic as user commands. Replaying
+  the configuration bytes at runtime left the old image active on the
+  test board. The acquisition task instead switches at a transaction
+  boundary using a one-shot RAM request across MCU reset. Startup clears
+  the request before loading. No firmware slot or FPGA flash is rewritten.
+  Scope settings follow the normal boot restore path. Volatile captures
+  and unsaved runtime state are lost.
+* Boot reads the image signature twice. Diagnostic bytes 18 and 19
+  are D2 01 for instrument and D2 3F for streaming. Before acquisition
+  starts, the MCU verifies a generated ramp in both halves of the slow
+  CH1 RAM or all eight raw streaming banks. It overwrites the instrument
+  test pattern with ADC data before handing control to the scope. A failed
+  check parks acquisition. Disconnecting USB cannot clear this error.
+  OK requests a fresh instrument boot.
 * The FPGA runs CH1 on IOR1A, with bit 7 from IOR1B. At 12.5 MS/s it averages
   consecutive groups of D readings, rounding to the nearest integer.
-  D ranges from 50 down to 12. The uniform output rate is exactly
+  D ranges from 50 down to 2. The uniform output rate is exactly
   12,500,000 / D S/s relative to the FPGA clock. For example D=25 gives
   500 kS/s. Changing D changes the averaging window and noise bandwidth.
-  No sample repetition or fractional clock division is used.
-  The two halves of the normal CH1 RAM hold 512 codes each.
+  The averaging divider consumes one quotient bit per oscillator tick
+  at D ≥ 5, shifts at D=2 and D=4 and calculates two bits per tick at D=3.
+  The input register latches each CH1 byte before addition. The delayed
+  sample enable adds one oscillator tick of pipeline latency and keeps
+  the first group aligned to START. All intervals in a session are identical.
+  The streaming FIFO holds eight banks of 512 codes each.
   Write D to register 0x35 while stopped. Reset defaults to D=50.
 * SPI register 0x30 selects normal (0), analog (1) or pattern (3). The
   0x0E diagnostic read at offsets 14–15 returns 53 01 hex. This replaces
@@ -214,19 +316,25 @@ It does not exercise USB, WPF rendering or a sound card.
   The native build omits the optional ADC pad masks to fit the FPGA.
   Diagnostic bytes 4–7 and 11 return 0x80 placeholders.
 * A low PC0 means a complete bank is ready. EXINT0 wakes the reader, which
-  also checks the level. SPI opcode 0x31 clocks 520 bytes, starting with
-  `counter C3 31 D3 tagLo tagHi 00 00`. Early chip release preserves the bank.
+  also checks the level. SPI opcode 0x31 starts with
+  `counter C3 31 D3 tagLo tagHi lenLo lenHi`. With bit 3 of 0x30 set,
+  the low ten length bits specify 65–511 encoded bytes or 512 raw bytes.
+  Bits 14–15 give the predictor. Bits 10–13 are zero. Otherwise
+  ignore the length and read 512 raw bytes. Early chip release preserves the bank.
   Acknowledge only at the last bit. Synchronize ownership toggles in each
   direction. Never write into a bank being read.
 * The FPGA advances its 16-bit block tag even on overflow. Extend modulo
   65,536 on the MCU. Reject implausible jumps and stop on a 500 ms source
   timeout, well before a complete tag wrap. Bank time ranges from 2.048 ms down
-  to 491.52 µs. The MCU reads the eight prefix bytes, then uses DMA1
+  to 81.92 µs. The MCU reads the eight prefix bytes, then uses DMA1
   channels 1 and 2 at 60 MHz SPI3 for the body. The task waits for
   completion before publishing the slot. CAN has exclusive ownership
   during its session. The DMA controller mapping is restored on exit.
-* A 16-slot frame ring leaves one slot empty and reserves one for control.
-  Fourteen data slots cover 28.7 ms at D=50 and 6.88 ms at D=12. Keep draining the FPGA if the ring fills
+* The streaming task borrows the 99,840-byte DSP pool for 182 frame slots.
+  One stays empty and one is reserved for control. The 180 data slots cover
+  369 ms at D=50, 95.85 ms at D=13, 22.12 ms at D=3 and 14.75 ms at D=2. The Windows reader
+  adds a separate 256 KiB queue ahead of parsing, audio and recording.
+  Keep draining the FPGA if the ring fills
   and count dropped samples. Pump CDC IN in 64-byte chunks from completion
   interrupts, retaining the shared EPT1 fix. Bound a stalled TX queue at
   500 ms and stop if no host heartbeat arrives for three seconds.
@@ -259,7 +367,9 @@ A2 DATA      version:u8, flags:u8, count:u16, session:u32, first:u64,
 ### Native-rate extension (V2)
 
 The table above describes V1. It stays at 250 kS/s. Send CAPS with byte 2
-to discover V2. A V1 reply or an older device rejecting this probe permits
+to discover V2. Payload `02 02` requests all 49 divisors (D=50…2).
+D=2 requires mask 127 or 255. Payload `02 01` retains D=50…3.
+The original `02` probe retains the 57-byte response with D=50…12. A V1 reply or an older device rejecting this probe permits
 a V1 session at D=50 only. The receiver checks the negotiated divisor,
 session ID, source, coupling, range and codec before it accepts samples.
 
@@ -269,23 +379,182 @@ session ID, source, coupling, range and codec before it accepts samples.
 | 31 | Require source, append D u8 and allowed codec mask u8. |
 | A1 | Append clock Hz u32, D u8 and codec mask u8. |
 | A2 | Count always 512 decoded samples. Flag 0x08 selects bitmap storage. CRC covers the header and stored bytes. |
+| A5 | Compact DATA with a 12-byte header, 512 decoded samples and CRC-32. |
+| A6 | Grouped analog DATA. Consecutive 512-sample banks at D=2 or D=5…11. |
 | 35 | Request counters with session u32. |
 | A4 | Eleven u32 fields in the order below. |
 
+For analog D=2, the monitor first sends CAPS `02 03`. Compared with `02 02`
+the reply adds a format mask before the build token. A value of 1 offers
+binary banks and 3 offers both binary and ternary banks. If rejected,
+retry `02 02`. To enable grouping append the chosen mask (1 or 3) to the
+nine-byte V2 START payload with codec mask 255. STATE echoes the chosen
+group format mask as byte 50, zero-based.
+For D=5…11 the analog monitor probes with `02 04`. The reply follows
+the same layout and advertises 4 for groups using the five-tap predictor.
+The monitor requests 4 on START, or retries the older `02 01` CAPS on a
+negative reply. Sessions without the extra START byte never send A6.
+Both A5 and A6 can occur during a grouped session.
+
 The counter snapshot contains session, blocks drained, maximum SPI or
 generation cycles, maximum packing cycles, peak queue occupancy, compressed
-blocks, endpoint busy attempts, maximum USB completion gap in cycles,
+FPGA blocks, endpoint busy attempts, maximum USB completion gap in cycles,
 joined packets, CRC cycles and reference CRC cycles. CPU clock is 240 MHz.
 The receiver asks for counters after live STATE responses. The counters
 can trail the final STATE. Use the latter for exact sample reconciliation.
 V2 may combine the end of one frame and start of another in a USB packet.
 Parse the envelope across arbitrary USB read boundaries.
 
-The production codec mask is 1 (raw). The optional mask 3 permits a
-64-byte bitmap followed by literal bytes. Bit i (LSB first) repeats the
-preceding code. Bit zero must be clear. Use raw for 448 or more literals.
-There is no predictor across blocks. The MCU computes the CRC after SPI.
-Use the known FPGA test sequence to check SPI integrity independently.
+Negotiate mask 1 for raw A2, 3 for raw or bitmap A2, 7 for compact A5
+with those formats, 15 for all FPGA predictors, 31 for additional MCU
+packing of bitmap data, 63 to also allow prediction on raw data, 127 for
+sparse masks or 255 for all of these plus short delta escapes. A5 carries
+a u32 session ID and a u64 absolute sample index.
+Bits 0–3 are flags, bits 4–6 select the encoding, bit 7 signals a sparse mask except for encoding 15, and bit 8 must be zero. Every block begins on a multiple
+of 512. Clear the low nine bits for the index. The CRC covers the header
+and stored bytes. Discard frames from other sessions and reject backwards
+indices. Sequence and configuration are implicit in the index and session.
+
+The encoder estimates each predictor's cost from the first 128 samples
+of the previous bank. It keeps a parallel raw bank and sends that if the
+chosen encoding would take 512 bytes or more. Predictions wrap modulo 256.
+Each block starts with an absolute literal and resets the slope to zero.
+
+| Predictor | Prediction | Symbol plane | Raw threshold |
+| --- | --- | --- | --- |
+| 0 | Previous sample | 64 bytes | 448 literals |
+| 1 | Previous sample | 128 bytes | 384 literals |
+| 2 | Previous sample plus previous step | 128 bytes | 384 literals |
+| 3 | Previous sample plus previous step | 64 bytes | 448 literals |
+
+Read symbols least significant bit first, followed by literals in sample
+order. For one-bit symbols, 1 means predicted and 0 consumes a literal.
+For two-bit symbols, 0 means predicted, 1 adds one, 2 subtracts one and
+3 consumes a literal. After each sample, including a literal, update the
+slope from the last two decoded codes. Reject incorrect literal counts.
+
+If the host negotiates mask 31, 63, 127 or 255, the MCU can shrink a compressed body again.
+These formats all start with a 64-byte repeat mask and use the least
+significant bits first. Bit zero of the mask must be clear. Unused high bits
+of the final byte are zero. The MCU keeps the FPGA encoding unless the
+replacement is strictly smaller.
+
+* 4 and 5 keep the repeat mask. Send the minimum literal as one byte, then
+  all literal offsets from that minimum using 2 or 4 bits respectively.
+* 6 packs first differences with exactly one absolute sample. After the
+  repeat mask send the initial code, then one bit for each later non-repeat
+  sample. Zero increments the code and one decrements it, modulo 256.
+
+Predictor 7 requires mask 63, 127 or 255. For a raw bank, compare 36
+samples against lags from 1 to 128 and penalize long prefixes. Stop
+scoring each candidate once its cost reaches the current best. The
+MCU retains raw bytes whenever packing would take 512 bytes or more.
+At D ≥ 8, an analog step bank of at least 280 bytes that did not fit a
+group can also try this encoding. Reconstruct in the unused queue slot
+after the producer head and compare against delta or sparse packing.
+Only a smaller lag representation wins. The receiver uses the same
+decoder for both cases.
+
+1. Read the one-byte lag L, then P literal samples, where P is L rounded
+   up to a multiple of eight. Each prediction uses the code L positions
+   earlier in this same block.
+2. The remaining G = (512 - P) / 8 groups each hold eight residuals.
+   Read ceil(G / 2) bytes of widths in group order, low nibble first.
+   Each width W is 0 through 8. An unused high nibble must be zero.
+3. For each group read W bytes. Unpack eight W-bit tokens least significant
+   first. Width zero predicts all eight exactly. Map even tokens to half
+   their value and odd tokens to minus half their rounded-up value.
+   Add the signed residual to its prediction modulo 256.
+
+With mask 127 or 255, bit 7 can compact predictors 0–6. Expand this layer
+before decoding the predictor. Each bit in the leading presence map (LSB
+first) represents one mask byte. A set bit consumes the next byte after
+the map. A clear bit supplies 0x00 for predictors 1 and 2 (16-byte map)
+or 0xFF for the others (8-byte map). Copy the remaining literal section
+unchanged. A raw block or lag predictor cannot carry this bit.
+
+Encoding 15 (mask 255 only) uses all four selector bits. Keep predictor
+1's 128-byte symbol plane and initial absolute sample. For each later
+symbol 3, read the next variable-length code from the remaining bitstream.
+The table shows bits in consumption order, least significant bit first
+within each byte. Apply deltas modulo 256 to the preceding decoded sample.
+
+| Bits in read order | Meaning |
+| --- | --- |
+| 00, 10 | +2, −2 |
+| 010, 011 | +3, −3 |
+| 1100, 1101 | +4, −4 |
+| 111 | Read eight more bits as an absolute sample |
+
+The encoder attempts this only at D ≥ 4, only on step blocks of at least
+155 bytes and only keeps a shorter result. The decoder requires exact
+length and zero pad bits. Encoding 15 never carries a sparse mask.
+
+Reject invalid lags, masks, widths, lengths and unnegotiated formats.
+The shortest valid lag body is 41 bytes (57 including A5 header and CRC).
+
+### A6 grouped data
+
+At D=2 use up to six binary or ternary banks for quiet inputs. At D=5…11
+use up to two predictive banks for noisier inputs. Every bank preserves
+all eight bits. The session, absolute index and CRC occupy the same
+positions as A5. Index bits 0–1 flag loss before the group. Bits 4–7
+encode the bank count minus one. Bits 2, 3 and 8 must be zero.
+
+Each bank starts with a base byte B and a type byte E.
+
+**Binary banks** use E as an exception count (0–9), followed by a
+64-byte plane containing the least significant bit of every ADC code
+in sample order, LSB first. For each bit b the ordinary code is
+`B + (b XOR (B & 1))`. The next E little-endian words contain the index
+(bits 0–8) and the upper seven bits of the original code (bits 9–15).
+Replace those upper bits at the indicated indices. Require strictly
+increasing indices, an exact length and a valid CRC for the whole group.
+
+**Ternary banks** use E = `0x80` and require format mask 3. Read a 64-bit
+little-endian presence map, then one nonzero byte per set bit. Each byte
+marks which of the corresponding eight samples differ from B. Read one
+sign bit per marked sample in order, packed LSB first. A 1 means B+1,
+a 0 means B−1. All other samples equal B. Require zero padding at the
+end of the signs, no wrap at 0 or 255, at most 128 deviations, and at
+most 84 bytes total per bank. A constant bank takes just 10 bytes.
+The encoder checks that the sum of absolute deviations equals the number
+of low-bit changes. A sample further than one code away forces another
+encoding, so a spike cannot disappear into the sign map.
+
+**Predictive banks** require format mask 4. E is the total bank length
+in bytes (130…252). B is sample zero. For samples 1…4 predict the previous
+value. After that use the last five reconstructed codes a…e (newest first)
+and predict `floor((5a + 2b + 3c − d − e + 4) / 8)`. Add the signed error
+modulo 256. The table shows bits in transmission order, LSB first within
+each byte. Extra bits form an unsigned index, low bit first. Sign 1 means
+negative.
+
+| Prefix | Extra bits | Sign bit | Residual |
+| --- | ---: | --- | --- |
+| `00` | 0 | No | 0 |
+| `10` | 0 | No | +1 |
+| `01` | 0 | No | −1 |
+| `110` | 0 | Yes | ±2 |
+| `1110` | 0 | Yes | ±3 |
+| `111100` | 8 | No | Signed byte outside −12…12 |
+| `111110` | 0 | Yes | ±4 |
+| `111101` | 1 | Yes | ±(5 + index) |
+| `1111110` | 1 | Yes | ±(7 + index) |
+| `1111111` | 2 | Yes | ±(9 + index) |
+
+Decode exactly 511 residuals. Reject extra bytes, short codes, nonzero
+padding or an escape for a value in the direct table. The MCU tries this
+format on first-difference FPGA blocks with at least 220 stored bytes.
+It retains the original for further A5 packing if the attempt fails.
+
+The encoder flushes before a gap, control reply, ordinary DATA or STOP.
+The receiver validates the full group before publishing individual
+512-sample blocks. A lost group does not affect decoding of later groups.
+The full group spans 491.52 µs at 6.25 MS/s.
+
+The MCU computes the CRC after SPI and any second packing step. Use the
+known FPGA test sequence to check SPI integrity independently.
 
 STATE bytes 14–15 hold the estimated raw ADC zero times 256, little-endian,
 for live analog DC only. Older firmware and unavailable references send
@@ -295,29 +564,34 @@ recordings are unchanged. The JSONL session header includes the optional
 
 Send CAPS first, then START with a fresh nonzero session ID, a supported
 range (0–9) and coupling (DC 0 or AC 1). Sources are analog 0 (default),
-FPGA 1, MCU 2 and transport margin 3. Format 1 means unsigned CH1.
+FPGA 1, MCU 2, transport margin 3, FPGA runs 4 (bitmap), FPGA triangle 5
+(prediction) and packed ramp 6 (MCU lag). Format 1 means unsigned CH1.
 Mode 0 means return to the physical menu, 1 waiting, 2 live and 3 error.
+Modes 4, 5 and 6 mean loading, restoring and image error.
 STATE acknowledges START, STATUS and STOP. Reason 0 means normal operation,
 1 means local stop, 3 timeout and 4 FPGA or input error. A retry of a live
 START with the same ID and configuration is idempotent. Allow one outstanding
 request. The PC requests STATUS every 500 ms. Config equals the session ID
 because input settings are fixed until disconnect.
 
-DATA has a 24-byte header and CRC-32/ISO-HDLC over that header and the samples.
+A2 DATA has a 24-byte header and CRC-32/ISO-HDLC over that header and the samples.
 Flags 1, 2 and 4 mean source loss, MCU queue loss and generated data.
-The normal 512-sample packet is 545 bytes with framing, about 266.1 kB/s.
+A raw A2 packet is 545 bytes with framing, about 266.1 kB/s at D=50.
+A5 adds 21 bytes per 512 decoded samples. The on-screen ratio divides
+delivered sample bytes by DATA bytes, including that overhead. It excludes
+control messages and USB bus overhead.
 The receiver uses source indices to measure missing intervals, independently
 of transport sequence numbers. Diagnostic counters are never added to those
 gaps. A reset or lost cable cannot establish the exact length of an unknown
-tail. The shared [test frame](../../firmware/tests/fixtures/stream.hex) is
-checked by C and C#.
+tail. C and C# check both the [legacy frame](../../firmware/tests/fixtures/stream.hex)
+and [compact frames](../../firmware/tests/fixtures/stream_compact.hex).
 
 ## Files and audio
 
 A `.u8` file contains only received sample bytes. Its `.jsonl` companion
 records the session, range, coupling, source, UTC start, starting sample index, offsets and source
 positions, explicit gaps and close reason. The header stores clockHz, divisor, protocol, profile and rate. Budget
-900 MB/hour at 250 kS/s or 3.75 GB/hour at D=12, plus the index.
+900 MB/hour at 250 kS/s or 22.5 GB/hour at D=2, plus the index.
 At 250 kS/s, for 5,000 missing samples the graph breaks and audio advances through 20 ms of
 silence. No synthetic data reaches the raw file. Long outages rebuffer.
 The disk queue is independent. A disk failure ends recording and reports the
@@ -362,7 +636,175 @@ consumers can change the qualification warning. Disconnect to change rate.
 The generated pattern verifies the digital path. It cannot verify analog
 bandwidth, the input channel, or the delay through a speaker.
 
-## Native-rate bench results
+## Dual-image bench results
+
+Short USB checks on one 2C53T used the Windows receiver, raw files, offscreen
+WPF rendering and muted WASAPI. Each test was shorter than one minute.
+None qualify Auto. Durations refer to the measurement interval and exclude
+connection setup and shutdown. Recording starts after the link opens.
+
+| Source | Requested rate | Observation |
+| --- | ---: | --- |
+| FPGA raw test | 961.538 kS/s | Disk, plot and playback each passed for 4 s. Combined passed for 11 s. |
+| FPGA raw test | 1041.667 kS/s | Receiver alone sustained about 980 kS/s. MCU queue overflow, 97,280 samples lost in 3 s. |
+| FPGA triangle | 6.25 MS/s | Combined, 12 s, 75,179,520 samples received and verified on disk, including two tag wraps. |
+| Open CH1, AC, range 0 | 2.083 MS/s | Combined, 19 s, 39,686,144 received and 39,666,688 recorded. No gaps. |
+| Open CH1, AC, range 0 | 2.5 MS/s | Combined, 19 s, 47,796,736 received and 47,572,992 recorded. No gaps. |
+| Open CH1, AC, ranges 7, 8 and 9 | 6.25 MS/s | Combined, 11, 14 and 11 s respectively. Verified 225,595,904 recorded samples across three files with no gaps. |
+| FPGA triangle | 4.167 MS/s | Combined, 23 s, 96,325,120 received. Verified 95,872,512 recorded bytes against the pattern. |
+| Open CH1, AC, range 8 | 4.167 MS/s | Combined, 26 s, 108,533,248 received. Verified the file length and index for 108,495,872 recorded bytes. |
+
+An early D=2 test dropped 5,120 samples in 6 s, in bursts about 0.5 or
+1 s apart. Moving diagnostic stack scans out of the timer task allowed the
+12 s test to pass without changing watchdog deadlines. The sparse triangle
+used 77 bytes per 512 samples, or about 940 kB/s.
+
+On range 8, the open input originally needed 100.7 bytes per block at D=2.
+With an 81.92 µs block period that would require 1.23 MB/s, beyond the
+measured USB budget. A6 binary packing still lost 516,096 samples in 6 s.
+Allowing ternary banks brought the three tested ranges down to 68–71 bytes
+per block including framing. A few tests still lost a single bank on the
+FPGA side. Instrumentation showed the worst delays on whole-second ticks,
+when both software timers and the idle key timeout ran together. In a
+streaming boot the display task now services battery and status once per
+second. The idle key wait avoids the health timer tick. Key interrupts and
+health deadlines are unchanged. In the 14 s range 8 test the maximum
+reported read and packing times fell from 462 and 471 µs to 273 and 307 µs.
+Those are separate maxima. The eight FPGA banks absorb short stalls.
+
+At the most sensitive setting (range 0), the ADC showed significantly
+more variation. Before encoding 15, D=9 passed and D=8 lost 179,712
+samples in 3 s. The MCU encoder reduced the wire size in a replay of
+6,092,288 samples from 4,183,009 to 2,819,530 bytes. Windows decoded every
+sample exactly. The live D=6 run used about 1.01 MB/s, close to the limit.
+Different input noise or USB scheduling could cause gaps even at D=6.
+
+At D=5 the same delta format lost 583,168 samples to queue overflow
+in 3 s. The first five-tap encoder kept the queue empty but missed
+2,642,432 samples at the FPGA in 5 s. The optimized encoder uses two
+dual multiply-accumulates, four selectors per iteration, a constant-time
+code lookup and 16-bit writes. Replaying 25,993,216 samples at three rates
+gave identical encoded bytes and exact Windows reconstruction. The 19 s
+live check crossed a tag wrap and used 19,147,385 DATA bytes for
+47,796,736 samples, about 205 bytes per bank. At 2.5 MS/s this leaves
+less than 2% headroom against the measured USB limit.
+
+To test periodic compression offline, we simulated FPGA encoding from
+the first 512 usable samples of 710 archived scope records, with A5
+framing and grouping disabled. Comparing lag against large step banks
+and widening the lag search reduced total DATA bytes from 230,994 to
+218,812. Of the 451 raw banks, the different search picked a larger
+encoding 51 times. Another 1,812 records held out from tuning took
+537,706 bytes, down from 557,018. The Windows decoder matched every
+input sample in both sets. These are size comparisons on recorded
+signals, not a live throughput test. A 6 s packed ramp test through
+the revised MCU lag search passed at 1.389 MS/s with 8,377,856 recorded
+samples and no gaps.
+
+The earlier D=3 triangle used 117 DATA bytes per 512 measurements including A5 framing.
+The quiet input averaged 99.4 bytes. At D=3 a block arrives every 122.88 µs.
+A raw A5 block takes 533 bytes, so this rate would need 4.34 MB/s on a
+poorly compressible waveform. Measured USB DATA throughput saturated near
+1.02 MB/s. The firmware maintains the requested sample clock and reports
+whole lost blocks when the queue fills. The receiver never silently changes
+the recording rate.
+
+Before secondary MCU packing the open input lost 1,387,520 samples in 3 s
+at D=3, with no FPGA drops. A replay of 11,289,088 recorded codes through
+the C packer and Windows decoder reproduced every byte. This check covers
+transport and decoding. Neither an open input nor an FPGA test waveform
+establishes analog bandwidth or externally driven signal performance.
+
+### ADC input timing
+
+Several early open-input captures had isolated excursions concentrated near
+a group sum of 1,024. To check for this, take the first four million
+samples of each range 0 recording. Select samples whose neighbors differ
+by less than five codes and whose neighbors' mean is within five codes
+of 1,024 / D. Count deviations from that mean greater than 45 codes.
+
+| Setup | Direct pins into adder | Registered input |
+| --- | ---: | ---: |
+| D=6, DC | 6,714 / 454,278 | 0 / 466,054 |
+| D=8, AC | 9,927 / 480,870 | 0 / 503,258 |
+
+Registering the ADC before the adder eliminated the observed cluster.
+Routing also changed, so the exact cause remains unconfirmed. Away from
+that boundary the D=6 test still had 23 excursions over 45 codes. The
+firmware keeps them all. The FPGA testbench drives values across the
+carry boundary and changes the pins between valid samples. It compares
+every divisor against independently accumulated reference values.
+
+### PC workload
+
+For 12,288 blocks, formatting the recording index into a stack buffer
+reduced median write time from 19.86 to 10.20 ms on the test PC and
+allocated about 1.23 MB per run, down from 2.99 MB. The five timed runs
+followed one warmup. The raw file length and index entries matched the original.
+These short measurements include OS buffering.
+
+The Windows plot follows compositor refreshes up to 60 Hz while visible.
+Each refresh picks the latest records. The serial reader, disk and audio
+paths operate independently. The monitor reports FPGA and USB queue
+losses separately from the sample index gap count. Hover over the sample
+counters for the peak queue and maximum SPI, packing and USB intervals.
+
+The Windows plot draws a min/max envelope per pixel for dense records and
+uses a vector trace at close zoom. A 1130 × 760 offscreen replay of the
+same raw pattern dropped from 81.6 to 10.7 ms per render over 30 frames.
+These times measure the test PC and exclude display scanout.
+
+For fast signals the Windows frequency estimator fits rising edges. It
+tries falling edges if ringing spoils the fit. Strongly anticorrelated
+samples require agreement in both directions. At frequencies above
+one eighth of the sample rate the monitor checks competing harmonics
+on up to 1,024 samples. This can reject ambiguous narrow pulses. It
+cannot distinguish a true alias. The upper reporting limit is 45% of
+the sampling rate and does not specify instrument bandwidth.
+
+Replay of 355 archived ESP32 records per channel through 40 MHz yielded
+710 readings within 0.14% of the generator's reported rate. There was no
+independent frequency standard.
+Estimates above 40 MHz have only synthetic test coverage here.
+
+For single and paired scope snapshots, a reusable bitmap draws every
+sample segment. Replaying a paired 40 MHz record offscreen at 1130 × 760
+took 11.24 ms per render over 30 frames, down from 124.51 ms for the
+paired vector trace. On the archived sweep, 470 individual channel records
+contained at least 16 cycles. The phase consistency checks enabled folding
+on 286 of these, including the 40 MHz test. The rest retained time order.
+
+The shell now wakes on CDC completions. A short pair of tests with the
+125 MS/s setting delivered 200.3 distinct CH1 snapshots/s and 199.5 distinct
+CH1+CH2 pairs/s over USB. Each record held 1,024 samples per channel,
+including the skipped first sample. Adjacent snapshots have dead time.
+The monitor keeps one request in flight while records change and backs
+off after four duplicates. Over 3.45 s including startup and offscreen
+WPF rendering, the paired viewer logged 390 unique records (previously
+168), with no malformed pairs. The records/s indicator counts distinct
+capture IDs. It measures neither display FPS nor continuous sample rate.
+
+A later two-channel recording at timebase 00, with both inputs open, wrote
+389 distinct paired rows with zero missing commits and zero queue drops.
+A separate reader recovered 795,894 usable bytes. Each channel contributed
+1,023 samples per capture at 125 MS/s, about 8.18 µs of data. The mean
+interval between arrivals was 6.65 ms, about 154 kS/s per channel received.
+
+For the continuous recorder, a local disk replay checked the complete
+index and test sequence of 12,288 banks (6,291,456 samples). The old
+reader took 103–123 ms. A buffered index scan and repeating pattern
+table reduced this to 5–6 ms. These timings use a warm file cache.
+Reformatted rows still take the general JSON validation path.
+
+One startup returned zero throughout the slow CH1 record despite a valid
+image marker, changing direct ADC codes and live fast capture. Reloading
+the same image restored CH1. The root cause is unknown. The new startup
+check exercises RAM independently of input voltage. It passed on installation,
+on entry to streaming and on return. Both channels then produced nonconstant
+records at slow and fast rates. This check does not exercise the analog
+frontend, fast RAM or every path through the instrument logic.
+
+## Earlier single-image native-rate results
 
 On one 2C53T and Windows PC, D=14 was the fastest native rate that passed
 the short trials. The 39-second combined run crossed the 16-bit FPGA tag
@@ -389,7 +831,7 @@ at 937.5 kS/s. A separate D=14 open-input analog check verified 3,601,408
 file bytes with no gaps. An old V1 client still received the FPGA pattern
 at 250 kS/s. Suppressing host heartbeats stopped V2 after about 3 s.
 
-### Implementation decisions
+### Original single-image decisions
 
 * Keep the hardware CRC with a startup check against the reference.
   A 536-byte body took 1,364 cycles versus 36,939 for the reference in
@@ -402,10 +844,10 @@ at 250 kS/s. Suppressing host heartbeats stopped V2 after about 3 s.
   between the reserved RAM end and the stack top. The FPGA used 1,780 of
   2,304 LUTs and all four block RAMs. Timing checks passed at 151/84/71 MHz
   for fast capture, SPI and slow capture respectively.
-* Keep raw transport. The optional bitmap prototype passed simulation and
+* This first build used raw transport. The combined bitmap prototype passed simulation and
   decoder tests but failed physical placement. No compression speedup was
   measured. Its extended 0x31 header requires explicit codec negotiation.
-  The production FPGA still sends fixed-size banks and has no SPI CRC.
+  That FPGA sent fixed-size banks without SPI CRC.
 * Keep consolidated LCD startup and one RAMWR window for contiguous DMA
   rows. The DMA shadow regression compared 668,928,000 pixels. A board
   check took 7.775 ms to fill 53,760 pixels and 6.661 ms for a raw write.

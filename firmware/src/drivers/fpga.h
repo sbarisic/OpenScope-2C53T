@@ -804,6 +804,11 @@ const volatile uint8_t *fpga_get_ch2_buf(void);
 #ifdef DISPLAY_PIPELINE
 uint32_t fpga_acq_frame_tick(uint32_t gen);
 uint8_t fpga_acq_frame_rate(void);
+#if defined(CH1_STREAM) && !defined(EMULATOR_BUILD)
+#define FPGA_FAST_SNAPSHOTS 1
+uint8_t fpga_acq_frame_range(uint8_t channel);
+bool fpga_acq_snapshot_request(bool pair);
+#endif
 #endif
 uint32_t fpga_acq_frame_generation(void);
 #ifdef DISPLAY_PIPELINE

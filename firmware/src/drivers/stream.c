@@ -10,6 +10,12 @@
 #define cycles() 0u
 #endif
 #include "stream_wire.h"
+#include "stream_pack.h"
+#include "stream_binary.h"
+#ifdef STREAM_BITMAP
+#include "stream_predict.h"
+#endif
+#include "stream_period.h"
 #ifdef STREAM_TEST
 #include "stream_clock.h"
 #else
@@ -21,12 +27,20 @@
 /* One producer (FPGA task), one consumer (USB ISR, or the same pump
  * with the USB interrupt masked). USB FS copies each chunk into PMA.
  * Keep a control slot free even if every data slot is occupied. */
-#define SLOTS 16u
+#define SLOTS STREAM_SLOTS
 typedef struct {
-    uint8_t bytes[STREAM_BYTES];
+    uint8_t bytes[STREAM_BYTES+1]; /* vendor PMA reads whole halfwords */
     uint16_t length;
 } frame_t;
+#ifdef STREAM_BITMAP
+#include "shared_mem.h"
+/* The instrument and stream now have separate boots. Only claim this
+ * storage on the streaming side, after the instrument task is gone. */
+_Static_assert(SLOTS*sizeof(frame_t)<=SHMEM_POOL_SIZE,"USB stream queue exceeds DSP pool");
+static frame_t *queue;
+#else
 static frame_t queue[SLOTS];
+#endif
 static volatile unsigned head, tail, offset;
 static volatile TickType_t last_tx;
 static volatile bool selected, leave;
@@ -34,6 +48,14 @@ static stream_view_t view;
 static uint64_t next_sample, fpga_lost, host_lost;
 static uint32_t sequence;
 static uint8_t flags, source, version=1, codecs;
+static uint8_t grouping;
+#ifdef STREAM_BITMAP
+static struct {
+    uint64_t first;
+    unsigned count, length;
+    uint8_t flags;
+} group;
+#endif
 static struct {
     uint32_t blocks, spi_max, pack_max, peak, compressed;
     uint32_t crc_cycles, reference_cycles;
@@ -41,7 +63,7 @@ static struct {
     volatile uint32_t busy, usb_max, last_usb;
 } perf;
 
-unsigned stream_caps(uint8_t *p, unsigned ver, unsigned mode)
+unsigned stream_caps(uint8_t *p, unsigned ver, unsigned mode, unsigned extended)
 {
     const uint8_t legacy[]={1, mode, 1, 3, 0x90,0xd0,3,0,0,2,0xff,3};
     memcpy(p,legacy,sizeof legacy);
@@ -49,23 +71,26 @@ unsigned stream_caps(uint8_t *p, unsigned ver, unsigned mode)
     p[0]=2;
     str_put(p+4,STREAM_CLOCK,4);
 #ifdef STREAM_BITMAP
-    p[12]=3;
+    p[12]=(mode==STR_IMAGE_ERROR || mode==STR_LOADING || mode==STR_RESTORING)?1:255;
 #else
     p[12]=1;
 #endif
-    /* Raw always allowed, bitmap optional. */
-    p[13]=39;
-    for (unsigned i=0;i<39;i++) p[14+i]=50-i;
+    /* Original V2 parsers have a 57-byte ceiling. Only extend the list
+     * for a client which explicitly requested the larger response. */
+    p[13]=extended && (p[12]&2) ? (extended>=2 ? 49 : 48) : 39;
+    for (unsigned i=0;i<p[13];i++) p[14+i]=50-i;
     /* A rebuild invalidates PC qualification even if the divisor list
      * is unchanged. This token is an identity hint, not authentication. */
     static const char build[]=__DATE__ " " __TIME__;
     uint32_t token=0;
     for (unsigned i=0;i<sizeof build;i++) token=token*33u+(unsigned char)build[i];
-    str_put(p+53,token,4);
-    return STREAM_MAX_CAPS;
+    unsigned end=14+p[13];
+    if (extended>=3) p[end++]=p[12]==255 ? (extended==4 ? 4 : 3) : 0;
+    str_put(p+end,token,4);
+    return end+4;
 }
 typedef struct {
-    uint8_t cmd, n, data[9];
+    uint8_t cmd, n, data[10];
 } request_t;
 static request_t inbox;
 static volatile bool posted;
@@ -80,7 +105,11 @@ void stream_enter(void)
 {
     taskENTER_CRITICAL();
     if (!selected) {
+#ifdef STREAM_BITMAP
+        view = (stream_view_t){.mode = STR_LOADING};
+#else
         view = (stream_view_t){.mode = STR_WAIT};
+#endif
 #ifdef STREAM_HW_CRC
         crm_periph_clock_enable(CRM_CRC_PERIPH_CLOCK,TRUE);
         CRC->ctrl=0;
@@ -93,6 +122,17 @@ void stream_enter(void)
     }
     taskEXIT_CRITICAL();
 }
+#if defined(STREAM_BITMAP) && !defined(STREAM_TEST)
+/* Keep acquisition parked if the image or capture RAM check fails.
+ * Only an explicit exit may retry, never a self-triggered reset loop. */
+void stream_boot_failed(void)
+{
+    stream_enter();
+    queue=(frame_t *)shared_mem_acquire(SHMEM_OWNER_STREAM);
+    view.mode=STR_IMAGE_ERROR;
+    view.faults++;
+}
+#endif
 static volatile TickType_t leave_started;
 bool stream_exit_delayed(void)
 {
@@ -128,8 +168,9 @@ void stream_usb_irq(void)
     uint8_t *packet=f->bytes+offset;
     static uint8_t joined[64] __attribute__((aligned(4)));
     unsigned next=(tail+1u)%SLOTS;
-    if (n<64 && next!=head && f->bytes[1]==STR_DATA && f->bytes[4]==2 &&
-        queue[next].bytes[1]==STR_DATA && queue[next].length>64 &&
+    if (n<64 && next!=head &&
+        (f->bytes[1]==STR_COMPACT || f->bytes[1]==STR_GROUP || (f->bytes[1]==STR_DATA && f->bytes[4]==2)) &&
+        queue[next].bytes[1]==f->bytes[1] && queue[next].length>64 &&
         (queue[next].length+n)%64) {
         extra=64-n;
         memcpy(joined,packet,n);
@@ -154,6 +195,9 @@ void stream_usb_irq(void)
 
 static unsigned room(void)
 {
+#ifdef STREAM_BITMAP
+    if (!queue) return 0;
+#endif
     return (tail + SLOTS - head - 1) % SLOTS;
 }
 static void submit(unsigned n)
@@ -168,10 +212,31 @@ static void submit(unsigned n)
     stream_usb_irq();
     taskEXIT_CRITICAL();
 }
+#ifdef STREAM_BITMAP
+/* A partial group owns the unpublished head. Finish it before a control
+ * reply, a gap or a conventional bank. The ISR sees only sealed frames. */
+_Static_assert(2*STR_PREDICT_MAX<=STREAM_N,"predictor pair too large");
+_Static_assert(STR_GROUP_MAX*STR_PAIR_MAX <= STREAM_N,"group body too large");
+static void finish_group(void)
+{
+    if (!group.count) return;
+    uint8_t *f=queue[head].bytes, *p=f+4;
+    str_put(p,view.session,4);
+    str_put(p+4,group.first|group.flags|((group.count-1u)<<4),8);
+    str_put(p+12+group.length,str_crc(p,12+group.length),4);
+    submit(str_wrap(f,STR_GROUP,16+group.length));
+    group.count=group.length=0;
+}
+#else
+#define finish_group() ((void)0)
+#endif
 static void flush_queue(void)
 {
     taskENTER_CRITICAL();
     head = tail = offset = 0;
+#ifdef STREAM_BITMAP
+    group.count=group.length=0;
+#endif
     taskEXIT_CRITICAL();
 }
 static void state(uint8_t reason)
@@ -200,10 +265,12 @@ static void state(uint8_t reason)
         p[48]=view.divisor;
         p[49]=codecs;
     }
-    submit(str_wrap(f, STR_STATE, version==2 ? 50 : 44));
+    if (grouping) p[50]=grouping;
+    submit(str_wrap(f, STR_STATE, grouping ? 51 : version==2 ? 50 : 44));
 }
 static void stop(uint8_t mode)
 {
+    finish_group();
     if (hw_on)
         stream_hw_stop();
     hw_on = false;
@@ -251,29 +318,40 @@ static bool crc_check(void)
 static void command(request_t r)
 {
     uint32_t id = str_get(r.data);
-    if (r.cmd == STR_CAPS && r.n == 1 && (r.data[0] == 1 || r.data[0]==2)) {
+    unsigned extended=r.n==2 && r.data[0]==2 && r.data[1]<=4 ? r.data[1] : 0;
+    if (r.cmd == STR_CAPS && (extended || (r.n==1 && (r.data[0]==1 || r.data[0]==2)))) {
         uint8_t *f = queue[head].bytes;
-        submit(str_wrap(f, STR_CAPS_R, stream_caps(f+4,r.data[0],view.mode)));
+        submit(str_wrap(f, STR_CAPS_R, stream_caps(f+4,r.data[0],view.mode,extended)));
+        return;
+    }
+    if (view.mode==STR_IMAGE_ERROR) {
+        nak(15);
         return;
     }
     if (!id) {
         nak(13);
         return;
     }
-    if (r.cmd == STR_START && (r.n == 6 || r.n == 7 || r.n == 9)) {
-        uint8_t v=r.n==9 ? 2 : 1, d=v==2?r.data[7]:50, mask=v==2?r.data[8]:1;
+    if (r.cmd == STR_START && (r.n == 6 || r.n == 7 || r.n == 9 || r.n == 10)) {
+        uint8_t v=r.n>=9 ? 2 : 1, d=v==2?r.data[7]:50, mask=v==2?r.data[8]:1;
 #ifndef STREAM_BITMAP
-        if (mask!=1) { nak(13); return; }
+        if (mask!=1 || d<12 || r.data[6]>3) { nak(13); return; }
 #endif
-        if (d<12 || d>50 || (mask!=1 && mask!=3)) { nak(13); return; }
-        uint8_t src = r.data[6]; /* 0 ADC, 1 FPGA, 2 MCU, 3 MCU +20% */
-        if (r.data[4] >= 10 || r.data[5] > 1 || src > 3) {
+        if (d<2 || d>50 || (d==2 && !(mask&64)) || !mask || (mask & (mask+1u))) { nak(13); return; }
+        uint8_t src = r.data[6]; /* 0 ADC, 1 FPGA, 2 MCU, 3 MCU +20%, 4 runs, 5 triangle, 6 packed ramp */
+        uint8_t grouped=r.n==10 ? r.data[9] : 0;
+        bool group_rate=grouped==4 ? d>=5 && d<=11 : (grouped==1 || grouped==3) && d==2;
+        if (r.n==10 && (!group_rate || mask!=255 || src!=0)) {
+            nak(13);
+            return;
+        }
+        if (r.data[4] >= 10 || r.data[5] > 1 || src > 6 || (src==6 && !(mask&32)) || (src==5 && !(mask&8)) || (src==4 && !(mask&2))) {
             nak(13);
             return;
         }
         if (view.mode == STR_LIVE) {
             if (id != view.session || view.range != r.data[4] || view.ac != r.data[5] ||
-                src != source || version!=v || d!=view.divisor || mask!=codecs) {
+                src != source || version!=v || d!=view.divisor || mask!=codecs || grouped!=grouping) {
                 nak(8);
                 return;
             }
@@ -289,12 +367,13 @@ static void command(request_t r)
         if (!crc_check()) { nak(14); return; }
         version=v;
         codecs=mask;
+        grouping=grouped;
         source = src;
         view = (stream_view_t){STR_WAIT, r.data[4], r.data[5], id, 0, 0, src, d};
         flags = sequence = 0;
         next_sample = fpga_lost = host_lost = 0;
-        if (src < 2) {
-            if (!stream_hw_start(view.range, view.ac, src == 1, d, mask==3)) {
+        if (src < 2 || src>=4) {
+            if (!stream_hw_start(view.range, view.ac, src, d, mask)) {
                 stop(STR_ERROR);
                 state(4);
                 return;
@@ -332,34 +411,46 @@ static void command(request_t r)
 static void drain(void)
 {
     unsigned free_slots=room();
+    unsigned target=head;
+#ifdef STREAM_BITMAP
+    if (group.count && free_slots<3) {
+        finish_group();
+        free_slots=room();
+        target=head;
+    }
+    if (group.count) target=(head+1u)%SLOTS;
+#endif
     bool full=free_slots<2;
     uint16_t stored=STREAM_N;
+    uint8_t prediction=0;
     uint32_t begin=cycles();
     /* room() reserves the head sentinel even at zero free slots. Only
      * submit() publishes it to the USB ISR, which stops at head. Read the
      * FPGA block here even on overflow to maintain tag/loss accounting.
      * The full path never submits it, so no separate discard RAM is needed. */
-    uint8_t *f = queue[head].bytes, *data = f + 28;
+    uint8_t *f = queue[target].bytes, *data = f + ((codecs&4) ? 16 : 28);
     uint16_t expected = (uint16_t)(next_sample / STREAM_N);
-    if (source >= 2) {
+    if (source==2 || source==3) {
         for (unsigned i = 0; i < STREAM_N; i++)
             data[i] = (uint8_t)(i ^ expected ^ (i >> 8));
     } else {
         uint16_t tag;
-        if (!stream_hw_read(&tag, data, &stored, codecs==3)) {
+        if (!stream_hw_read(&tag, data, &stored, (codecs&2)!=0, &prediction) ||
+            (prediction && !(codecs&8))) {
             stop(STR_ERROR);
             state(4);
             return;
         }
-        /* A wrap at divisor 12 takes 32.2 s. Bound the accepted forward
-         * jump by the elapsed sample budget plus two outstanding banks. */
+        /* A wrap at divisor 2 takes 5.37 s. Bound the accepted forward
+         * jump by the elapsed sample budget plus the outstanding banks. */
         uint16_t missing = (uint16_t)(tag - expected);
-        if (missing && missing > 2u+(xTaskGetTickCount()-last_block+1u)*12500u/(view.divisor*STREAM_N)) {
+        if (missing && missing > 8u+(xTaskGetTickCount()-last_block+1u)*12500u/(view.divisor*STREAM_N)) {
             stop(STR_ERROR);
             state(4);
             return;
         }
         if (missing) {
+            finish_group();
             unsigned n = missing * STREAM_N;
             flags |= 1;
             next_sample += n;
@@ -377,11 +468,64 @@ static void drain(void)
         flags |= 2;
     } else {
         begin=cycles();
-        unsigned len=str_frame(f,view.session,next_sample,sequence++,flags | (source ? 4 : 0),version,stored);
+#ifdef STREAM_BITMAP
+        static uint8_t scratch[STREAM_N];
+        if (grouping) {
+            uint8_t pair[STR_PAIR_MAX];
+            unsigned bytes=0;
+            if (prediction==1)
+                bytes=grouping==4 ? str_predict(data,stored,scratch)
+                                  : str_binary(data,stored,scratch,pair,grouping);
+            if (bytes) {
+                if (!group.count) {
+                    group.first=next_sample;
+                    group.flags=flags;
+                }
+                memcpy(queue[head].bytes+16+group.length,grouping==4 ? scratch : pair,bytes);
+                group.length+=bytes;
+                if (++group.count==(grouping==4 ? 2 : STR_GROUP_MAX)) finish_group();
+                goto packed;
+            }
+            finish_group();
+        }
+#endif
+        if (codecs&16) stored=str_repack(data,stored,&prediction);
+#ifdef STREAM_BITMAP
+        /* At least two slots are free after closing any partial group.
+         * The USB consumer can only advance towards head, so the slot
+         * beyond head is private until this trial completes. Reuse it
+         * instead of reserving a second 512-byte scratch area. */
+        unsigned lag_bytes=512;
+        uint8_t *candidate=queue[(head+1u)%SLOTS].bytes;
+        if ((codecs&32) && !source && view.divisor>=8 && prediction==1 && stored>=280)
+            lag_bytes=str_period_steps(data,stored,candidate,scratch);
+        /* The plain FPGA and MCU stress patterns must stay raw even
+         * when the receiver understands the optional lag predictor. */
+        if ((codecs&128) && view.divisor>=4 && prediction==1)
+            stored=str_delta(data,stored,&prediction,scratch);
+        if ((codecs&64) && stored<STREAM_N)
+            stored=str_sparse(data,stored,&prediction,scratch);
+        else if ((codecs&32) && stored==STREAM_N && (source==0 || source==6)) {
+            stored=str_period(data,scratch);
+            if (stored<STREAM_N) prediction=7;
+        }
+        if (lag_bytes<stored) {
+            memcpy(data,candidate,lag_bytes);
+            stored=lag_bytes;
+            prediction=7;
+        }
+#endif
+        uint8_t status=flags | (source ? 4 : 0) | (prediction<<4);
+        unsigned len=(codecs&4)
+            ? str_compact(f,view.session,next_sample,status,stored)
+            : str_frame(f,view.session,next_sample,sequence++,status,version,stored);
+        submit(len);
+#ifdef STREAM_BITMAP
+packed:
+#endif
         dt=cycles()-begin;
         if (dt>perf.pack_max) perf.pack_max=dt;
         if (SLOTS-free_slots>perf.peak) perf.peak=SLOTS-free_slots;
-        submit(len);
         flags = 0;
     }
     next_sample += STREAM_N;
@@ -399,16 +543,36 @@ void stream_poll(void)
         for (unsigned i = 0; i < 75 && head != tail && online; i++)
             vTaskDelay(1);
         flush_queue();
+#ifdef STREAM_BITMAP
+        view.mode=STR_RESTORING;
+        if (!stream_hw_image(false)) {
+            view.mode=STR_IMAGE_ERROR;
+            view.faults++;
+            leave=false;
+            return;
+        }
+        queue=NULL;
+        shared_mem_release_stream();
+#endif
         selected = false;
         return;
     }
+#ifdef STREAM_BITMAP
+    if (view.mode==STR_LOADING) {
+        bool loaded=stream_hw_image(true);
+        queue=(frame_t *)shared_mem_acquire(SHMEM_OWNER_STREAM);
+        view.mode=(loaded && queue)?STR_WAIT:STR_IMAGE_ERROR;
+        if (view.mode==STR_IMAGE_ERROR) view.faults++;
+        if (leave) return;
+    }
+#endif
     /* Read the clock after the ISR timestamp. An interrupt between two
      * independent reads must not turn a future tick into a wrapped timeout. */
     TickType_t tx_tick = last_tx;
     if (!online || (head != tail && (TickType_t)(xTaskGetTickCount() - tx_tick) > 500)) {
         if (view.mode == STR_LIVE)
             view.faults++;
-        stop(STR_WAIT);
+        if (view.mode!=STR_IMAGE_ERROR) stop(STR_WAIT);
         flush_queue();
         posted = false;
         if (online)
@@ -417,6 +581,7 @@ void stream_poll(void)
         return;
     }
     if (posted && room()) {
+        finish_group();
         taskENTER_CRITICAL();
         request_t r = inbox;
         posted = false;
@@ -428,7 +593,7 @@ void stream_poll(void)
         if (now - last_rx > 3000 || now - last_block > 500) {
             stop(STR_ERROR);
             state(3);
-        } else if (source >= 2) {
+        } else if (source==2 || source==3) {
             /* Pace from elapsed milliseconds, including the fractional block. */
             uint64_t due = (uint64_t)(now - benchmark_start) * (source == 3 ? 15000u : 12500u) / view.divisor;
             if (next_sample + STREAM_N <= due) {

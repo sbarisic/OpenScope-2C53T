@@ -54,6 +54,16 @@ int main(void)
     CHECK(!shared_mem_get(SHMEM_OWNER_NONE), "released memory inaccessible");
     CHECK(shared_mem_acquire(SHMEM_OWNER_TRACE) == p && !p[0], "no stale CAN data");
     CHECK(shared_mem_owner_need() == SHMEM_NEED_TRACE, "trace accounting");
+    CHECK(!shared_mem_acquire(SHMEM_OWNER_STREAM), "stream cannot evict an active trace");
+    shared_mem_release();
+    CHECK(shared_mem_acquire(SHMEM_OWNER_STREAM)==p, "stream acquired");
+    p[0]=23;
+    shared_mem_release();
+    CHECK(!shared_mem_acquire(SHMEM_OWNER_CAN), "no CAN while streaming");
+    CHECK(!shared_mem_acquire(SHMEM_OWNER_DISPLAY), "no display eviction");
+    CHECK(shared_mem_get(SHMEM_OWNER_STREAM)==p && p[0]==23, "stream queue protected");
+    shared_mem_release_stream();
+    CHECK(shared_mem_acquire(SHMEM_OWNER_TRACE)==p && !p[0], "no stale stream data");
     shared_mem_release();
 
     if (fails) { printf("test_shmem_layout(%s): %d check(s) FAILED\n", name, fails); return 1; }

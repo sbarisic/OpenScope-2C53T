@@ -170,7 +170,7 @@ jobs:
           make -C firmware/bootloader_updater
           make -C firmware/high_layout_updater
 
-      # The stream .fs is a product of the pinned FPGA toolchain (~3 GB).
+      # Both CH1 FPGA images are products of the pinned FPGA toolchain (~3 GB).
       # Synthesize on manual gate runs. Never substitute the older own design.
       - name: Synthesize guest-stream input
         if: github.event_name == 'workflow_dispatch'
@@ -195,10 +195,10 @@ jobs:
       - name: Audit guest-debugclk and guest-stream payloads
         run: |
           python3 scripts/audit_firmware_memory.py firmware/build-gate-debugclk/firmware.elf --expect debugclk > debugclk.json
-          if [[ -f fpga/out/scope.fs ]]; then
+          if [[ -f fpga/out/scope.fs && -f fpga/out/streaming.fs ]]; then
             python3 scripts/audit_firmware_memory.py firmware/build-gate-stream/firmware.elf --expect stream > stream.json
           else
-            echo "::notice::guest-stream unverified on this run. Dispatch Gate to synthesize scope.fs."
+            echo "::notice::guest-stream unverified on this run. Dispatch Gate to synthesize both FPGA images."
           fi
           make -C firmware BUILD_DIR=build-memory-tests test-keys test-shmem-layout test-trig-edge test-stream test-stream-slots test-fuse test-font test-can-listen test-fft-live test-measure-refresh test-presenter test-spectrum-history
 

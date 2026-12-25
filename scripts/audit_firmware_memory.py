@@ -16,7 +16,8 @@ from fs2header import read_fs_bits
 ROOT = Path(__file__).resolve().parents[1]
 HEADER = ROOT / "firmware/src/drivers"
 SOURCES = {
-    "stream": (ROOT / "fpga/out/scope.fs", "openscope-stream"),
+    "stream": (ROOT / "fpga/out/scope.fs", "openscope-instrument"),
+    "bitmap": (ROOT / "fpga/out/streaming.fs", "openscope-stream"),
     "debugclk": (ROOT / "firmware/fpga/debugclk_hw_top.fs", "debugclk_hw_top"),
     "own": (HEADER / "fpga_bitstream_own.h", "openscope-scope"),
     "stock": (ROOT / "fpga_bitstream/scope_bitstream_2c53t_v120.fs", None),
@@ -141,8 +142,8 @@ def inspect(elf):
     return raw, base, sections, symbols, addresses
 
 
-def check_payload(raw, base, data, label, symbols, addresses, copies=1):
-    retained = [s for s in symbols if s.name == "fpga_h2_cal_table"]
+def check_payload(raw, base, data, label, symbols, addresses, copies=1, array="fpga_h2_cal_table", descriptor="fpga_payload"):
+    retained = [s for s in symbols if s.name == array]
     if raw.count(data) != copies or len(retained) != copies:
         raise ValueError(f"expected {copies} {label or 'stock'} FPGA image(s)")
     if not copies:
@@ -151,7 +152,7 @@ def check_payload(raw, base, data, label, symbols, addresses, copies=1):
     if (sym.addr != base + raw.index(data) or sym.size != len(data)
             or Path(sym.owner).name != "fpga_payload.o"):
         raise ValueError(f"incorrect FPGA owner or extent: {sym}")
-    ptr = addresses["fpga_payload"] - base
+    ptr = addresses[descriptor] - base
     if struct.unpack_from("<II", raw, ptr) != (sym.addr, len(data)):
         raise ValueError("incorrect payload descriptor")
     if label and not raw.startswith(label.encode() + b"\0", addresses["fpga_payload_name"] - base):
@@ -172,6 +173,15 @@ def audit(elf, kind=None):
     if kind:
         data, label = payload("stock" if kind == "none" else kind)
         check_payload(raw, base, data, label, symbols, addresses, int(kind != "none"))
+        if kind == "stream":
+            second, _ = payload("bitmap")
+            if second == data:
+                raise ValueError("the two FPGA images must be different")
+            check_payload(raw, base, second, None, symbols, addresses,
+                          array="fpga_bitmap_bytes", descriptor="fpga_stream_payload")
+            report["streaming_sha256"] = sha256(second).hexdigest()
+        elif "fpga_stream_payload" in addresses:
+            raise ValueError("streaming payload in another target")
         report.update(selection=kind, payload_sha256=sha256(data).hexdigest() if kind != "none" else None)
         for name in ("fuse_tables", "fuse_type_names", "font_ascii_map"):
             if sum(s.name == name for s in symbols) > 1:

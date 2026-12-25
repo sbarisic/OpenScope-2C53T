@@ -16,6 +16,15 @@ int main(void)
             const int n = ns[k];
             const float pre = n < 1024 ? (1024 - n) / fs * 1000.f : 0.f;
             const uint32_t slow = acq_force_wait_ms(fs, n, false, 0), quick = acq_force_wait_ms(fs, n, true, 0);
+            for (unsigned ms=2;ms<=3;ms++) {
+                CHECK(acq_snapshot_poll_ms(fs,n,5,true,false,31,ms)==
+                      ((fs>=12500000.f && n<=1024) ? ms : 0),"snapshot poll at %g, n=%d",fs,n);
+                CHECK(!acq_snapshot_poll_ms(fs,n,5,true,false,32,ms),"stale demand");
+                CHECK(!acq_snapshot_poll_ms(fs,n,5,true,false,0,0),"no demand");
+                CHECK(!acq_snapshot_poll_ms(fs,n,5,true,true,0,ms),"postedge override");
+                CHECK(!acq_snapshot_poll_ms(fs,n,7,true,false,0,ms),"gap override");
+                CHECK(!acq_snapshot_poll_ms(fs,n,5,false,false,0,ms),"other view");
+            }
             uint32_t fast=acq_display_wait_ms(fs,n,true,0);
             CHECK(fast==((fs>=1250000.f && n<=1024)?acq_force_wait_ms(fs,n,true,12):quick),
                   "wrong display floor at %g, n=%d",fs,n);

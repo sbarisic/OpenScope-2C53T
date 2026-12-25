@@ -119,5 +119,6 @@ reverse_engineering/captures/export/
 /local/
 
 firmware/src/drivers/fpga_bitstream_stream.h
+firmware/src/drivers/fpga_bitstream_bitmap.h
 tools/OpenScope.Streaming/**/bin/
 tools/OpenScope.Streaming/**/obj/

@@ -32,7 +32,7 @@ Linux x86-64. On Ubuntu 24.04:
 sudo apt install git curl build-essential cmake python3-dev python3-venv libboost-all-dev libeigen3-dev
 cd fpga
 ./setup.sh      # once: fetches and builds the pinned tools into .toolchain/
-./build.sh      # simulates, builds, checks; writes out/scope.fs
+./build.sh      # simulates, builds, checks; writes out/scope.fs and out/streaming.fs
 ```
 
 No Gowin software or licence is needed. The tools are Yosys, nextpnr and
@@ -40,13 +40,19 @@ No Gowin software or licence is needed. The tools are Yosys, nextpnr and
 the two patches in `patches/` that add this chip. `build.sh` runs the
 testbenches beside the build and leaves no bitstream if one fails.
 
-`./build.sh` should print this checksum for an unchanged design:
+The pinned build produced these SHA-256 checksums for the two ASCII files.
 
 ```
-e5fe1c7980d15e5e3a3e309f95f1084a7a490a0086d52392d6646bf23e2dc838
+c79c28f0296bc61c1321f7a6170f6fd25e6cc0dcfa96f19f9070c8dba19f0714  out/scope.fs
+e0fccd85e620fb12abdc455d8050a11debfb620033b7ebfaa4fa2732b1d77133  out/streaming.fs
 ```
 
-To run it on a scope, put the result into the firmware and build that:
+For integrated USB streaming, run `make -C ../firmware guest-stream`
+from this directory. Both images are embedded in that guest. During
+development `./build.sh --stream-only` leaves the existing instrument
+image alone and validates the streaming path. Rebuild both for release.
+
+For an instrument-only test image:
 
 ```bash
 cd ../firmware
@@ -132,10 +138,20 @@ Before this, the design knew only codes `0D` to `12` and ran every other one at
 
 ## Size
 
-The stream variant reuses CH1 capture RAM. Its routed resource report is
-1,809 LUTs, 1,102 flip-flops and four block RAMs with CAN packing enabled. It retains the oscillator
-divider check, replacing the four experimental PLL frequency counters at
-diagnostic bytes 14–21 with a design marker and reserved bytes. See the
+The streaming guest uses two independently routed configurations. The
+instrument image contains the fast capture engine and CAN. The streaming
+image trades fast capture for eight raw and eight encoded 512-byte banks
+and four lossless predictors. The MCU reloads the FPGA over a controlled
+restart when entering or leaving streaming.
+
+| Configuration | LUTs / 2304 | Flip-flops / 1728 | Block RAMs / 4 | SPI timing | Slow clock timing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Instrument | 1781 | 1050 | 4 | 90 MHz | 70 MHz |
+| Streaming | 1864 | 870 | 4 | 68 MHz | 58 MHz |
+
+These are routed timing estimates. The bus operates at 60 MHz. The fast
+instrument clock passes at 163 MHz against a 150 MHz timing requirement.
+Diagnostic bytes 18–19 identify the active configuration. See the
 [streaming contract](../docs/design/ch1_streaming.md).
 
 The upstream design without streaming uses

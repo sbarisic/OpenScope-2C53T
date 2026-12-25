@@ -7,11 +7,11 @@
 enum { PANEL_HZ=60, PRESENT_PERIOD=4000000, DISPLAY_W=320, TRACE_H=216 };
 enum { TRACE_NORMAL, TRACE_PERSIST, TRACE_ENVELOPE };
 typedef struct {
-    uint32_t next, period, start, last, wrap, seen, estimate, guard, probe_period;
+    uint32_t next, period, start, last, probe_ticks, seen, probe_lines, guard, probe_period;
     uint32_t samples[8], jitter;
     uint16_t line, lines;
-    uint8_t good, points, divisor, misses, window;
-    bool initialized, locked, have_line, have_wrap;
+    uint8_t good, divisor, misses, window;
+    bool initialized, locked, have_line, suspect;
 } present_clock_t;
 typedef struct {
     uint32_t slots, skipped, late, frames, pixels, windows, lost_sync;
@@ -21,7 +21,7 @@ typedef struct {
     uint32_t input_max, stack_words, transfer_max, scan_fails, releases;
     uint32_t analyses,extra,reused,missed_records,extra_skip,rows,gaps,unknown;
     uint32_t merge_max,math_max,plot_max,water_max,extra_late,eligible;
-    uint32_t fft_stage[5],idle,complete;
+    uint32_t fft_stage[5],idle,complete,scan_ignored;
     uint16_t raw_scan;
     uint8_t madctl, colmod, fail_reason;
 } present_stats_t;
@@ -39,6 +39,34 @@ void present_init(present_clock_t *c,uint32_t now);
 bool present_step(present_clock_t *c, uint32_t now, uint32_t *skips);
 void present_feedback(present_clock_t *c,uint32_t cost,bool quality);
 bool present_scan(present_clock_t *c,uint32_t now,uint16_t line);
+bool present_observe(present_clock_t *c,uint32_t now,uint16_t line,bool delayed);
+/* Old and new endpoints are inclusive. Output intervals, including
+ * the optional clean gap in a dual-channel column, are half open.
+ * Keep short gaps in one transfer to amortize LCD address setup. */
+typedef struct {
+    unsigned first, end, gap_first, gap_end;
+} present_damage_t;
+
+static inline present_damage_t present_damage(const uint8_t old[4],
+                                              const uint8_t cur[4],
+                                              bool ch1,bool ch2)
+{
+    present_damage_t area={256,0,0,0};
+    for (unsigned i=0;i<4;i+=2) {
+        if (!(i ? ch2 : ch1)) continue;
+        if (old[i]==cur[i] && old[i+1]==cur[i+1]) continue;
+        unsigned lo=old[i]<cur[i] ? old[i] : cur[i];
+        unsigned hi=old[i+1]>cur[i+1] ? old[i+1] : cur[i+1];
+        if (area.end && lo>=area.end+16) {
+            area.gap_first=area.end;
+            area.gap_end=lo;
+        }
+        if (lo<area.first) area.first=lo;
+        if (hi+1>area.end) area.end=hi+1;
+    }
+    return area;
+}
+
 /* A menu-like view supplies its page identity, list offset and selection.
  * Change the identity after any non-row damage, theme change or takeover. */
 uint32_t present_rows(present_view_t *view,uint32_t key,unsigned first,unsigned selected);

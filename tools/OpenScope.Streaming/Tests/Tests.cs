@@ -119,6 +119,9 @@ public class Tests
     [InlineData(16)]
     [InlineData(13)]
     [InlineData(12)]
+    [InlineData(5)]
+    [InlineData(4)]
+    [InlineData(3)]
     public void PassbandAndAliasRejection(int divisor)
     {
         double rate = Wire.Clock / (double)divisor;
@@ -127,6 +130,30 @@ public class Tests
         Assert.InRange(rises, 99, 101);
         Assert.InRange(tone.Max(), 0.65f, 0.8f);
         Assert.True(Tone(40000, rate).Skip(480).Max(Math.Abs) < 0.012);
+    }
+
+    [Fact]
+    public void ResamplingRemainsContinuousAcrossTheRingBoundary()
+    {
+        double rate=Wire.Clock / 3.0;
+        var a = new AudioMonitor(rate);
+        float[] output = new float[480];
+        long input = 0;
+        for (int step=0; step<60; step++)
+        {
+            long target = (long)(rate*(0.15+step/100.0));
+            byte[] data = new byte[target-input];
+            for(int i=0; i<data.Length; i++)
+                data[i] = (byte)(128 + 80*Math.Sin((input+i)*(2*Math.PI*1000/rate)));
+            a.Add(new Block((ulong)input,data,0,0));
+            input = target;
+            a.Read(output,1);
+            Assert.All(output,x=>Assert.True(float.IsFinite(x)));
+            Assert.InRange(output.Max(),0.60f,0.65f);
+            for (int i=1;i<output.Length;i++)
+                Assert.True(Math.Abs(output[i]-output[i-1])<0.09f);
+        }
+        Assert.Equal(0,a.Underruns+a.Overruns);
     }
 
     [Fact]

@@ -56,11 +56,30 @@ static inline unsigned str_wrap(uint8_t *f, uint8_t cmd, unsigned n)
     f[1] = cmd;
     f[2] = n >> 8;
     f[3] = n;
-    uint8_t x = 0;
-    for (unsigned i = 1; i < n + 4; i++)
-        x ^= f[i];
-    f[n + 4] = x;
+    uint32_t x = cmd ^ f[2] ^ f[3];
+    unsigned i=4;
+    for (; i<=n; i+=4) {
+        uint32_t w;
+        __builtin_memcpy(&w,f+i,4);
+        x ^= w;
+    }
+    for (; i<n+4; i++) x ^= f[i];
+    x ^= x>>16;
+    f[n+4]=(uint8_t)(x ^ (x>>8));
     return n + 5;
+}
+/* A5 is opt-in. The session fixes count, configuration and source.
+ * The 512-aligned absolute sample index has nine unused low bits.
+ * Store flags there and retain the full timeline across tag wraps.
+ * SPI DMA has already written the body at f+16. */
+static inline unsigned str_compact(uint8_t *f, uint32_t id, uint64_t first,
+                                   uint8_t flags, unsigned stored)
+{
+    uint8_t *p=f+4;
+    str_put(p,id,4);
+    str_put(p+4,first | flags | (stored<STREAM_N ? 8u : 0u),8);
+    str_put(p+12+stored,str_crc(p,12+stored),4);
+    return str_wrap(f,STR_COMPACT,16+stored);
 }
 /* Samples are already in f+28. Source positions refer to the negotiated source
  * timeline, never to USB completion or audio playback time. */

@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="../../../firmware/tests/fixtures/stream.hex" Link="stream.hex" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../../firmware/tests/fixtures/stream_compact.hex" Link="stream_compact.hex" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../Core/Core.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />

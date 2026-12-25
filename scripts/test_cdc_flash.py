@@ -227,6 +227,30 @@ class StreamGuestTests(unittest.TestCase):
         self.assertEqual(scope.requests, 2)
         self.assertIn(b"fwapply", scope.typed)
 
+    def test_stream_image_restarts_before_staging(self):
+        class Switching(FakeScope):
+            back_at = None
+
+            def phase(self):
+                if self.back_at is not None and self.clock.now < self.back_at:
+                    return None
+                return super().phase()
+
+            def feed(self, data):
+                if data == cdc_flash.shell_frame(0x34):
+                    if self.back_at is None:
+                        self.back_at = self.clock.now + 3
+                    else:
+                        self.out += cdc_flash.shell_frame(0xa3)
+                    return
+                super().feed(data)
+
+        scope = Switching()
+        rc, out, err = run_flash(scope, guest_image(), "--stream-serial", "0123456789ab")
+        self.assertEqual(rc, 0, (out, err))
+        self.assertEqual(scope.typed.count(b"fwload"), 1)
+        self.assertEqual(scope.typed.count(b"fwapply"), 1)
+
     def test_wrong_serial_never_opened(self):
         scope = FakeScope()
         rc, _, _ = run_flash(scope, guest_image(), "--stream-serial", "123456789abc")

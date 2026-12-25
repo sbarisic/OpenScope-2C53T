@@ -15,3 +15,13 @@ const char fpga_payload_name[] = FPGA_BITSTREAM_NAME;
 #else
 const char fpga_payload_name[] = "stock";
 #endif
+
+#ifdef STREAM_BITMAP
+/* Unlike the duplicate per-uploader images, these serve different modes. */
+#undef FPGA_BITSTREAM_NAME
+#include "fpga_bitstream_bitmap.h"
+_Static_assert(sizeof fpga_bitmap_bytes == FPGA_H2_CAL_TABLE_SIZE, "stream FPGA size");
+const fpga_payload_t fpga_stream_payload = {
+    fpga_bitmap_bytes, sizeof fpga_bitmap_bytes
+};
+#endif

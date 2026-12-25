@@ -2,13 +2,25 @@
 #include <stdio.h>
 #include <string.h>
 #include "stream_wire.h"
+#include "stream_pack.h"
 
 uint32_t ticks;
 static bool connected = true, pending, blocked;
 static uint16_t tag;
+static bool predict, noisy, periodic;
 static unsigned size;
-static uint8_t bytes[32768];
+static uint8_t bytes[STREAM_SLOTS * STREAM_BYTES + 32768];
 static int stalled;
+#ifdef STREAM_BITMAP
+static unsigned entries, exits;
+static bool image_fault;
+bool stream_hw_image(bool streaming)
+{
+    assert(stream_active());
+    if (streaming) entries++; else exits++;
+    return !image_fault;
+}
+#endif
 void stream_usb_stalled(void)
 {
     stalled++;
@@ -26,9 +38,9 @@ bool stream_usb_push(uint8_t *p, uint16_t n)
     size += n;
     return true;
 }
-bool stream_hw_start(uint8_t r, uint8_t ac, bool pattern, uint8_t divisor, bool codec)
+bool stream_hw_start(uint8_t r, uint8_t ac, uint8_t pattern, uint8_t divisor, uint8_t codecs)
 {
-    assert(divisor>=12 && divisor<=50); (void)codec;
+    assert(divisor>=2 && divisor<=50); (void)codecs;
     assert(ac <= 1 && r == 3 && (!pattern || ac == 1));
     tag = 0;
     return true;
@@ -43,19 +55,34 @@ bool stream_hw_ready(void)
 {
     return pending;
 }
-bool stream_hw_read(uint16_t *idx, uint8_t *samples, uint16_t *stored, bool codec)
+bool stream_hw_read(uint16_t *idx, uint8_t *samples, uint16_t *stored, bool codec, uint8_t *prediction)
 {
-    *stored=512; (void)codec;
+    *stored=predict?129:512; *prediction=predict?1:0; (void)codec;
     assert(pending);
     pending = false;
     *idx = tag++;
     for (unsigned i = 0; i < 512; i++)
         samples[i] = (uint8_t)(i ^ *idx ^ (i >> 8));
+    if (predict) {
+        memset(samples,0,128);
+        samples[0]=3; samples[128]=17;
+        if (periodic) {
+            /* Four wide levels, held two samples each. */
+            *stored=384;
+            memset(samples,0x33,128);
+            for (int i=0;i<256;i++) samples[128+i]=(uint8_t)(12+60*(i&3));
+        }
+        if (noisy) {
+            *stored=256;
+            memset(samples,3,128);
+            for (int i=0;i<128;i++) samples[128+i]=(uint8_t)(80+2*(i&1));
+        }
+    }
     return true;
 }
 static void pump(void)
 {
-    for (int i = 0; i < 200; i++)
+    for (unsigned i = 0; i < STREAM_SLOTS*10 && !blocked; i++)
         stream_usb_irq();
 }
 static void request(uint8_t command, uint8_t *p, unsigned n)
@@ -73,8 +100,136 @@ static void sample(void)
     pump();
 }
 
+static void test_repack(void)
+{
+    uint8_t bytes[514], original[512], *p=bytes+1;
+    bytes[0]=bytes[513]=0xae;
+    for (int bits=2; bits<=4; bits+=2) {
+        unsigned mask=(1u<<bits)-1;
+        for (unsigned count=1; count<=448; count++) {
+            memset(p,0xff,512);
+            for (unsigned i=0; i<count; i++) {
+                p[i/8]&=~(1u<<(i%8));
+                p[64+i]=(uint8_t)(255-mask+((i*5)&mask));
+            }
+            memcpy(original,p,512);
+            uint8_t prediction=0;
+            unsigned n=str_repack(p,64+count,&prediction);
+            if (!prediction) {
+                assert(n==64+count && memcmp(p,original,n)==0);
+                assert(count<=3 || count==448);
+            } else {
+                assert(n<64+count && !memcmp(p,original,64));
+                unsigned width=prediction==4?2:4;
+                for (unsigned i=0; i<count; i++) {
+                    unsigned v=p[65+i*width/8] >> (i*width%8);
+                    assert(p[64]+(v&((1u<<width)-1))==original[64+i]);
+                }
+            }
+        }
+    }
+    for (unsigned changes=0; changes<=511; changes++) {
+        memset(p,0,512);
+        p[0]=3; p[128]=17;
+        for (unsigned k=0;k<changes;k++) {
+            unsigned i=1+k*71%511;
+            p[i/4]|=(1+(k&1))<<(2*(i%4));
+        }
+        memcpy(original,p,129);
+        uint8_t prediction=1;
+        unsigned n=str_repack(p,129,&prediction);
+        if (changes>504) {
+            assert(n==129 && prediction==1 && !memcmp(p,original,129));
+            continue;
+        }
+        assert(prediction==6 && n==65+(changes+7)/8 && p[64]==17 && !(p[0]&1));
+        unsigned j=0;
+        for (unsigned i=1;i<512;i++) {
+            unsigned code=(original[i/4]>>(2*(i%4)))&3;
+            if (p[i/8]&(1<<(i%8))) assert(!code);
+            else { assert(code==1u+((p[65+j/8]>>(j%8))&1u)); j++; }
+        }
+        assert(j==changes);
+    }
+    assert(bytes[0]==0xae && bytes[513]==0xae);
+}
+#include "stream_period.h"
+static void check_period(void)
+{
+    uint8_t original[512], work[512], p[512], decoded[512];
+    uint32_t seed=1021;
+    unsigned encoded=0, raw=0;
+    for (unsigned k=1;k<=128;k++) for (unsigned noise=0;noise<=8;noise++) {
+        for (unsigned i=0;i<512;i++) {
+            seed=seed*1664525u+1013904223u;
+            original[i]=i<k ? seed>>24 : original[i-k]+((seed>>24)&((1u<<noise)-1));
+        }
+        memcpy(p,original,512);
+        unsigned n=str_period(p,work);
+        assert(n<=512);
+        if (n==512) {
+            assert(!memcmp(p,original,512));
+            raw++;
+            continue;
+        }
+        encoded++;
+        unsigned lag=p[0], prefix=(lag+7)&~7u;
+        assert(lag>=1 && lag<=128);
+        unsigned cursor=1+prefix+(512-prefix+15)/16;
+        memcpy(decoded,p+1,prefix);
+        for (unsigned pos=prefix;pos<512;pos+=8) {
+            unsigned group=(pos-prefix)/8;
+            unsigned bits=(p[1+prefix+group/2]>>((group&1)*4))&15;
+            assert(bits<=8 && cursor+bits<=n);
+            for (unsigned j=0;j<8;j++) {
+                unsigned zig=0;
+                for (unsigned t=0;t<bits;t++) {
+                    unsigned b=j*bits+t;
+                    zig|=((p[cursor+b/8]>>(b%8))&1u)<<t;
+                }
+                int delta=zig&1 ? -(int)(zig/2)-1 : (int)(zig/2);
+                decoded[pos+j]=(uint8_t)(decoded[pos+j-lag]+delta);
+            }
+            cursor+=bits;
+        }
+        assert(cursor==n && !memcmp(original,decoded,512));
+    }
+    assert(encoded && raw);
+    /* Incomplete and overlong literal streams are never decoded. */
+    memset(p,0x33,128);
+    memset(p+128,92,257);
+    assert(str_period_steps(p,383,decoded,work)==512);
+    assert(str_period_steps(p,385,decoded,work)==512);
+    assert(str_period_steps(p,384,decoded,work)==41);
+    p[0]=0;
+    assert(str_period_steps(p,384,decoded,work)==512);
+}
+
 int main(int argc, char **argv)
 {
+    check_period();
+    for (unsigned pred=0;pred<=6;pred++) {
+        unsigned width=pred==1||pred==2 ? 128 : 64;
+        unsigned blank=width==64 ? 255 : 0;
+        for (unsigned count=1;count<=width;count++) {
+            uint8_t test[512], original[512], scratch[512], mode=pred;
+            memset(test,blank,width);
+            for (unsigned i=0;i<count;i++) test[(i*73)%width]=blank^1u;
+            for (unsigned i=width;i<512;i++) test[i]=(uint8_t)(i*13);
+            memcpy(original,test,512);
+            unsigned n=str_sparse(test,511,&mode,scratch);
+            if (count+width/8>=width) {
+                assert(n==511 && mode==pred && !memcmp(original,test,512));
+            } else {
+                assert(mode==(pred|8) && n==511-width+width/8+count);
+                unsigned k=width/8;
+                for (unsigned i=0;i<width;i++)
+                    assert(original[i]==((test[i/8]&(1u<<(i%8))) ? test[k++] : blank));
+                assert(k==width/8+count && !memcmp(original+width,test+k,511-width));
+            }
+        }
+    }
+    test_repack();
     assert(argc == 2);
     uint8_t start[] = {123, 0, 0, 0, 3, 1, 1}, caps[] = {1};
     stream_enter();
@@ -110,23 +265,23 @@ int main(int argc, char **argv)
     sample();
     assert(str_get(bytes + 12) == 1536 && bytes[5] == 5 && stream_view().drops == 1024);
     blocked = true;
-    for (int i = 0; i < 20; i++)
+    for (unsigned i = 0; i < STREAM_SLOTS+4; i++)
         sample();
     assert(stream_view().drops == 4096);
     blocked = false;
     pump();
-    /* The 14 published frames must survive repeated drains into the
+    /* The published frames must survive repeated drains into the
      * unpublished slot, including the ring wrap while USB is stalled. */
-    assert(size == 14 * STREAM_BYTES);
-    for (unsigned i = 0; i < 14; ++i) {
+    assert(size == (STREAM_SLOTS-2) * STREAM_BYTES);
+    for (unsigned i = 0; i < STREAM_SLOTS-2; ++i) {
         const uint8_t *frame = bytes + i * STREAM_BYTES;
         assert(str_get(frame + 12) == (4 + i) * STREAM_N);
         for (unsigned j = 0; j < STREAM_N; ++j)
             assert(frame[28 + j] == (uint8_t)(j ^ (4 + i) ^ (j >> 8)));
     }
     sample();
-    assert(bytes[5] == 6 && str_get(bytes + 12) == 24 * 512);
-    for (unsigned i = 25; i <= 65536; i++) {
+    assert(bytes[5] == 6 && str_get(bytes + 12) == (STREAM_SLOTS+8) * 512);
+    for (unsigned i = STREAM_SLOTS+9; i <= 65536; i++) {
         sample();
         assert(size == 545 && str_get(bytes + 12) == i * 512);
     }
@@ -184,10 +339,192 @@ int main(int argc, char **argv)
     }
     request(STR_STOP,v2,4);
     v2[0]++; v2[7]=11;
+#ifdef STREAM_BITMAP
+    v2[7]=51;
+#endif
     request(STR_START,v2,9);
     assert(bytes[1]==0x82 && bytes[4]==13);
     stream_exit();
     stream_poll();
     assert(!stream_active());
+#ifdef STREAM_BITMAP
+    assert(entries==1 && exits==1);
+    stream_enter();
+    request(STR_CAPS,caps,1);
+    assert(bytes[16]==255 && bytes[5]==STR_WAIT && entries==2);
+    uint8_t ext[]={2,1};
+    request(STR_CAPS,ext,2);
+    assert(size==71 && bytes[17]==48 && bytes[65]==3 && bytes[16]==255);
+    ext[1]=2;
+    request(STR_CAPS,ext,2);
+    assert(size==72 && bytes[17]==49 && bytes[66]==2 && bytes[16]==255);
+    v2[0]++; v2[7]=2; v2[8]=3; v2[6]=4;
+    request(STR_START,v2,9);
+    assert(bytes[1]==0x82 && bytes[4]==13);
+    v2[8]=127;
+    request(STR_START,v2,9);
+    assert(bytes[5]==STR_LIVE && bytes[52]==2 && bytes[53]==127);
+    predict=true;
+    sample();
+    assert(size==31 && bytes[8]==(4|8|96|128) && bytes[16]==1 && bytes[24]==254 && bytes[25]==17);
+    predict=false;
+    request(STR_STOP,v2,4);
+    v2[0]++; v2[8]=255;
+    request(STR_START,v2,9);
+    assert(bytes[5]==STR_LIVE && bytes[52]==2 && bytes[53]==255);
+    request(STR_STOP,v2,4);
+    ext[1]=3;
+    request(STR_CAPS,ext,2);
+    assert(size==73 && bytes[67]==3);
+    uint8_t clustered[]={221,0,0,0,3,1,0,2,255,1};
+    request(STR_START,clustered,10);
+    assert(size==56 && bytes[5]==STR_LIVE && bytes[54]==1);
+    predict=true;
+    for (unsigned i=0;i<5;i++) { sample(); assert(!size); }
+    sample();
+    assert(size==417 && bytes[1]==STR_GROUP && bytes[8]==80);
+    for (unsigned j=0;j<6;j++) {
+        const uint8_t *p=bytes+16+j*66;
+        assert(p[0]==17 && p[1]==0);
+        for (int i=0;i<64;i++) assert(p[i+2]==255);
+    }
+    assert(str_crc(bytes+4,408)==str_get(bytes+412));
+    sample();
+    assert(!size);
+    tag++;
+    sample();
+    assert(size==87 && bytes[1]==STR_GROUP && str_get(bytes+8)==6*512);
+    request(STR_STATUS,clustered,4);
+    assert(size==87+56 && bytes[1]==STR_GROUP && str_get(bytes+8)==8*512+1);
+    assert(bytes[88]==STR_STATE);
+    sample();
+    predict=false;
+    sample();
+    assert(size==87+5+((unsigned)bytes[89]<<8)+bytes[90] && bytes[1]==STR_GROUP &&
+           bytes[88]==STR_COMPACT && size>87+30);
+    assert(str_get(bytes+8)==9*512 && (str_get(bytes+95)&~511u)==10*512);
+    predict=true;
+    sample();
+    request(STR_STOP,clustered,4);
+    assert(size==87+56 && bytes[1]==STR_GROUP && bytes[88]==STR_STATE);
+    clustered[0]++;
+    clustered[9]=3;
+    request(STR_START,clustered,10);
+    assert(size==56 && bytes[54]==3);
+    sample();
+    request(STR_STOP,clustered,4);
+    assert(size==31+56 && bytes[1]==STR_GROUP && bytes[16]==17 && bytes[17]==128);
+    predict=false;
+    ext[1]=4;
+    request(STR_CAPS,ext,2);
+    assert(size==73 && bytes[67]==4);
+    clustered[0]++;
+    clustered[9]=4;
+    request(STR_START,clustered,10);
+    assert(size==6 && bytes[1]==0x82);
+    clustered[7]=5;
+    request(STR_START,clustered,10);
+    assert(size==56 && bytes[54]==4);
+    predict=noisy=true;
+    sample(); assert(!size);
+    sample();
+    assert(bytes[1]==STR_GROUP && bytes[8]==16 && bytes[16]==80);
+    unsigned count=bytes[17];
+    assert(count>=130 && count<=252 && size==21+count*2);
+    assert(!memcmp(bytes+16,bytes+16+count,count));
+    sample(); assert(!size);
+    predict=noisy=false;
+    sample();
+    assert(bytes[1]==STR_GROUP && bytes[8]==0 && bytes[22+count]==STR_COMPACT);
+    request(STR_STOP,clustered,4);
+    /* A pending group followed by a periodic step bank must publish
+     * the two frames in order, even when the candidate slot wraps. */
+    clustered[0]++;
+    clustered[7]=8;
+    request(STR_START,clustered,10);
+    assert(size==56 && bytes[54]==4);
+    predict=noisy=true;
+    sample(); assert(!size);
+    noisy=false;
+    periodic=true;
+    sample();
+    assert(bytes[1]==STR_GROUP && bytes[22+count]==STR_COMPACT);
+    assert(bytes[29+count]==0x78 && bytes[37+count]==8);
+    blocked=true;
+    for (unsigned i=0;i<STREAM_SLOTS-2;i++) sample();
+    blocked=false;
+    pump();
+    assert(size==62*(STREAM_SLOTS-2));
+    for (unsigned i=0;i<STREAM_SLOTS-2;i++) {
+        const uint8_t *f=bytes+62*i;
+        assert(f[1]==STR_COMPACT && f[16]==8 && str_get(f+8)==(i+2)*512+0x78);
+        assert(str_get(f+57)==str_crc(f+4,53));
+    }
+    predict=periodic=false;
+    request(STR_STOP,clustered,4);
+    v2[0]++; v2[7]=3; v2[8]=3;
+    request(STR_START,v2,9);
+    assert(bytes[5]==STR_LIVE && bytes[53]==3);
+    request(STR_STOP,v2,4);
+    v2[0]++; v2[8]=7; v2[6]=1;
+    request(STR_START,v2,9);
+    assert(bytes[5]==STR_LIVE && bytes[53]==7);
+    sample();
+    assert(size==533 && bytes[1]==STR_COMPACT && str_get(bytes+4)==str_get(v2));
+    assert(str_get(bytes+8)==4 && str_crc(bytes+4,524)==str_get(bytes+528));
+    sample();
+    assert(str_get(bytes+8)==516);
+    request(STR_STOP,v2,4);
+    v2[0]++; v2[8]=15; v2[6]=5;
+    request(STR_START,v2,9);
+    assert(bytes[5]==STR_LIVE && bytes[53]==15);
+    predict=true;
+    sample();
+    assert(size==150 && bytes[8]==(4|8|16));
+    request(STR_STOP,v2,4);
+    v2[0]++; v2[8]=31;
+    request(STR_START,v2,9);
+    assert(bytes[5]==STR_LIVE && bytes[53]==31);
+    sample();
+    assert(size==86 && bytes[8]==(4|8|96) && bytes[80]==17);
+    predict=false;
+    request(STR_STOP,v2,4);
+    v2[0]++; v2[6]=6;
+    request(STR_START,v2,9);
+    assert(bytes[1]==0x82 && bytes[4]==13);
+    v2[8]=63;
+    request(STR_START,v2,9);
+    assert(bytes[5]==STR_LIVE && bytes[53]==63);
+    sample();
+    assert(size<533 && bytes[8]==(4|8|112) && bytes[16]==1);
+    request(STR_STOP,v2,4);
+    v2[0]++; v2[6]=1;
+    request(STR_START,v2,9);
+    sample();
+    assert(size==533 && bytes[8]==4);
+    for (unsigned n=65;n<=512;n++) {
+        unsigned total=str_compact(bytes,7,1ull<<44,3,n);
+        assert(total==21+n && bytes[8]==(n<512 ? 11 : 3) && bytes[13]==16);
+        uint8_t x=0;
+        for (unsigned k=1;k<total;k++) x^=bytes[k];
+        assert(!x && str_get(bytes+16+n)==str_crc(bytes+4,12+n));
+    }
+    stream_exit(); stream_poll();
+    assert(exits==2 && !stream_active());
+    image_fault=true;
+    stream_enter();
+    request(STR_START,v2,9);
+    assert(bytes[1]==0x82 && bytes[4]==15 && stream_view().mode==STR_IMAGE_ERROR);
+    connected=false;
+    stream_poll();
+    connected=true;
+    request(STR_CAPS,caps,1);
+    assert(bytes[5]==STR_IMAGE_ERROR && bytes[16]==1);
+    stream_exit(); stream_poll();
+    assert(stream_active() && stream_view().mode==STR_IMAGE_ERROR);
+    image_fault=false;
+    stream_exit(); stream_poll();
+    assert(!stream_active() && exits==4);
+#endif
     puts("PASS framing, retry, overflow, wrap, timeout, disconnect, stop");
 }

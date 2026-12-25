@@ -72,8 +72,8 @@ public partial class MainWindow
     {
         double rate = Wire.Clock / (double)Requested * (Source.SelectedIndex == 3 ? 1.2 : 1);
         string size = PlanDisk.IsChecked == true && Rates.SelectedIndex > 0 ? $" · {rate*Seconds/1e6:N0} MB raw plus index" : "";
-        Advice.Text = (Rates.SelectedIndex == 0 ? "Auto · compatibility rate until qualified" : "Manual · native sampling")
-            + $"    {Features(PlanDisk.IsChecked == true)}{size}    ·    30 min FPGA pattern runs qualify Auto";
+        Advice.Text = (Rates.SelectedIndex == 0 ? "Auto · compatibility rate until qualified" : Requested < 13 ? "* Compression needed for sustained capture" : "Manual · native sampling")
+            + $"    {Features(PlanDisk.IsChecked == true)}{size}    ·    30 min on FPGA test qualifies Auto";
     }
 
     void ShowQualification(Link l)
@@ -84,7 +84,9 @@ public partial class MainWindow
             q.Divisor == l.Divisor && (q.Workload & mode) == mode);
         string state = covered ? "Qualified" : l.Divisor == 50 ? "Compatibility rate" : "Unqualified for these features";
         Advice.Text = $"{(Rates.SelectedIndex == 0 ? "Auto" : "Manual")} · {state} · {mode}" +
-            (l.Writer != null && !covered ? "    Recording rate locked · watch loss counters" : "");
+            (l.Divisor < 13 ? " · Needs compressible input" : "") +
+            (l.Missing > 0 ? (l.Writer != null ? " · Gaps marked, rate locked" : " · Gaps detected, try a lower rate") :
+                l.Writer != null && !covered ? " · Recording rate locked" : "");
     }
 
     void OnRendering(object? sender, EventArgs args)
@@ -188,6 +190,7 @@ public partial class MainWindow
                 result, source, session, seconds, elapsed, actual, l.Rate, pass, promote, failure,
                 l.Version, l.Received, l.Missing, l.Bad, l.PatternErrors, l.DiskLoss, l.WriterPeak, saved, l.WorstReadMs,
                 l.AudioError, l.Monitor?.Played, l.Monitor?.Underruns, l.Monitor?.Overruns, p95, longestPause, presented = ages.Count,
+                l.DataBytes, l.GroupedBlocks, l.RepeatBlocks, l.StepBlocks, l.SlopeBlocks, l.RepackedBlocks,
                 l.Counters, l.CleanStop, l.SourceLoss, l.QueueLoss, l.DeviceFaults, l.FinalSamples
             },new JsonSerializerOptions { WriteIndented = true }));
             if (promote || completed && !pass && source == 1)

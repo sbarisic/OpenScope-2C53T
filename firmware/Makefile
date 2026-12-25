@@ -646,8 +646,13 @@ test-can-listen: | $(BUILD_DIR)
 	$(BUILD_DIR)/test_can_port
 
 test-stream: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/drivers tests/stream_vectors.c -o $(BUILD_DIR)/stream_vectors
+	$(BUILD_DIR)/stream_vectors > $(BUILD_DIR)/stream_compact.hex
+	diff --strip-trailing-cr tests/fixtures/stream_compact.hex $(BUILD_DIR)/stream_compact.hex
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCH1_STREAM -DSTREAM_TEST -Isrc/drivers -Itests tests/test_stream.c src/drivers/stream.c -o $(BUILD_DIR)/test_stream
 	$(BUILD_DIR)/test_stream tests/fixtures/stream.hex
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCH1_STREAM -DSTREAM_TEST -DSTREAM_BITMAP -Isrc/drivers -Isrc/dsp -Itests tests/test_stream.c src/drivers/stream.c src/dsp/shared_mem.c -o $(BUILD_DIR)/test_stream_bitmap
+	$(BUILD_DIR)/test_stream_bitmap tests/fixtures/stream.hex
 
 .PHONY: test-usb-ept-flags
 $(BUILD_DIR)/test_usb_ept_flags: tests/test_usb_ept_flags.c src/drivers/usb_ept_flags.h | $(BUILD_DIR)
@@ -1398,11 +1403,12 @@ guest-coldtrace: clean all
 .PHONY: guest-stream stream-header
 .NOTPARALLEL: guest-stream
 stream-header:
-	python3 ../scripts/fs2header.py ../fpga/out/scope.fs src/drivers/fpga_bitstream_stream.h --name openscope-stream
+	python3 ../scripts/fs2header.py ../fpga/out/scope.fs src/drivers/fpga_bitstream_stream.h --name openscope-instrument
+	python3 ../scripts/fs2header.py ../fpga/out/streaming.fs src/drivers/fpga_bitstream_bitmap.h --name openscope-stream --symbol fpga_bitmap_bytes --size-macro FPGA_BITMAP_SIZE
 
 CAN_LISTEN ?= 1
 DISPLAY_PIPELINE ?= 1
-guest-stream: CFLAGS += -DSCOPE_BODY_DMA $(if $(filter 1,$(DISPLAY_PIPELINE)),-DDISPLAY_PIPELINE) $(if $(filter 1,$(CAN_LISTEN)),-DCAN_LISTEN) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
+guest-stream: CFLAGS += -DSTREAM_BITMAP -DSCOPE_BODY_DMA $(if $(filter 1,$(DISPLAY_PIPELINE)),-DDISPLAY_PIPELINE) $(if $(filter 1,$(CAN_LISTEN)),-DCAN_LISTEN) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
 guest-stream: LDSCRIPT = ld/at32f403a_guest.ld
 guest-stream: clean stream-header all
 

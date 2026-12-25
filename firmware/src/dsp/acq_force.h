@@ -58,6 +58,19 @@ static inline uint32_t acq_display_wait_ms(float fs, int32_t n, bool free_run, u
     return acq_force_wait_ms(fs,n,free_run,override_ms);
 }
 
+/* Shorten only the default readiness poll during a burst of PC reads.
+ * One channel fits in about 2 ms over USB, a pair in about 3 ms.
+ * At 12.5 MS/s even a full 1024-sample fill takes under 0.1 ms.
+ * Never move the trigger deadline, force a record or change the ADC. */
+static inline uint32_t acq_snapshot_poll_ms(float fs, int32_t n, uint32_t gap,
+                                            bool plain, bool overridden, uint32_t age,
+                                            uint8_t requested)
+{
+    if (!plain || overridden || gap!=5 || fs<12500000.f || n>ACQ_RECORD_LEN ||
+        age>=32 || (requested!=2 && requested!=3)) return 0;
+    return requested;
+}
+
 /* From the request to the complete record, when the fill is far enough. A
  * delay (n > 1024) is cut short by the slow recorder, and takes the fast one
  * 12 ms at most; a poll that comes too early only costs another. */

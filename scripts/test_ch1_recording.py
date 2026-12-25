@@ -32,6 +32,19 @@ class RecordingTests(unittest.TestCase):
                 self.read()
             self.rows[0][key] = old
 
+    def test_high_rate_patterns(self):
+        for source, samples in [(4, [1]*4), (5, [1, 5, 9, 13]), (6, [1, 0, 3, 2])]:
+            self.rows[0].update(source=source, protocol=2, divisor=3, rate=12500000 / 3)
+            self.path.write_bytes(bytes(samples))
+            self.assertEqual(self.read()["samples"], 4)
+            self.path.write_bytes(bytes(4))
+            with self.assertRaises(ValueError):
+                self.read()
+        self.rows[0].update(divisor=1, rate=12500000)
+        self.path.write_bytes(bytes(samples))
+        with self.assertRaises(ValueError):
+            self.read()
+
     def test_loss(self):
         self.assertEqual(self.read()["samples"], 4)
         self.rows[0]["start"] = 0

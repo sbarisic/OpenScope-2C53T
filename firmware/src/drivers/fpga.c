@@ -3111,6 +3111,25 @@ static volatile bool acq_pause_ack = false;
 /* Availability time, not the ADC trigger time. Read inside the pair seqlock. */
 static volatile uint32_t frame_ticks[8];
 static volatile uint8_t frame_rate;
+#ifdef FPGA_FAST_SNAPSHOTS
+static volatile uint8_t frame_range[2];
+uint8_t fpga_acq_frame_range(uint8_t channel) { return frame_range[channel&1u]; }
+
+/* One USB task publishes demand. The acquisition task only reads it.
+ * A one-shot GET_WAVEFORM keeps the ordinary polling schedule. */
+static volatile uint32_t snapshot_tick;
+static volatile uint8_t snapshot_gap;
+bool fpga_acq_snapshot_request(bool pair)
+{
+    static bool seen;
+    uint32_t tick=xTaskGetTickCount();
+    bool burst=seen && tick-snapshot_tick<32u;
+    snapshot_tick=tick;
+    snapshot_gap=burst ? (pair ? 3 : 2) : 0;
+    seen=true;
+    return burst;
+}
+#endif
 uint32_t fpga_acq_frame_tick(uint32_t gen) { return frame_ticks[(gen>>1)&7]; }
 uint8_t fpga_acq_frame_rate(void) { return frame_rate; }
 #endif
@@ -3180,6 +3199,11 @@ static void fpga_acq_frames_commit(void)
 #ifdef DISPLAY_PIPELINE
     frame_ticks[((acq_frame_gen+1)>>1)&7]=xTaskGetTickCount();
     frame_rate=fpga_acq_rate_idx_get();
+#ifdef FPGA_FAST_SNAPSHOTS
+    const scope_state_t *state=scope_state_get();
+    frame_range[0]=state->ch1.vdiv_idx;
+    frame_range[1]=state->ch2.vdiv_idx;
+#endif
 #endif
     acq_pub_ordered = acq_stage_ordered;
     acq_pub_peak = acq_stage_peak;
@@ -4072,9 +4096,10 @@ static void fpga_scope_write_reg(uint8_t reg, uint8_t val)
 #ifdef CH1_STREAM
 /* cap3_top.v, slow ADC clock and SPI mode 3. Read the design marker
  * before touching mode registers: the old trigger-only image cannot stream.
- * The normal scope state remains in RAM, unchanged throughout this visit. */
-bool stream_hw_start(uint8_t range, uint8_t ac, bool pattern, uint8_t divisor, bool codec)
+ * Dual-image builds enter and leave through separate MCU boots. */
+bool stream_hw_start(uint8_t range, uint8_t ac, uint8_t source, uint8_t divisor, uint8_t codecs)
 {
+    bool codec=(codecs&2)!=0;
     uint8_t marker[20];
     SPI3_CS_ASSERT();
     for (unsigned i=0;i<sizeof marker;i++) marker[i]=spi3_xfer(i?0xff:0x0e);
@@ -4096,13 +4121,17 @@ bool stream_hw_start(uint8_t range, uint8_t ac, bool pattern, uint8_t divisor, b
     /* cap3 register 35 is sampled only while stopped. 30 commits
      * the stable divisor to the oscillator domain. STOP restores 50. */
     if (divisor!=50) fpga_scope_write_reg(0x35,divisor);
-    fpga_scope_write_reg(0x30,(pattern?3:1) | (codec?8:0));
+    /* Keep the transport stress source incompressible. Only real input
+     * and the triangle exercise adaptive prediction. */
+    bool predict=(codecs&8) && (source==0 || source==5);
+    fpga_scope_write_reg(0x30,(source==5 ? 0x43 : source==4 ? 0x13 : source ? 3 : 1)
+                              | (codec?8:0) | (predict?0x20:0));
     return true;
 }
 uint16_t stream_hw_zero_q8(void) { return zero_stream ? fpga_factory_zero_q8(0) : 0; }
 bool stream_hw_ready(void) { return !(GPIOC->idt & 1u); }
 
-bool stream_hw_read(uint16_t *tag,uint8_t *samples,uint16_t *stored,bool codec)
+bool stream_hw_read(uint16_t *tag,uint8_t *samples,uint16_t *stored, bool codec, uint8_t *prediction)
 {
     /* See tb_stream.v. 8-byte preamble, 512 samples. An early CS
      * release leaves this same bank pending. Clock the preamble before
@@ -4114,8 +4143,10 @@ bool stream_hw_read(uint16_t *tag,uint8_t *samples,uint16_t *stored,bool codec)
     bool ok=h[1]==0xc3 && h[2]==0x31 && h[3]==0xd3;
     if (ok) {
         *tag=h[4] | ((uint16_t)h[5]<<8);
-        *stored=codec ? (uint16_t)(h[6]|(h[7]<<8)) : STREAM_N;
-        ok=*stored>=65 && *stored<=STREAM_N && errors==fpga.spi3_hw_timeouts;
+        *prediction=codec ? h[7]>>6 : 0;
+        *stored=codec ? (uint16_t)(h[6]|((h[7]&0x3f)<<8)) : STREAM_N;
+        ok=*stored>=((*prediction==1 || *prediction==2) ? 129 : 65) &&
+            *stored<=(STREAM_N-(*prediction!=0)) && errors==fpga.spi3_hw_timeouts;
 #ifdef CAN_LISTEN
         if (ok) ok=spi3_receive_body(samples,*stored);
 #else
@@ -4671,11 +4702,18 @@ static void fpga_warmtest_acq_task(void *pv)
         if (capture_in_flight) {
             const float fs = scope_timebase_sample_rate(acq_rate_idx);
             const int32_t n_after = acq_hw_pos < 0 ? (int32_t)TRIG_POS_N_STOCK : acq_hw_pos;
-            uint32_t next = last_read_tick + acq_poll_gap_ms;
+            uint32_t gap=acq_poll_gap_ms, start_ms=fpga_acq_post_edge_get();
+#ifdef FPGA_FAST_SNAPSHOTS
+            uint32_t demand=acq_snapshot_poll_ms(fs,n_after,gap,
+                scope_view==SCOPE_VIEW_TIME && acq_mode==FPGA_ACQ_PLAIN,
+                acq_post_edge_ms!=0,now-snapshot_tick,snapshot_gap);
+            if (demand) start_ms=gap=demand;
+#endif
+            uint32_t next = last_read_tick + gap;
             if (asked) {
                 next = asked_ready;
             } else {
-                const uint32_t earliest = last_handover_tick + fpga_acq_post_edge_get();
+                const uint32_t earliest = last_handover_tick + start_ms;
                 if ((int32_t)(earliest - next) > 0) next = earliest;
                 if (may_force) {
                     const uint32_t ask_at = last_handover_tick +
@@ -4695,7 +4733,7 @@ static void fpga_warmtest_acq_task(void *pv)
                     }
                     /* Nor poll just before asking: the record asked for is the
                      * next thing to read (16 records a second instead of 32). */
-                    if ((int32_t)(ask_at - next) < (int32_t)acq_poll_gap_ms) next = ask_at;
+                    if ((int32_t)(ask_at - next) < (int32_t)gap) next = ask_at;
                 }
             }
             if ((int32_t)(next - now) > 0) {
@@ -5524,7 +5562,7 @@ static void bb_cmd16(uint8_t hi, uint8_t lo)
     GPIOB->scr = BB_CS;
 }
 
-uint8_t fpga_bitbang_config_sequence(void)
+static uint8_t upload_image(const fpga_payload_t *image)
 {
     gpio_init_type gpio_cfg;
     gpio_default_para_init(&gpio_cfg);
@@ -5535,7 +5573,8 @@ uint8_t fpga_bitbang_config_sequence(void)
     fpga.diag_spi_ctrl1     = 0xBBBBu;   /* S1 marker: this was the bit-bang build */
 
     int sched_running = (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING);
-    if (sched_running && acq_task_handle) vTaskSuspend(acq_task_handle);
+    bool park = sched_running && acq_task_handle && xTaskGetCurrentTaskHandle()!=acq_task_handle;
+    if (park) vTaskSuspend(acq_task_handle);
 
     /* Switch PB3(SCK)/PB5(MOSI)/PB6(CS) to GPIO push-pull outputs, PB4(MISO)
      * to floating input — exactly Stlkv's setup. Pre-load idle levels first
@@ -5582,10 +5621,10 @@ uint8_t fpga_bitbang_config_sequence(void)
     (void)bb_xfer(0);
     GPIOB->clr = BB_CS;
     (void)bb_xfer(0x3B);
-    for (uint32_t i = 0; i < fpga_payload.size; ++i)
-        (void)bb_xfer(fpga_payload.bytes[i]);
+    for (uint32_t i = 0; i < image->size; ++i)
+        (void)bb_xfer(image->bytes[i]);
     GPIOB->scr = BB_CS;
-    fpga.h2_bytes_sent  = fpga_payload.size;
+    fpga.h2_bytes_sent  = image->size;
     fpga.h2_upload_done = 1;
 
 #if FPGA_CONFIG_B_FAITHFUL
@@ -5676,9 +5715,104 @@ uint8_t fpga_bitbang_config_sequence(void)
     spi3_set_br(0);                      /* restore /2 for normal acquisition */
 #endif
 
-    if (sched_running && acq_task_handle) vTaskResume(acq_task_handle);
+    if (park) vTaskResume(acq_task_handle);
     return fpga.cfg_status_reg[3];
 }
+
+#ifdef STREAM_BITMAP
+/* The configured user SPI port consumes SSPI commands as ordinary data.
+ * Re-enter configuration through the same MCU reset as the boot loader.
+ * A one-shot, complementary pair never requests another reset at boot. */
+static volatile uint32_t image_request[2] __attribute__((section(".noinit")));
+static unsigned boot_image;
+#define IMAGE_TAG 0x53504c40u
+unsigned stream_boot_image(void)
+{
+    uint32_t tag=image_request[0], inverse=image_request[1];
+    image_request[0]=image_request[1]=0;
+    boot_image=(tag==~inverse && (tag==IMAGE_TAG+IMAGE_USB ||
+                tag==IMAGE_TAG+IMAGE_RETURN)) ? tag-IMAGE_TAG : IMAGE_NORMAL;
+    return boot_image;
+}
+#endif
+
+uint8_t fpga_bitbang_config_sequence(void)
+{
+#ifdef STREAM_BITMAP
+    if (boot_image==IMAGE_USB) return upload_image(&fpga_stream_payload);
+#endif
+    return upload_image(&fpga_payload);
+}
+
+#ifdef STREAM_BITMAP
+/* Called before tasks start or between acquisitions with exclusive SPI3
+ * ownership. Verify the user logic twice before START or normal capture. */
+static bool stream_image_matches(bool streaming)
+{
+    for (unsigned attempt=0;attempt<2;attempt++) {
+        uint8_t m[20];
+        uint32_t errors=fpga.spi3_hw_timeouts;
+        SPI3_CS_ASSERT();
+        for (unsigned i=0;i<sizeof m;i++) m[i]=spi3_xfer(i?0xff:0x0e);
+        SPI3_CS_DEASSERT();
+        if (errors!=fpga.spi3_hw_timeouts || m[3]!=0xa5 ||
+            m[14]!=0x53 || m[15]!=1 || m[16]!=0xca || m[17]!=1 ||
+            m[18]!=0xd2 || m[19]!=(streaming?63:1)) return false;
+    }
+    return true;
+}
+
+/* An intact SPI marker alone does not establish that the slow CH1 RAM
+ * works. Exercise both halves (eight banks on the streaming build) before
+ * the scheduler starts. No frontend or persistent settings are touched.
+ * A failed check stays parked until OK explicitly requests a fresh boot. */
+static bool image_fault;
+bool stream_check_boot(bool streaming)
+{
+    image_fault=true;
+    if (!stream_image_matches(streaming)) return false;
+    uint32_t errors=fpga.spi3_hw_timeouts;
+    unsigned banks=streaming ? 8u : 2u;
+    fpga_scope_write_reg(0x30,0);
+    fpga_scope_write_reg(0x35,12);
+    fpga_scope_write_reg(0x30,3);
+    systick_delay_ms(streaming ? 5 : 2);  /* 491.52 us per bank */
+    bool ok=true;
+    for (unsigned bank=0;ok && bank<banks;bank++) {
+        const uint8_t expected[7]={0xc3,0x31,0xd3,(uint8_t)bank,0,0,0};
+        SPI3_CS_ASSERT();
+        spi3_xfer(0x31);
+        for (unsigned i=0;ok && i<sizeof expected;i++)
+            ok=spi3_xfer(0xff)==expected[i];
+        for (unsigned i=0;ok && i<STREAM_N;i++)
+            ok=spi3_xfer(0xff)==(uint8_t)(i ^ (i>>8) ^ bank);
+        SPI3_CS_DEASSERT();
+    }
+    fpga_scope_write_reg(0x30,0);
+    if (!streaming && ok) {
+        /* Never expose the diagnostic ramp to a first rolling scope read.
+         * Refill the same 1024 addresses from CH1, then rearm normal capture. */
+        fpga_scope_write_reg(0x35,12);
+        fpga_scope_write_reg(0x30,1);
+        systick_delay_ms(2);
+        fpga_scope_write_reg(0x30,0);
+    }
+    image_fault=!ok || errors!=fpga.spi3_hw_timeouts;
+    return !image_fault;
+}
+
+bool stream_hw_image(bool streaming)
+{
+    if (!image_fault && stream_image_matches(streaming)) return true;
+    if (streaming && boot_image==IMAGE_USB) return false;
+    uint32_t tag=IMAGE_TAG+(streaming ? IMAGE_USB : IMAGE_RETURN);
+    image_request[1]=~tag;
+    image_request[0]=tag;
+    __DSB();
+    NVIC_SystemReset();
+    return false;
+}
+#endif
 #endif /* FPGA_CONFIG_B */
 
 /*

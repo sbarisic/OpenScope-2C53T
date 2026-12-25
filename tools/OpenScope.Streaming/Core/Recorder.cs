@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Threading.Channels;
 
@@ -49,7 +50,7 @@ public sealed class Recorder
                     Line(new { type = "gap", first = from, count = b.First - from });
                 long offset = raw.Position;
                 raw.Write(b.Samples);
-                Line(new { type = "data", first = b.First, offset, count = b.Samples.Length, flags = b.Flags });
+                WriteBlock(index,b,offset);
                 expected = b.End;
                 if (++batch == 128) { raw.Flush(); index.Flush(); batch = 0; }
             }
@@ -58,6 +59,25 @@ public sealed class Recorder
                 Line(new { type = "gap", first = last, count = end - last });
             Line(new { type = "end", reason, next = final, queueDrops = QueueDrops });
         });
+    }
+
+    // At 6.25 MS/s the index contains over 12,000 entries per second.
+    // These fields are all integers. Format in place with invariant digits,
+    // keeping the exact JSON Lines layout and the same flush boundaries.
+    static void WriteBlock(StreamWriter index, Block block, long offset)
+    {
+        Span<char> line=stackalloc char[128];
+        int n = FormatBlock(line, block.First, offset, block.Samples.Length, block.Flags);
+        index.WriteLine(line[..n]);
+    }
+
+    internal static int FormatBlock(Span<char> line, ulong first, long offset, int count, byte flags)
+    {
+        if (!line.TryWrite(CultureInfo.InvariantCulture,
+            $$$"""{"type":"data","first":{{{first}}},"offset":{{{offset}}},"count":{{{count}}},"flags":{{{flags}}}}""",
+            out int n))
+            throw new InvalidDataException("Index entry exceeded the fixed buffer");
+        return n;
     }
 
     public void Add(Block b)

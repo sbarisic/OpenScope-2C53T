@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the scope design: simulate, synthesise, place and route, pack.
-# Output: out/scope.fs, in the exact shape of the stock image (115,638 bytes).
+# Outputs: out/scope.fs and out/streaming.fs, 115,638 bytes each.
 # The three simulations (several minutes) run beside the build and gate it: a
 # failing test leaves no bitstream.
 set -euo pipefail
@@ -9,7 +9,9 @@ PY=$T/venv/bin/python; NP=$T/nextpnr/build/nextpnr-himbaechel
 STOCK=out/stock.fs
 [ -x "$NP" ] && [ -x "$B/yosys" ] || { echo "run ./setup.sh first"; exit 1; }
 export PYTHONHASHSEED=0      # same inputs, same bitstream
-mkdir -p out; rm -f out/scope.fs out/packed.fs
+mkdir -p out
+rm -f out/streaming.fs
+if [[ ${1:-} != --stream-only ]]; then rm -f out/scope.fs out/packed.fs; fi
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 
 # Apicula wants one line per frame; this also proves our model of the file
@@ -26,31 +28,48 @@ sim() {   # name, vvp argument, iverilog arguments
 "$B/iverilog" -g2012 -DSIM_BEHAV -s tb_stream -o out/stream.vvp tb/tb_stream.v tb/sim_rpll.v rtl/cap3_top.v
 "$B/vvp" -n out/stream.vvp +nofast > out/stream.log
 grep -q '^PASS stream' out/stream.log
-# Simulate the alternate wire format separately. It exceeds the device's
-# placement budget and must stay out of production synthesis.
-"$B/iverilog" -g2012 -DSIM_BEHAV -DSTREAM_BITMAP -s tb_stream -o out/bitmap.vvp tb/tb_stream.v tb/sim_rpll.v rtl/cap3_top.v
-"$B/vvp" -n out/bitmap.vvp +nofast > out/bitmap.log
-grep -q '^PASS stream' out/bitmap.log
-sim tb +nofast & T1=$!
-sim tb_hold "+holdonly +nofast" -Ptb.HOLD=4950000 & T2=$!      # the real 198 ms hold
-sim tb_fast +fastonly & T3=$!
-
+# Both images use the same device, routing constraints and stock PLL.
+build_image() {
+local dir=$1 defines=$2 seed=$3
+mkdir -p "$dir"
 # -noalu: the carry-chain build simulates correctly but answers SPI with a
 # constant on the real chip. Cause unknown; see README.md, "Open questions".
 # -nowidelut: without it the mapper spends hundreds of LUTs feeding wide muxes:
 # 1824 LUTs against 1099 when measured on 2026-12-18, and slower.
-"$B/yosys" -q -p "read_verilog rtl/cap3_top.v; synth_gowin -top cap3_top -noalu -nowidelut -json out/synth.json"
+"$B/yosys" -q -p "read_verilog $defines rtl/cap3_top.v; synth_gowin -top cap3_top -noalu -nowidelut -json $dir/synth.json"
 NEXTPNR_GOWIN_NO_SEGMENTS=1 NEXTPNR_GOWIN_PLL_SPINES="TRPLL0CLK1:SPINE18,SPINE26;TRPLL0CLK2:SPINE21,SPINE29" \
-"$NP" --device GW1N-UV1P5QN48XFC7/I6 --vopt family=GW1N-2 --vopt sspi_as_gpio --vopt cst=cap3.cst --sdc clocks.sdc --seed 3 --timing-allow-fail --detailed-timing-report \
-    --json out/synth.json --write out/pnr.json --report out/report.json > out/pnr.log 2>&1 || { tail -20 out/pnr.log; exit 1; }
-"$PY" tools/check_timing.py out/pnr.json out/report.json
-"$PY" tools/stock_pll.py inject "$STOCK" out/pnr.json
+"$NP" --device GW1N-UV1P5QN48XFC7/I6 --vopt family=GW1N-2 --vopt sspi_as_gpio --vopt cst=cap3.cst --sdc clocks.sdc --seed "$seed" --timing-allow-fail --detailed-timing-report \
+    --json $dir/synth.json --write $dir/pnr.json --report $dir/report.json > $dir/pnr.log 2>&1 || { tail -20 $dir/pnr.log; exit 1; }
+"$PY" tools/check_timing.py $dir/pnr.json $dir/report.json
+"$PY" tools/stock_pll.py inject "$STOCK" $dir/pnr.json
 GOWIN_PACK_STOCK_TIES=$STOCK GOWIN_PACK_STOCK_CFG=1 "$PY" -m apycula.gowin_pack -d GW1N-2 \
-    --sspi_as_gpio --mspi_as_gpio --allow_pinless_io -o out/packed.fs out/pnr.json > out/pack.log 2>&1 || { tail -20 out/pack.log; exit 1; }
-"$PY" tools/stock_pll.py verify "$STOCK" out/packed.fs
+    --sspi_as_gpio --mspi_as_gpio --allow_pinless_io -o $dir/packed.fs $dir/pnr.json > $dir/pack.log 2>&1 || { tail -20 $dir/pack.log; exit 1; }
+"$PY" tools/stock_pll.py verify "$STOCK" $dir/packed.fs
+}
+
+build_stream() {
+    local dir=out/streaming
+    mkdir -p "$dir"
+    "$B/iverilog" -g2012 -DSIM_BEHAV -DSTREAM_BITMAP -s tb_stream -o "$dir/test.vvp" tb/tb_stream.v tb/sim_rpll.v rtl/cap3_top.v
+    "$B/vvp" -n "$dir/test.vvp" +nofast > "$dir/test.log"
+    grep -q '^PASS stream' "$dir/test.log"
+    build_image "$dir" -DSTREAM_BITMAP 6
+    "$PY" tools/stockshape.py "$dir/packed.fs" out/streaming.fs
+    sha256sum out/streaming.fs
+}
+if [[ ${1:-} == --stream-only ]]; then
+    build_stream
+    exit 0
+fi
+sim tb +nofast & T1=$!
+sim tb_hold "+holdonly +nofast" -Ptb.HOLD=4950000 & T2=$!      # the real 198 ms hold
+sim tb_fast +fastonly & T3=$!
+
+build_image out "" 3
 wait $T1 || { echo "simulation failed"; tail -20 out/tb.log; exit 1; }
 wait $T2 || { echo "hold simulation failed"; tail -20 out/tb_hold.log; exit 1; }
 wait $T3 || { echo "speed simulation failed"; tail -20 out/tb_fast.log; exit 1; }
 "$PY" tools/stockshape.py out/packed.fs out/scope.fs
 echo "simulations passed; built out/scope.fs"
 sha256sum out/scope.fs
+build_stream

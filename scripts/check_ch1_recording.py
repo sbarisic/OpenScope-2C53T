@@ -8,7 +8,11 @@ from pathlib import Path
 
 
 @lru_cache(maxsize=256)
-def pattern(tag):
+def pattern(tag, source=1):
+    if source == 5:
+        return bytes((tag & 4) * 32 + 4 * min(n % 64, 63 - n % 64) + tag % 4 for n in range(512))
+    if source == 4:
+        return bytes((n >> 3) ^ tag for n in range(512))
     return bytes((n ^ tag ^ (n >> 8)) & 255 for n in range(512))
 
 
@@ -26,7 +30,7 @@ def check(path: Path, require_continuous=False):
                 if (kind != "session" or entry["format"] != "unsigned-8" or
                         type(protocol) is not int or protocol not in (1, 2) or
                         (protocol == 1 and d != 50) or
-                        type(d) is not int or not 12 <= d <= 50 or
+                        type(d) is not int or not 2 <= d <= 50 or
                         entry.get("clockHz", 12500000) != 12500000 or
                         entry["rate"] != 12500000 / d):
                     raise ValueError("Missing or unsupported stream header")
@@ -53,9 +57,10 @@ def check(path: Path, require_continuous=False):
             data = raw.read(count)
             if len(data) != count:
                 raise ValueError(f"Line {i}: raw file truncated at byte {offset + len(data)}")
-            if header["source"] in (1, 2):
+            if header["source"] in (1, 2, 4, 5, 6):
                 block = first // 512
-                expected = pattern(block & 255)[:count]
+                tag = block & (7 if header["source"] == 5 else 255)
+                expected = pattern(tag, header["source"])[:count]
                 if data != expected:
                     raise ValueError(f"Line {i}: test pattern mismatch at block {block}")
             offset += count

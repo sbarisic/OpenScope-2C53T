@@ -249,7 +249,13 @@ module cap3_top #(parameter WBITS = 20, parameter HOLD = 4950000) (
         end
         if (!csn && cnt == 16'd15 && op == 8'h01)
 begin reg01 <= {sr, si};              // timebase write "01 xx"
-                  fast  <= {sr, si} < 8'h07 || {sr, si} == 8'h08; end
+`ifdef STREAM_BITMAP
+                  // The streaming image uses the slow ADC engine exclusively.
+                  fast <= 1'b0;
+`else
+                  fast  <= {sr, si} < 8'h07 || {sr, si} == 8'h08;
+`endif
+              end
         if (!csn && cnt == 16'd15 && op == 8'h0F)
             reg0f <= {sr[0], si};
         // M65: trigger level "08 cc"; M70: "08 cc ff". Between the two bytes the
@@ -303,28 +309,44 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     // 35 loads the integer CH1 decimator while stopped. 30 bit 3 selects
     // the variable-length repeat bitmap. CAN and legacy transfers stay 520 bytes.
     reg [5:0] divisor = 50;
-    reg wr_bank = 0, rd_bank = 0, valid_bank = 0;
-    // The full bitmap experiment exceeds the current placer budget.
-    // Keep it available for protocol simulation, never advertise it
-    // on raw-only builds. Constant folding removes the encoder entirely.
+`ifdef STREAM_BITMAP
+    // Eight 512-byte banks per plane. A producer may reuse a bank
+    // only after its release toggle has crossed back from SCLK.
+    localparam BANK_BITS = 3;
+    localparam MIN_DIV = 2;
+`else
+    localparam BANK_BITS = 1;
+    localparam MIN_DIV = 12;
+`endif
+    localparam BANKS = 1 << BANK_BITS;
+    reg [BANK_BITS-1:0] wr_bank = 0, rd_bank = 0;
+    reg valid_bank = 0;
+    // Diagnostic bytes 18:19 identify the active image. The instrument
+    // image retains fast capture and CAN. The streaming image trades
+    // fast capture for the optional lossless encoder, keeping raw V1.
 `ifdef STREAM_BITMAP
     localparam BITMAP_SUPPORTED = 1'b1;
+    reg repeat_test = 0, adaptive = 0, triangle = 0;
+    reg [1:0] encodings [0:BANKS-1];
+    wire [1:0] encoding = encodings[rd_bank];
 `else
     localparam BITMAP_SUPPORTED = 1'b0;
+    wire repeat_test = 0, triangle = 0, adaptive = 0;
+    wire [1:0] encoding = 0;
 `endif
     reg codec = 0;
-    reg [9:0] size0 = 512, size1 = 512;
-    wire [9:0] stored = rd_bank ? size1 : size0;
+    reg [9:0] sizes [0:BANKS-1];
+    wire [9:0] stored = sizes[rd_bank];
     wire [9:0] extent = codec ? stored : 10'd512;
     wire [12:0] last_stream_bit = {extent,3'b000} + 13'd63;
     reg [7:0] can_low = 0, can_high = 0;
     reg [2:0] can_src = 0;
     reg can_sel = 0;
-    reg [1:0] clipped = 0;
-
-    reg [1:0] published = 0, ps1 = 0, ps2 = 0, released = 0, rs1 = 0, rs2 = 0;
-    reg [15:0] tag0 = 0, tag1 = 0, block_no = 0;
-    wire [15:0] tag = rd_bank ? tag1 : tag0;
+    reg [BANKS-1:0] clipped = 0;
+    reg [BANKS-1:0] published = 0, ps1 = 0, ps2 = 0, released = 0, rs1 = 0, rs2 = 0;
+    reg [15:0] tags [0:BANKS-1];
+    reg [15:0] block_no = 0;
+    wire [15:0] tag = tags[rd_bank];
     always @(posedge sclk) begin
         ps1 <= published; ps2 <= ps1;
         if (!csn && cnt == 7)
@@ -332,6 +354,11 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
         if (!csn && cnt == 15 && op == 8'h30) begin
             stream <= si;
             pattern <= sr[0];
+`ifdef STREAM_BITMAP
+            adaptive <= sr[4];
+            triangle <= sr[5];
+            repeat_test <= sr[3]; // bit 4, stable before re2
+`endif
             codec <= BITMAP_SUPPORTED && sr[2] && !sr[1];
             if (!si) divisor <= 50;
             can_sel <= sr[1];
@@ -339,7 +366,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
         end
         if (!csn && !stream && cnt == 15) begin
             case (op)
-                8'h35: if ({sr[4:0],si} >= 12 && {sr[4:0],si} <= 50)
+                8'h35: if ({sr[4:0],si} >= MIN_DIV && {sr[4:0],si} <= 50)
                            divisor <= {sr[4:0],si};
                 8'h32: can_low <= {sr,si};
                 8'h33: can_high <= {sr,si};
@@ -349,7 +376,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
         // A truncated transaction does not free or advance the bank.
         if (!csn && stream && op == 8'h31 && cnt == {3'b0,last_stream_bit} && valid_bank) begin
             released[rd_bank] <= ~released[rd_bank];
-            rd_bank <= ~rd_bank;
+            rd_bank <= rd_bank + 1'b1;
         end
     end
     assign drdy_n = re2 ? (published == rs2) : ~drdy;
@@ -358,17 +385,26 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     // the byte whose bits launch on edges 8k-1 .. 8k+6.
     // M69: {whole, fraction}; the fraction uses the half of each block RAM
     // that 1024 x 8 left empty.
-    reg  [15:0] mem [0:1023];
+`ifdef STREAM_BITMAP
+    reg [7:0] mem [0:512*BANKS-1], mem2 [0:512*BANKS-1];
+`else
+    reg [15:0] mem [0:1023], mem2 [0:1023];
+`endif
     reg  [15:0] rd1;
     wire [7:0]  rdata  = fast ? (op[4] ? 8'h00 : f_rd1) : op[4] ? rd1[7:0] : rd1[15:8];
     wire [15:0] c2    = cnt + 16'd2;
     wire [9:0]  raddr = c2[12:3] + base3;       // base3 = start - 3
     wire [8:0] str_addr = c2[11:3] - 9'd8;
-    always @(posedge sclk) rd1 <= mem[stream ? {rd_bank,str_addr} : raddr];
-    reg  [15:0] mem2 [0:1023];
+
     reg  [15:0] rd2;
     wire [7:0]  rdata2 = fast ? (op[4] ? 8'h00 : f_rd2) : op[4] ? rd2[7:0] : rd2[15:8];
+`ifdef STREAM_BITMAP
+    always @(posedge sclk) rd1 <= {mem[{rd_bank,str_addr}],8'b0};
+    always @(posedge sclk) rd2 <= {mem2[{rd_bank,str_addr}],8'b0};
+`else
+    always @(posedge sclk) rd1 <= mem[stream ? {rd_bank,str_addr} : raddr];
     always @(posedge sclk) rd2 <= mem2[stream ? {rd_bank,str_addr} : raddr];
+`endif
 
     wire [15:0] j    = cnt + 16'd1;
     wire [12:0] bidx = j[15:3];
@@ -401,7 +437,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
                  13'd14:  diag_q <= 8'h53;
                  13'd15:  diag_q <= 8'h01;
                  13'd18:  diag_q <= 8'hD2;
-                 13'd19:  diag_q <= {6'b0,BITMAP_SUPPORTED,1'b1};
+                 13'd19:  diag_q <= {2'b0,{5{BITMAP_SUPPORTED}},1'b1};
                  13'd16:  diag_q <= 8'hCA;
                  13'd17:  diag_q <= 8'h01;
                  13'd22:  diag_q <= osc_result[15:8];
@@ -421,7 +457,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             4: str_q <= tag[7:0];
             5: str_q <= tag[15:8];
             6: str_q <= codec ? stored[7:0] : {7'd0,can_sel && clipped[rd_bank]};
-            7: str_q <= codec ? {6'b0,stored[9:8]} : 0;
+            7: str_q <= codec ? {encoding,4'b0,stored[9:8]} : 0;
             default: str_q <= 0;
         endcase
     end
@@ -713,7 +749,16 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     reg [3:0] steps = 0;
     reg [8:0] column = 0;
     reg skip = 0;
+`ifdef STREAM_BITMAP
+    // Keep the ADC pins off the adder carry path. Accumulate the registered
+    // CH1 sample one oscillator tick later, with its own matching enable.
+    // The first average must not include a stale sample from before START.
+    reg adc_valid = 0;
+    always @(posedge osc) adc_valid <= re2 && s_en;
+    wire [13:0] total50 = sum50 + d2_r;
+`else
     wire [13:0] total50 = sum50 + adc2;
+`endif
     wire [6:0] trial = quotient[13:7];
     wire [6:0] diff50 = trial - {1'b0,divisor}; // negative iff MSB set (trial < 2*D)
     wire busy = published[wr_bank] != rs2[wr_bank];
@@ -722,13 +767,15 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     // audio averager. Never subtract unsigned codes at 8 bits: negative
     // differences would wrap into the dominant range. The selected threshold
     // depends on the previous level, giving hysteresis on noisy edges.
-    // Samples arrive at least 24 osc ticks apart. Write each literal
+    // Samples arrive at least 4 osc ticks apart. Write each literal
     // immediately and the bitmap byte one tick later. Only publish on
     // the following tick so the last byte is stable before the CDC toggle.
     reg [8:0] literals = 0;
     reg [7:0] prev_sample = 0, bitmap = 0;
-    reg [5:0] mask_addr = 0;
-    reg mask_wr = 0, mask_bank = 0, commit = 0;
+    reg [6:0] mask_addr = 0;
+    reg mask_last = 0;
+    reg mask_wr = 0, commit = 0;
+    reg [BANK_BITS-1:0] mask_bank = 0;
     wire [7:0] sense = can_src[1] ? d_r : d2_r;
     wire [8:0] delta = {1'b0,sense} - {1'b0,can_src[0] ? d_r : 8'd0};
     reg above = 0;
@@ -742,10 +789,55 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     reg pack_valid = 0;
     wire put_byte = can_sel ? (!s_en && bitpos == 0 && pack_valid) : steps == 1;
     wire push = re2 && put_byte && !discard;
-    wire [7:0] sample8 = can_sel ? pack8 : test_src ? column[7:0] ^ block_no[7:0] ^ {7'd0,column[8]} : quotient[7:0];
-    wire literal = (column==0 || sample8!=prev_sample);
-    wire [8:0] nlit = literals + (literal && literals < 448);
-    wire [9:0] coded_size = {1'b0,nlit}+10'd64;
+    wire [7:0] pattern_code = repeat_test ? {2'b0,column[8:3]} : column[7:0] ^ {7'd0,column[8]};
+    wire [7:0] triangle_code = {block_no[2],column[4:0] ^ {5{column[5]}},block_no[1:0]};
+    wire [7:0] sample8 = can_sel ? pack8 : test_src ?
+                          (triangle ? triangle_code : pattern_code ^ block_no[7:0]) : quotient[7:0];
+
+    // Estimate costs from a prefix of each bank and choose a predictor for
+    // the next bank. Each bank starts with an absolute literal. Guessing
+    // wrong affects only length, never reconstruction or the raw fallback.
+    reg [1:0] coding = 0; // 0 repeat bitmap, 1 first difference, 2 second, 3 exact slope
+    reg [7:0] prev_step = 0;
+    reg [7:0] cost_repeat = 0, cost_step = 0, cost_curve = 0, cost_exact = 0;
+    wire [7:0] step = sample8-prev_sample;
+    wire [7:0] curve = step-prev_step;
+    wire small_step = step==0 || step==1 || step==255;
+    wire small_curve = curve==0 || curve==1 || curve==255;
+    wire [7:0] residue = coding[1] ? curve : step;
+    wire packed2 = ^coding;
+    wire literal = column==0 || (packed2 ? !(coding[1] ? small_curve : small_step) : residue!=0);
+    wire [1:0] symbol = literal ? 3 : residue==0 ? 0 : residue[7] ? 2 : 1;
+    wire [8:0] capacity = packed2 ? 384 : 448;
+    wire [8:0] nlit = literals + (literal && literals < capacity);
+    wire [9:0] coded_size = {1'b0,nlit} + (packed2 ? 10'd128 : 10'd64);
+    wire best_one = cost_exact < cost_repeat;
+    wire best_two = cost_curve < cost_step;
+    wire [1:0] choice = (best_one ? cost_exact : cost_repeat) <= (best_two ? cost_curve : cost_step) ?
+                        (best_one ? 3 : 0) : (best_two ? 2 : 1);
+    always @(posedge osc) begin
+        if (!re2) coding <= triangle ? 3 : 0;
+        else if (push && adaptive) begin
+            if (column==0) begin
+                // The 128-byte symbol plane costs 16 extra bytes per 128 samples.
+                cost_repeat <= 0; cost_exact <= 0; cost_step <= 16; cost_curve <= 16;
+            end else if (column<128) begin
+                cost_repeat <= cost_repeat + (step!=0);
+                cost_step <= cost_step + !small_step;
+                cost_curve <= cost_curve + !small_curve;
+                cost_exact <= cost_exact + (curve!=0);
+            end
+            if (&column) coding <= choice;
+        end
+    end
+    // With only 2*D ticks per average, D=2,4 use a shift and D=3
+    // consumes two bits per tick. The remainder is at most 2, making
+    // the next trial at most 11. Append two quotient bits each time.
+    wire by3 = BITMAP_SUPPORTED && divisor==3;
+    wire by4 = BITMAP_SUPPORTED && divisor==4, by2 = BITMAP_SUPPORTED && divisor==2;
+    wire [3:0] trial3 = quotient[9:6];
+    wire [1:0] digit3 = trial3>=9 ? 3 : trial3>=6 ? 2 : trial3>=3 ? 1 : 0;
+    wire [1:0] rem3 = trial3[1:0] + digit3; // subtract 3*digit modulo 4
     wire group_end = phase50 == 1;
     always @(posedge osc) begin
         re <= stream; re2 <= re; test_src <= pattern;
@@ -756,14 +848,22 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             bitpos <= 0; above <= 0; pack_valid <= 0; clip_seen <= 0;
             column <= 0; wr_bank <= 0; published <= 0; block_no <= 0;
         end else begin
+`ifdef STREAM_BITMAP
+            if (adc_valid) begin
+`else
             if (s_en) begin
+`endif
                 phase50 <= group_end ? divisor : phase50 - 1'b1;
                 sum50 <= group_end ? {9'd0,divisor[5:1]} : total50;
-                if (group_end) begin quotient <= total50; steps <= 9; end
+                if (group_end) begin
+                    quotient <= by2 ? total50>>1 : by4 ? total50>>2 : total50;
+                    steps <= (by2 || by4) ? 1 : by3 ? 5 : 9;
+                end
             end
             if (steps != 0) steps <= steps - 1'b1;
             if (steps > 1)
-                quotient <= {diff50[6] ? trial[5:0] : diff50[5:0], quotient[6:0], !diff50[6]};
+                quotient <= by3 ? {4'd0,rem3,quotient[5:0],digit3} :
+                            {diff50[6] ? trial[5:0] : diff50[5:0], quotient[6:0], !diff50[6]};
             if (s_en && can_sel) begin
                 above <= high_now;
                 pack8 <= {pack8[6:0],!(high_now ^ can_src[2])};
@@ -771,17 +871,22 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
                 bitpos <= bitpos + 1'b1;
                 pack_valid <= 1;
             end
-            mask_wr <= push && codec && &column[2:0];
-            commit <= mask_wr && &mask_addr;
+            mask_wr <= push && codec && (packed2 ? &column[1:0] : &column[2:0]);
+            mask_last <= &column;
+            commit <= mask_wr && mask_last;
             if (commit) published[mask_bank] <= ~published[mask_bank];
             if (push && codec) begin
-                mask_addr <= column[8:3];
+                mask_addr <= packed2 ? column[8:2] : {1'b0,column[8:3]};
                 mask_bank <= wr_bank;
-                bitmap <= {!literal,bitmap[7:1]};
+                bitmap <= packed2 ? {symbol,bitmap[7:2]} : {!literal,bitmap[7:1]};
+                prev_step <= column==0 ? 0 : step;
                 prev_sample <= sample8;
                 literals <= &column ? 0 : nlit;
                 if (&column) begin
-                    if (wr_bank) size1 <= coded_size; else size0 <= coded_size;
+                    sizes[wr_bank] <= coded_size;
+`ifdef STREAM_BITMAP
+                    encodings[wr_bank] <= coded_size[9] ? 0 : coding;
+`endif
                 end
             end
             if (put_byte) begin
@@ -791,24 +896,34 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
                     clip_seen <= 0;
                     block_no <= block_no + 1'b1;
                     if (!discard) begin
-                        if (wr_bank) tag1 <= block_no; else tag0 <= block_no;
+                        tags[wr_bank] <= block_no;
                         clipped[wr_bank] <= clip_seen;
                         if (!codec) published[wr_bank] <= ~published[wr_bank];
-                        wr_bank <= ~wr_bank;
+                        wr_bank <= wr_bank + 1'b1;
                     end
                 end
             end
         end
     end
+`ifdef STREAM_BITMAP
+    wire lit_wr = push && codec && literal && literals < capacity;
+    wire [8:0] lit_addr = literals + (packed2 ? 9'd128 : 9'd64);
+    wire [BANK_BITS+8:0] enc_addr = mask_wr ? {mask_bank,2'b0,mask_addr} :
+                                     {wr_bank,lit_addr};
+    always @(posedge osc) if (push) mem[{wr_bank,column}] <= sample8;
+    always @(posedge osc) if (mask_wr || lit_wr)
+        mem2[enc_addr] <= mask_wr ? bitmap : sample8;
+`else
     always @(posedge osc) if (re2 ? push : we)
         mem[re2 ? {wr_bank,column} : waddr] <= re2 ? {sample8,8'b0} : {wdata,wfr};
     // Reuse CH2 RAM only while CH1 owns both capture ports. When
     // 64 + literals >= 512 the raw bank wins and no literal wraps.
     wire lit_wr = push && codec && literal && literals < 448;
-    wire [9:0] enc_addr = mask_wr ? {mask_bank,3'b0,mask_addr} :
+    wire [9:0] enc_addr = mask_wr ? {mask_bank,2'b0,mask_addr} :
                                      {wr_bank,literals+9'd64};
     always @(posedge osc) if (re2 ? (mask_wr || lit_wr) : we)
         mem2[re2 ? enc_addr : waddr] <= re2 ? {mask_wr ? bitmap : sample8,8'b0} : {wdata2,wfr2};
+`endif
     assign full = fast ? f_full : full_r;
 
     fastcap u_fast (

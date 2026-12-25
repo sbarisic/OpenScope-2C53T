@@ -465,9 +465,25 @@ def run(argv=None) -> int:
         print(f"cannot open {port}: {e}", file=sys.stderr)
         return 1
     try:
-        if args.stream_serial and not prepare_stream_shell(s):
-            print("No idle CH1 updater reply. No upload started.", file=sys.stderr)
-            return 1
+        if args.stream_serial:
+            try:
+                ready = prepare_stream_shell(s)
+            except (serial.SerialException, OSError):
+                # Leaving the dual-image streaming screen reboots into the
+                # instrument image. Reopen only the requested USB serial,
+                # only once, and only before sending any staging command.
+                quiet_close(s)
+                time.sleep(1)
+                back = wait_for_return(port, set(), args.stream_serial)
+                if not back or (args.port and back != args.port):
+                    print("Scope did not return from streaming. No upload started.", file=sys.stderr)
+                    return 1
+                port = back
+                s = open_port(port)
+                ready = prepare_stream_shell(s)
+            if not ready:
+                print("No idle CH1 updater reply. No upload started.", file=sys.stderr)
+                return 1
         rc = stage(s, args, data, crc)
         if rc is not None:
             return rc

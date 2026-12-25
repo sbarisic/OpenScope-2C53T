@@ -1,0 +1,164 @@
+using System.Numerics;
+using static System.Buffers.Binary.BinaryPrimitives;
+
+namespace OpenScope.Streaming;
+
+// A6 carries 1..6 adjacent blocks in a single CRC domain. Validate every
+// index before releasing even the first block to audio or disk.
+internal static class BinaryGroups
+{
+    internal static bool Valid(ReadOnlySpan<byte> p)
+    {
+        if (p.Length is <26 or >520 || (p[4]&0x0c)!=0 || (p[5]&1)!=0 ||
+            (p[4]>>4)>5 || Wire.Crc(p[..^4])!=ReadUInt32LittleEndian(p[^4..])) return false;
+        int offset=12;
+        for (int i=0;i<=(p[4]>>4);i++)
+        {
+            if (offset+10>p.Length-4) return false;
+            // A session negotiates either predictive or narrow banks.
+            if ((p[offset+1]>=130)!=(p[13]>=130)) return false;
+            if (p[offset+1]>=130)
+            {
+                int n=p[offset+1];
+                if (p[4]>=32 || n>252 || offset+n>p.Length-4 ||
+                    !Predict(p.Slice(offset,n),default)) return false;
+                offset+=n;
+                continue;
+            }
+            if (p[offset+1]==0x80)
+            {
+                ulong map=ReadUInt64LittleEndian(p[(offset+2)..]);
+                int masks=BitOperations.PopCount(map), signs=offset+10+masks, changes=0;
+                if (signs>p.Length-4) return false;
+                foreach (byte mask in p[(offset+10)..signs])
+                {
+                    if (mask==0) return false;
+                    changes+=BitOperations.PopCount(mask);
+                }
+                int end=signs+(changes+7)/8;
+                if (changes>128 || end-offset>84 || end>p.Length-4 ||
+                    ((changes&7)!=0 && (p[end-1]>>(changes&7))!=0)) return false;
+                // At the ADC rails one sign would wrap around.
+                if (p[offset] is 0 or 255)
+                    for (int bit=0;bit<changes;bit++)
+                        if (((p[signs+bit/8]>>(bit&7))&1)==(p[offset]&1)) return false;
+                offset=end;
+                continue;
+            }
+            int extra=p[offset+1], next=offset+66+2*extra;
+            if (extra>9 || next>p.Length-4) return false;
+            int previous=-1;
+            for (int j=offset+66;j<next;j+=2)
+            {
+                int index=p[j]+((p[j+1]&1)<<8);
+                if (index<=previous) return false;
+                previous=index;
+            }
+            offset=next;
+        }
+        return offset==p.Length-4;
+    }
+
+    // Flag 4. Each bank starts with the first raw value and total length.
+    // Validate before allocating any output. Residuals are independent of
+    // predictor state, so the first pass only needs to count codewords.
+    static bool Predict(ReadOnlySpan<byte> bank, Span<byte> samples)
+    {
+        if (!samples.IsEmpty) samples[0]=bank[0];
+        int pos=2, word=0, bits=0;
+        for (int i=1;i<Wire.Samples;i++)
+        {
+            while (bits<14 && pos<bank.Length)
+            {
+                word|=bank[pos++]<<bits;
+                bits+=8;
+            }
+            int error, used;
+            if ((word&3)!=3) { used=2; error=(word&3)==2 ? -1 : word&1; }
+            else if ((word&4)==0) { used=4; error=(word&8)==0 ? 2 : -2; }
+            else if ((word&8)==0) { used=5; error=(word&16)==0 ? 3 : -3; }
+            else if ((word&48)==0)
+            {
+                used=14;
+                error=(sbyte)(word>>6);
+                if (error is >=-12 and <=12) return false;
+            }
+            else
+            {
+                if ((word&48)==16) { used=7; error=4; }
+                else if ((word&48)==32) { used=8; error=5+((word>>6)&1); }
+                else if ((word&64)==0) { used=9; error=7+((word>>7)&1); }
+                else { used=10; error=9+((word>>7)&3); }
+                if ((word&(1<<(used-1)))!=0) error=-error;
+            }
+            if (used>bits) return false;
+            word>>=used;
+            bits-=used;
+            if (!samples.IsEmpty)
+            {
+                int estimate=i<5 ? samples[i-1] :
+                    (5*samples[i-1]+2*samples[i-2]+3*samples[i-3]-samples[i-4]-samples[i-5]+4)>>3;
+                samples[i]=unchecked((byte)(estimate+error));
+            }
+        }
+        return pos==bank.Length && bits<8 && word==0;
+    }
+
+    internal static Block[] Decode(ReadOnlySpan<byte> p, ulong first, ulong gap, byte formats)
+    {
+        var blocks = new Block[1+(p[4]>>4)];
+        byte flags = (byte)((p[4]&3)|8);
+        var body=p[12..^4];
+        for (int i=0;i<blocks.Length;i++)
+        {
+            var samples = new byte[Wire.Samples];
+            int basis=body[0], exceptions=body[1];
+            if ((exceptions>=130)!=(formats==4))
+                throw new InvalidDataException("Unnegotiated predictor");
+            if (exceptions>=130)
+            {
+                if (!Predict(body[..exceptions],samples)) throw new InvalidDataException("Invalid predictor bank");
+                body=body[exceptions..];
+            }
+            else if (exceptions==0x80)
+            {
+                if ((formats&2)==0) throw new InvalidDataException("Unnegotiated ternary bank");
+                samples.AsSpan().Fill((byte)basis);
+                ulong map=ReadUInt64LittleEndian(body[2..]);
+                int signs=10+BitOperations.PopCount(map), maskIndex=10, bit=0;
+                while (map!=0)
+                {
+                    int start=8*BitOperations.TrailingZeroCount(map);
+                    uint mask=body[maskIndex++];
+                    while (mask!=0)
+                    {
+                        int sign=(body[signs+bit/8]>>(bit&7))&1;
+                        samples[start+BitOperations.TrailingZeroCount(mask)]=(byte)(basis-1+2*sign);
+                        bit++;
+                        mask&=mask-1;
+                    }
+                    map&=map-1;
+                }
+                body=body[(signs+(bit+7)/8)..];
+            }
+            else
+            {
+                for (int j=0;j<samples.Length;j++)
+                {
+                    int bit=(body[2+j/8]>>(j%8))&1;
+                    samples[j]=unchecked((byte)(basis+(bit^(basis&1))));
+                }
+                body=body[66..];
+                for (int j=0;j<exceptions;j++)
+                {
+                    int index=body[0]+((body[1]&1)<<8);
+                    samples[index]=(byte)((body[1]&254)|(samples[index]&1));
+                    body=body[2..];
+                }
+            }
+            blocks[i]=new Block(first,samples,i==0 ? gap : 0,i==0 ? flags : (byte)8);
+            first+=Wire.Samples;
+        }
+        return blocks;
+    }
+}

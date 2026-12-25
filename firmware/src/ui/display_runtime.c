@@ -90,11 +90,17 @@ bool display_due(void)
             } else fallback(now,1);
         }
         if (probing) {
+            uint32_t before=DWT->CYCCNT;
             unsigned line=lcd_read_register(0x45,2);
             now=DWT->CYCCNT;
             display_stats.raw_scan=line;
-            if (!present_scan(c,now,(uint16_t)line)) fallback(now,2);
+            /* USB or acquisition can preempt this two-byte read. A
+             * delayed timestamp is not evidence that the panel jumped. */
+            bool delayed=now-before>60000u;
+            if (!present_observe(c,before+(now-before)/2,(uint16_t)line,delayed))
+                fallback(now,2);
             else if (!c->locked && (int32_t)(tick-probe_until)>=0) fallback(now,3);
+            else if (delayed || c->suspect) ++display_stats.scan_ignored;
         }
     }
     uint32_t skips;

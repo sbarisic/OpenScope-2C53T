@@ -2771,17 +2771,8 @@ void draw_scope_live_frame(void)
          * its background and markers are unchanged. Restore pixels from
          * the composited grid, never from a quantized screenshot. */
         uint8_t cur[4]={lo1,hi1,lo2,hi2};
-        unsigned first=band_bot,end=SCOPE_TOP;
-        for (unsigned i=0;i<4;i+=2) {
-            if (!(i?a2.on:a1.on)) continue;
-            uint8_t *old=previous[x]+i;
-            if (old[0]!=cur[i] || old[1]!=cur[i+1]) {
-                unsigned lo=old[0]<cur[i]?old[0]:cur[i];
-                unsigned hi=old[1]>cur[i+1]?old[1]:cur[i+1];
-                if (lo<first) first=lo;
-                if (hi+1>end) end=hi+1;
-            }
-        }
+        present_damage_t area=present_damage(previous[x],cur,a1.on,a2.on);
+        unsigned first=area.first,end=area.end;
         memcpy(previous[x],cur,sizeof cur);
         if (patch && shown_map) {
             /* Merge trail and live damage into one window per column,
@@ -2837,6 +2828,17 @@ void draw_scope_live_frame(void)
             nseg = 2;
         }
 
+#ifdef DISPLAY_PIPELINE
+        /* A popup already consumes the second window. Persistence can
+         * dirty the middle independently of the current trace bounds. */
+        if (patch && nseg==1 && !shown_map && area.gap_end &&
+            area.gap_first>SCOPE_TOP && area.gap_end<band_bot) {
+            seg_bot[0]=(uint16_t)area.gap_first;
+            seg_top[1]=(uint16_t)area.gap_end;
+            seg_bot[1]=band_bot;
+            nseg=2;
+        }
+#endif
         for (uint8_t sg = 0; sg < nseg; sg++) {
 #ifdef DISPLAY_PIPELINE
         if (patch) {

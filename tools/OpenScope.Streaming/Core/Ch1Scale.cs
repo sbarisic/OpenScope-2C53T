@@ -9,8 +9,9 @@ public readonly record struct Ch1Scale(int Range, double Zero)
         [0.4028, 0.7981, 1.9872, 3.927, 7.82, 19.92, 39.63, 78.55, 193.5, 384.2];
 
     public static int Count => MillivoltsPerCode.Length;
-    public double Millivolts(double code) => (code - Zero) * MillivoltsPerCode[Range];
-    public double Span(double codes) => codes * MillivoltsPerCode[Range];
+    public double? ReportedGain { get; init; }
+    public double Millivolts(double code) => Span(code-Zero);
+    public double Span(double codes) => codes * (ReportedGain ?? MillivoltsPerCode[Range]);
 
     public static string RangeLabel(int range)
     {
@@ -43,7 +44,7 @@ public readonly record struct Ch1Scale(int Range, double Zero)
         {
             var block = history[i];
             int take = Math.Min(block.Samples.Length, rate / 4 - n);
-            foreach (byte value in block.Samples.AsSpan(block.Samples.Length - take)) sum += value;
+            sum += TraceEnvelope.Sum(block.Samples.AsSpan(block.Samples.Length - take));
             n += take;
             if (n == rate / 4 || block.Gap != 0) break;
         }

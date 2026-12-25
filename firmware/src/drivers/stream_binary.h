@@ -1,0 +1,131 @@
+#pragma once
+#include <stdint.h>
+#include <string.h>
+
+/* Narrow signals often alternate between adjacent ADC codes. Keep every
+ * low bit and explicitly record any outlier. The group has room for six
+ * banks of 84 bytes apiece. A miss leaves the FPGA body untouched. */
+#define STR_PAIR_MAX 84u
+#define STR_GROUP_MAX 6u
+
+static inline uint32_t str_lanes(uint32_t x)
+{
+    return ((x & 0x01010101u) * 0x10204080u) >> 28;
+}
+
+/* For a cluster of three adjacent codes use a sparse plane of
+ * deviations from the center and one sign bit per deviation. The sum
+ * of absolute distances equals the number of changed low bits only
+ * when every sample is exactly center, center-1 or center+1. */
+static inline unsigned str_ternary(const uint8_t *samples, unsigned center, uint8_t *out)
+{
+    uint8_t signs[16];
+    unsigned bytes=10, changes=0, distance=0, sign=0;
+    memset(out+2,0,8);
+    for (unsigned i=0;i<512;i+=8) {
+        uint32_t a,b, ref=center*0x01010101u;
+        __builtin_memcpy(&a,samples+i,4);
+        __builtin_memcpy(&b,samples+i+4,4);
+        if (a==ref && b==ref) continue;
+#if defined(__ARM_FEATURE_SIMD32) && !defined(STREAM_TEST)
+        distance+=__USAD8(a,ref)+__USAD8(b,ref);
+#else
+        for (unsigned j=i;j<i+8;j++)
+            distance+=samples[j]>center ? samples[j]-center : center-samples[j];
+#endif
+        if (distance>128) return 0;
+        unsigned mask=str_lanes(a^ref) | (str_lanes(b^ref)<<4);
+        out[2+i/64]|=(uint8_t)(1u<<((i/8)&7));
+        out[bytes++]=(uint8_t)mask;
+        while (mask) {
+            unsigned j=i+__builtin_ctz(mask);
+            sign|=(samples[j]>center)<<(changes&7);
+            if (!(++changes&7)) {
+                signs[changes/8-1]=(uint8_t)sign;
+                sign=0;
+            }
+            mask&=mask-1;
+        }
+    }
+    if (changes!=distance) return 0;
+    if (changes&7) signs[changes/8]=(uint8_t)sign;
+    unsigned n=(changes+7)/8;
+    if (bytes+n>STR_PAIR_MAX) return 0;
+    out[0]=(uint8_t)center;
+    out[1]=0x80;
+    memcpy(out+bytes,signs,n);
+    return bytes+n;
+}
+
+/* Return the number of bytes written, or zero to retain the original.
+ * Read FPGA mode 1 only. Fast path: four small steps with no absolute
+ * escapes. A lookup returns four cumulative differences modulo 256. */
+static inline unsigned str_binary(const uint8_t *p, unsigned n,
+                                  uint8_t *samples, uint8_t *out, unsigned formats)
+{
+    if (n<129 || n>145 || (p[0]&3)!=3) return 0;
+    unsigned src=128, prev=0, sum=0;
+    for (unsigned i=0;i<128;i++) {
+        unsigned codes=p[i];
+#if defined(__ARM_FEATURE_SIMD32) && !defined(STREAM_TEST)
+        if (!(codes & (codes>>1) & 0x55)) {
+#define STR_BIN_DS(x) (((x)&3)==2 ? -1 : (int)((x)&3))
+#define STR_BIN_ACC(a,b,c,d) ((uint32_t)(uint8_t)(a) | ((uint32_t)(uint8_t)(a+b)<<8) | \
+            ((uint32_t)(uint8_t)(a+b+c)<<16) | ((uint32_t)(uint8_t)(a+b+c+d)<<24))
+#define STR_BIN_DELTA(x) STR_BIN_ACC(STR_BIN_DS(x),STR_BIN_DS((x)>>2),STR_BIN_DS((x)>>4),STR_BIN_DS((x)>>6))
+#define STR_BIN_ROW4(x) STR_BIN_DELTA(x),STR_BIN_DELTA(x+1),STR_BIN_DELTA(x+2),STR_BIN_DELTA(x+3)
+#define STR_BIN_ROW16(x) STR_BIN_ROW4(x),STR_BIN_ROW4(x+4),STR_BIN_ROW4(x+8),STR_BIN_ROW4(x+12)
+#define STR_BIN_ROW64(x) STR_BIN_ROW16(x),STR_BIN_ROW16(x+16),STR_BIN_ROW16(x+32),STR_BIN_ROW16(x+48)
+            static const uint32_t steps[]={STR_BIN_ROW64(0),STR_BIN_ROW64(64),STR_BIN_ROW64(128),STR_BIN_ROW64(192)};
+#undef STR_BIN_ROW64
+#undef STR_BIN_ROW16
+#undef STR_BIN_ROW4
+#undef STR_BIN_DELTA
+#undef STR_BIN_ACC
+#undef STR_BIN_DS
+            uint32_t four=__UADD8(steps[codes],prev*0x01010101u);
+            sum+=__USAD8(four,0);
+            __builtin_memcpy(samples+4*i,&four,4);
+            prev=four>>24;
+            continue;
+        }
+#endif
+        for (unsigned j=0;j<4;j++,codes>>=2) {
+            unsigned code=codes&3;
+            if (code==3) {
+                if (src==n) return 0;
+                prev=p[src++];
+            } else prev=(prev+(code==2 ? 255u : code))&255u;
+            sum+=prev;
+            samples[i*4+j]=(uint8_t)prev;
+        }
+    }
+    if (src!=n) return 0;
+    unsigned base=sum>>9, bytes=66;
+    /* A large fractional mean usually indicates dense alternation,
+     * where the one-bit plane is cheaper and faster. */
+    unsigned part=sum&511;
+    if ((formats&2) && (part<=102 || part>=410)) {
+        unsigned length=str_ternary(samples,(sum+256)>>9,out);
+        if (length) return length;
+    }
+    out[0]=(uint8_t)base;
+    for (unsigned i=0;i<512;i+=8) {
+        uint32_t a,b;
+        __builtin_memcpy(&a,samples+i,4);
+        __builtin_memcpy(&b,samples+i+4,4);
+        out[2+i/8]=(uint8_t)(str_lanes(a) | (str_lanes(b)<<4));
+#if defined(__ARM_FEATURE_SIMD32) && !defined(STREAM_TEST)
+        uint32_t ref=base*0x01010101u;
+        if (((__USUB8(a,ref)|__USUB8(b,ref)) & 0xfefefefeu)==0) continue;
+#endif
+        for (unsigned j=i;j<i+8;j++) {
+            if ((unsigned)samples[j]-base<=1) continue;
+            if (bytes==STR_PAIR_MAX) return 0;
+            out[bytes++]=(uint8_t)j;
+            out[bytes++]=(uint8_t)((j>>8) | (samples[j]&254));
+        }
+    }
+    out[1]=(uint8_t)((bytes-66)/2);
+    return bytes;
+}

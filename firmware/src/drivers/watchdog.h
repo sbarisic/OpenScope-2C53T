@@ -52,7 +52,10 @@ int health_register(const char *name, TaskHandle_t handle);
 /* Task check-in: call this periodically from each task's main loop */
 void health_checkin(int slot);
 
-/* Run one health check cycle: update HWMs, check deadlines, feed or starve WDT.
+/* Refresh diagnostic high water marks in display task context. */
+void health_sample_stacks(void);
+
+/* Run one health check cycle: check deadlines, feed or starve WDT.
  * Called from a timer callback or dedicated low-priority task. */
 void health_check(void);
 

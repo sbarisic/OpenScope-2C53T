@@ -319,12 +319,15 @@ void draw_settings_screen(void)
 #endif
             lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-32,th->background);
         font_draw_string_center(160,28,"USB STREAMING",th->text_primary,th->background,&font_large);
-        const char *status=stream_exit_delayed()?"Still stopping - waiting for FPGA":v.mode==STR_LIVE?"Connected":v.mode==STR_ERROR?"Stream error":"Waiting for PC";
+        const char *status=v.mode==STR_LOADING?"Loading streaming FPGA":
+            v.mode==STR_RESTORING?"Restoring instrument FPGA":
+            v.mode==STR_IMAGE_ERROR?"FPGA switch failed - OK to exit":
+            stream_exit_delayed()?"Still stopping - waiting for FPGA":v.mode==STR_LIVE?"Connected":v.mode==STR_ERROR?"Stream error":"Waiting for PC";
         font_draw_string_center(160,65,status,th->text_primary,th->background,&font_small);
         if (v.mode==STR_LIVE) {
             unsigned rate=(v.source==3?15000000u:STREAM_CLOCK)/v.divisor;
             if (v.source)
-                snprintf(line,sizeof line,"%s TEST    %u S/s",v.source==1?"FPGA":"MCU",rate);
+                snprintf(line,sizeof line,"%s TEST    %u S/s",v.source==6?"LAG":v.source==5?"TRI":v.source==4?"FPGA RUNS":v.source==1?"FPGA":"MCU",rate);
             else
                 snprintf(line,sizeof line,"CH1 %u S/s  Range %u  %s",rate,v.range,v.ac?"AC":"DC");
             font_draw_string_center(160,95,line,th->text_primary,th->background,&font_small);

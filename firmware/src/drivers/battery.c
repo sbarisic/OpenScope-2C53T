@@ -4,7 +4,7 @@
  * PB1 / ADC1 Channel 9 through a resistor divider on the PCB.
  *
  * Design:
- *   - battery_update() called once per second from timer callback
+ *   - battery_update() called once per second by the timer or streaming display task
  *   - Takes ONE ADC reading per call
  *   - Charging detection: 5 consecutive readings >4300mV = charging
  *   - Battery average: only non-charging readings, 16-sample window

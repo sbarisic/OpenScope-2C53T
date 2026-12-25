@@ -10,5 +10,8 @@ typedef struct {
 
 extern const fpga_payload_t fpga_payload;
 extern const char fpga_payload_name[];
+#ifdef STREAM_BITMAP
+extern const fpga_payload_t fpga_stream_payload;
+#endif
 
 #endif

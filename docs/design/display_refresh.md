@@ -1,6 +1,6 @@
 # Display refresh on the 2C53T streaming build
 
-Build with `make guest-stream CAN_LISTEN=1` from firmware after preparing the streaming FPGA image. Add `DISPLAY_PIPELINE=0` for the older display loop. The display work does not change the FPGA design or the factory calibration.
+Build with `make guest-stream CAN_LISTEN=1` from firmware after preparing both scope and streaming FPGA images. Add `DISPLAY_PIPELINE=0` for the older display loop. The display work does not change the FPGA design or the factory calibration.
 
 ## Controls
 
@@ -11,6 +11,32 @@ Build with `make guest-stream CAN_LISTEN=1` from firmware after preparing the st
 ## Timing and ownership
 
 The display task uses 4,000,000-cycle deadlines at 240 MHz. It probes MADCTL, COLMOD and GSCAN between frames. The median of eight plausible periods sets the scan clock. It follows scan phase, skips late starts and retries failed probes after three seconds on the timer. The pattern supports testing either column direction. Phase lock alone cannot establish the visible landscape scan direction or guarantee an intact image. Until the physical scan has been mapped, the guard is a frame-start estimate.
+
+A busy redraw can hide the scan counter rollover. During calibration,
+short intervals on a single sweep give the line time from accumulated
+cycles divided by total lines advanced. After a long redraw, subtract
+the signed change in scan position from the elapsed time. The remaining
+duration can cover one or two full sweeps. The 318–420 line acceptance
+range keeps those cases separate. A read interrupted for more than
+250 µs cannot supply a reliable timestamp and is skipped. The timer
+keeps pacing frames while waiting for eight consistent measurements.
+While locked, the presenter tolerates one isolated bad read. The
+`ignored` counter in `ui present` tracks these reads.
+
+In the two-channel time view, a column can have two separate changed
+regions. When there are at least 16 unchanged pixels between the regions,
+the display driver can skip the gap. Overlapping traces and overlays
+still need a combined repaint. A host test checks 100,000 randomized
+changes against the old and new trace extents.
+
+In short runs with both inputs open at 125 MS/s (timebase 04), this
+reduced LCD writes from 17,498 to 2,449 pixels per frame. The observed
+display rate rose from 42.9 to 59.1 frames/s. Capture commits went from
+193 to 150/s in those windows. The earlier run changed sync modes and
+the later one stayed locked, so these numbers include scheduler effects.
+At 1.25 MS/s the display was already near 59 frames/s and writes fell from
+10,226 to 2,079 pixels per frame. These results depend on trace spacing
+and activity. They do not predict the cost of dense overlapping signals.
 
 DMA2 channel 1 sends eligible RGB565 runs of 56 to 320 contiguous pixels. In mixed mode, vertical columns use a combined CPU and shadow loop. The waterfall streams indexed rows using a prequantized screenshot palette. Two 320-pixel strips cost 1,280 bytes. The next bus operation drains a pending strip with a bounded poll. A failed transfer reissues the entire window on the CPU and latches CPU mode until reboot. Small patches and fills keep the CPU path. The indexed shadow follows completed transfers. The power overlay takes ownership after outstanding work retires.
 

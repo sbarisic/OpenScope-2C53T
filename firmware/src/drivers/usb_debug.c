@@ -86,6 +86,35 @@
 
 static usbd_core_type usb_core_dev;
 
+#if defined(CH1_STREAM) && !defined(EMULATOR_BUILD) && !DEBUG_SHELL_RTT_ONLY
+#define CDC_COMPLETION_WAKE 1
+/* Instrument snapshots use the shell task, never the continuous stream
+ * queue. Only the owner of the wait consumes this task notification. */
+static TaskHandle_t volatile cdc_task;
+enum { CDC_WAIT_NONE, CDC_WAIT_IN, CDC_WAIT_OUT };
+static volatile uint8_t cdc_wait;
+
+static bool cdc_ready(const cdc_struct_type *cdc, uint8_t direction)
+{
+    return direction == CDC_WAIT_IN ? cdc->g_tx_completed : cdc->g_rx_completed;
+}
+
+static void cdc_wait_for(const cdc_struct_type *cdc, uint8_t direction, TickType_t limit)
+{
+    /* IRQ priority 6 is below the syscall ceiling. Publish the wait and
+     * recheck the vendor flag atomically so a completion cannot be missed.
+     * On timeout the caller checks the flag again as in the polling path. */
+    taskENTER_CRITICAL();
+    bool pending = !cdc_ready(cdc,direction);
+    if (pending) cdc_wait=direction;
+    taskEXIT_CRITICAL();
+    if (pending) {
+        ulTaskNotifyTake(pdTRUE,limit);
+        cdc_wait=CDC_WAIT_NONE;
+    }
+}
+#endif
+
 /* Lost CDC OUT completions the shell task recovered (usb_rx_recover_lost_completion).
  * Stays 0 while the flag-clear fix in usb_conf.h holds; printed by `status`. */
 static uint32_t usb_rx_lost_completions;
@@ -126,6 +155,17 @@ void USBFS_L_CAN1_RX0_IRQHandler(void)
     /* Pump after the vendor handler has acknowledged both directions
      * of EPT1. Never clear TXTC/RXTC manually here (usb_ept_flags.h). */
     stream_usb_irq();
+#endif
+#ifdef CDC_COMPLETION_WAKE
+    if (cdc_wait && usb_core_dev.class_handler) {
+        const cdc_struct_type *cdc=usb_core_dev.class_handler->pdata;
+        if (cdc && cdc_ready(cdc,cdc_wait)) {
+            BaseType_t wake=pdFALSE;
+            cdc_wait=CDC_WAIT_NONE;
+            vTaskNotifyGiveFromISR(cdc_task,&wake);
+            portYIELD_FROM_ISR(wake);
+        }
+    }
 #endif
 }
 
@@ -379,8 +419,14 @@ static void cdc_send_bytes(const uint8_t *data, uint16_t len)
         /* Wait for previous TX to complete (with timeout) */
         uint32_t timeout = 1000;
         while (!pcdc->g_tx_completed && --timeout) {
-            if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING)
-                vTaskDelay(1);
+            if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+#ifdef CDC_COMPLETION_WAKE
+                if (xTaskGetCurrentTaskHandle()==cdc_task)
+                    cdc_wait_for(pcdc,CDC_WAIT_IN,1);
+                else
+#endif
+                    vTaskDelay(1);
+            }
         }
         if (!timeout) {
             usb_tx_stalled(pcdc);
@@ -2839,7 +2885,7 @@ static void cmd_fpga_postedge(const char *args)
     }
     usb_debug_printf("acq poll start %u ms after a handover (%s, rate idx 0x%02X)\r\n",
                      (unsigned)fpga_acq_post_edge_get(),
-                     fpga_acq_post_edge_is_override() ? "override" : "derived: fill + 100 ms",
+                     fpga_acq_post_edge_is_override() ? "override" : "derived from timebase",
                      fpga_acq_rate_idx_get());
 }
 
@@ -2854,7 +2900,7 @@ static void cmd_fpga_pollgap(const char *args)
     }
     usb_debug_printf("acq poll gap %u ms; poll starts %u ms after a handover (%s); last handover after %lu poll reads, %lu total\r\n",
                      (unsigned)fpga_acq_poll_gap_get(), (unsigned)fpga_acq_post_edge_get(),
-                     fpga_acq_post_edge_is_override() ? "override" : "derived: fill + 100 ms",
+                     fpga_acq_post_edge_is_override() ? "override" : "derived from timebase",
                      (unsigned long)fpga.acq_polls_last, (unsigned long)fpga.acq_poll_reads);
 }
 
@@ -6225,8 +6271,8 @@ static void cmd_ui_present(const char *args)
         c.locked?"scan":"timer",(unsigned long)c.period,c.lines,c.line,c.good,c.divisor,
         display_quality,display_trace,display_pattern,display_no_dma,display_reverse);
 #define DS(n) (unsigned long)d->n
-    usb_debug_printf("madctl=%u colmod=%u rawline=%u fail=%u jitter_us=%lu timer_only=%u force_dma=%u releases=%lu\r\n",
-        d->madctl,d->colmod,d->raw_scan,d->fail_reason,(unsigned long)c.jitter/240,display_timer_only,display_force_dma,DS(releases));
+    usb_debug_printf("madctl=%u colmod=%u rawline=%u fail=%u jitter_us=%lu timer_only=%u force_dma=%u releases=%lu ignored=%lu\r\n",
+        d->madctl,d->colmod,d->raw_scan,d->fail_reason,(unsigned long)c.jitter/240,display_timer_only,display_force_dma,DS(releases),DS(scan_ignored));
     usb_debug_printf("tick=%lu slots=%lu frames=%lu late=%lu skipped=%lu resets=%lu probe_err=%lu px=%lu win=%lu\r\n",
         (unsigned long)xTaskGetTickCount(),DS(slots),DS(frames),DS(late),DS(skipped),
         DS(lost_sync),DS(scan_fails),DS(pixels),DS(windows));
@@ -8791,7 +8837,7 @@ static const shell_cmd_t shell_cmds[] = {
     CMD_V("settings", cmd_settings, SC_EXACT,
           "settings                        Persistence status: bound, load result, writes, failures\r\n"),
     CMD_A("fpga postedge", cmd_fpga_postedge, 0,
-          "fpga postedge [ms]              Poll start after a handover, ms (EXP-54; derived fill + 100)\r\n"),
+          "fpga postedge [ms]              Poll start after a handover, ms (0 derives from timebase)\r\n"),
     CMD_A("fpga scope hpos", cmd_fpga_scope_hpos, 0,
           "fpga scope hpos [column]        Screen column of the trigger point (default 160)\r\n"),
     CMD_A("fpga scope coupling", cmd_fpga_scope_coupling, 0,
@@ -8817,7 +8863,7 @@ static const shell_cmd_t shell_cmds[] = {
     CMD_A("fpga edgefilter", cmd_fpga_edgefilter, 0,
           "fpga edgefilter [on|off]        MCU trigger edge filter: keep Rising/Falling records (default on)\r\n"),
     CMD_A("fpga pollgap", cmd_fpga_pollgap, 0,
-          "fpga pollgap [ms]               Poll cadence after the poll start (EXP-54; default 30)\r\n"),
+          "fpga pollgap [ms]               Poll cadence after the poll start (1..1000 ms)\r\n"),
     CMD_A("fpga autolive", cmd_fpga_autolive, 0,
           "fpga autolive [on|off]          AUTO: show every untriggered read (EXP-72)\r\n"),
     CMD_A("fpga autoseek", cmd_fpga_autoseek, 0,
@@ -9163,11 +9209,26 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
     uint8_t *s2 = shell_bus_scratch + FPGA_ADC_BUF_SIZE;
     uint32_t g0 = 0, g1 = 1;
     bool ordered = false;
+#ifdef FPGA_FAST_SNAPSHOTS
+    static uint32_t previous;
+    uint8_t captured_rate=0, captured_range[2]={0};
+#endif
 
     if (current_mode != MODE_OSCILLOSCOPE)
         return ESP_WAVE_WRONG_MODE;
     if (!fpga_data_ready())
         return ESP_WAVE_NO_DATA;
+#ifdef FPGA_FAST_SNAPSHOTS
+    /* Give a just-requested duplicate up to two ticks to advance before
+     * spending another 1-2 KB of USB bandwidth. STOP still returns its
+     * held frame and a single request incurs no extra wait. */
+    if (fpga_acq_snapshot_request(mask==ESP_WAVE_MASK_ALL)) {
+        for (unsigned i=0;i<2 && previous==fpga_acq_frame_generation();i++)
+            vTaskDelay(1);
+        if (current_mode != MODE_OSCILLOSCOPE) return ESP_WAVE_WRONG_MODE;
+        if (!fpga_data_ready()) return ESP_WAVE_NO_DATA;
+    }
+#endif
     c1 = fpga_get_ch1_buf();
     c2 = fpga_get_ch2_buf();
     if (!c1 || !c2)
@@ -9186,6 +9247,11 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
         if (mask & ESP_WAVE_MASK_CH2)
             for (uint32_t i = 0; i < FPGA_ADC_BUF_SIZE; i++) s2[i] = c2[i];
         ordered = fpga_acq_record_time_ordered();   /* published inside the same seqlock */
+#ifdef FPGA_FAST_SNAPSHOTS
+        captured_rate=fpga_acq_frame_rate();
+        captured_range[0]=fpga_acq_frame_range(0);
+        captured_range[1]=fpga_acq_frame_range(1);
+#endif
         g1 = fpga_acq_frame_generation();
         if (g1 == g0)
             break;
@@ -9195,13 +9261,18 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
         return ESP_WAVE_BUSY;
 
     const scope_state_t *ss = scope_state_get();
-    const uint8_t code = fpga_acq_rate_idx_get();   /* what the FPGA samples at */
+#ifdef FPGA_FAST_SNAPSHOTS
+    previous=g0;
+    const uint8_t code=captured_rate;
+#else
+    const uint8_t code = fpga_acq_rate_idx_get();
+#endif
 
     w->frame_id           = g0;
     w->timebase_idx       = code;
     /* Same rule as fft_live_rate_in_force(): a rate is claimed only when the
      * display and the hardware agree on the code (the 2026-08-19 divergence). */
-    w->timebase_disagrees = (code != ss->timebase_idx);
+    w->timebase_disagrees = (code != ss->timebase_idx || code != fpga_acq_rate_idx_get());
     w->timebase_tier      = (uint8_t)scope_timebase_get_tier(code);
     w->sample_rate_hz     = round_u32(scope_timebase_sample_rate(code));
     w->time_ordered       = ordered;
@@ -9210,7 +9281,11 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
     w->head_skip          = SCOPE_RECORD_HEAD_SKIP;
     for (uint8_t c = 0; c < 2; c++) {
         const uint8_t ch = (uint8_t)(c + 1u);
+#ifdef FPGA_FAST_SNAPSHOTS
+        const uint8_t r = captured_range[c];
+#else
         const uint8_t r = c ? ss->ch2.vdiv_idx : ss->ch1.vdiv_idx;
+#endif
         if (!(mask & (1u << c)))
             continue;
         w->ch[c].samples    = c ? s2 : s1;
@@ -9317,6 +9392,9 @@ static void vUsbDebugTask(void *pvParameters)
 {
     (void)pvParameters;
 
+#ifdef CDC_COMPLETION_WAKE
+    cdc_task=xTaskGetCurrentTaskHandle();
+#endif
     dbg_shell_entered = 0xA5A5A5A5u;
 
     /* Become visible to the host only now that the USB IRQ can be serviced
@@ -9515,6 +9593,16 @@ static void vUsbDebugTask(void *pvParameters)
         }
 
         if (!did_work) {
+#ifdef CDC_COMPLETION_WAKE
+            /* Retain the timed poll for the firmware loader, aborted image
+             * drain and enumeration. Streaming has its own IRQ pump. */
+            if (usb_banner_sent && !fw_loader_active() && !fwl_discard &&
+                !stream_active() && usb_debug_connected() &&
+                usb_core_dev.class_handler && usb_core_dev.class_handler->pdata) {
+                cdc_wait_for(usb_core_dev.class_handler->pdata,CDC_WAIT_OUT,pdMS_TO_TICKS(10));
+                continue;
+            }
+#endif
             vTaskDelay(pdMS_TO_TICKS(10));
         }
     }

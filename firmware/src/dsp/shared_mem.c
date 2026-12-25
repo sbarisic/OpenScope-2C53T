@@ -27,6 +27,7 @@ static const char *const owner_names[SHMEM_OWNER_COUNT] = {
     "CAN",
     "Time traces",
     "Settings app",
+    "USB streaming",
 };
 
 /* RAM needs per owner */
@@ -43,6 +44,7 @@ static const uint32_t owner_needs[SHMEM_OWNER_COUNT] = {
     SHMEM_POOL_SIZE,
     SHMEM_NEED_TRACE,
     APP_RAM,
+    SHMEM_POOL_SIZE,
 };
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -55,6 +57,9 @@ uint8_t *shared_mem_acquire(shmem_owner_t owner)
         owner_needs[owner] > sizeof pool) return NULL;
     /* The CAN receiver writes asynchronously from DMA, including while
      * a redraw is pending. Other users must never evict it. */
+    if (current_owner==SHMEM_OWNER_STREAM && owner!=SHMEM_OWNER_STREAM) return NULL;
+    if (owner==SHMEM_OWNER_STREAM && current_owner!=SHMEM_OWNER_NONE && current_owner!=owner)
+        return NULL;
     if (current_owner==SHMEM_OWNER_CAN && owner!=SHMEM_OWNER_CAN) return NULL;
     if (current_owner == SHMEM_OWNER_APP && owner != SHMEM_OWNER_APP) return NULL;
     if (owner == SHMEM_OWNER_APP && current_owner != SHMEM_OWNER_NONE &&
@@ -70,13 +75,19 @@ uint8_t *shared_mem_acquire(shmem_owner_t owner)
 
 void shared_mem_release(void)
 {
-    if (current_owner != SHMEM_OWNER_CAN && current_owner != SHMEM_OWNER_APP)
+    if (current_owner != SHMEM_OWNER_CAN && current_owner != SHMEM_OWNER_APP &&
+        current_owner != SHMEM_OWNER_STREAM)
         current_owner = SHMEM_OWNER_NONE;
 }
 
 void shared_mem_release_app(void)
 {
     if (current_owner == SHMEM_OWNER_APP) current_owner = SHMEM_OWNER_NONE;
+}
+
+void shared_mem_release_stream(void)
+{
+    if (current_owner==SHMEM_OWNER_STREAM) current_owner=SHMEM_OWNER_NONE;
 }
 
 void shared_mem_release_can(void)

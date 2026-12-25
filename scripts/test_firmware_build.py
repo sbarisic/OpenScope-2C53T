@@ -18,7 +18,7 @@ compiler over `firmware/src`.** Two holes were demonstrated, not theorised:
      reintroduce the same hazard -- see ISOLATED BUILD DIRECTORIES below.
 
 This suite builds the application, guest and diagnostic images from clean.
-The streaming guest needs fpga/out/scope.fs. Set REQUIRE_STREAM=1 to require it.
+The streaming guest needs fpga/out/scope.fs and fpga/out/streaming.fs. Set REQUIRE_STREAM=1 to require it.
 
 WHAT IT CHECKS
 --------------
@@ -155,6 +155,7 @@ class BuildResult:
 
 
 STREAM_FS = REPO / "fpga/out/scope.fs"
+BITMAP_FS = REPO / "fpga/out/streaming.fs"
 CHECK_STREAM = STREAM_FS.exists() or os.environ.get("REQUIRE_STREAM") == "1"
 
 BUILDS = (
@@ -186,7 +187,7 @@ BUILDS = (
 
 if CHECK_STREAM:
     BUILDS += (BuildSpec("stream", FIRMWARE, ["make", "guest-stream", "CAN_LISTEN=1"],
-                         "build-gate-stream", "firmware.bin", [AT32_LIB, FREERTOS, STREAM_FS]),)
+                         "build-gate-stream", "firmware.bin", [AT32_LIB, FREERTOS, STREAM_FS, BITMAP_FS]),)
 
 # ---------------------------------------------------------------------------
 # Warning ratchet
@@ -397,7 +398,7 @@ class FirmwareBuildTests(unittest.TestCase):
         for name, kind in (("app", "stock"), ("guest", "stock"), ("emu", "none"),
                            ("debugclk", "debugclk"), ("stream", "stream")):
             if name == "stream" and not CHECK_STREAM:
-                print("guest-stream unverified: build fpga/out/scope.fs or set REQUIRE_STREAM=1")
+                print("guest-stream unverified: build both FPGA images or set REQUIRE_STREAM=1")
                 continue
             with self.subTest(target=name):
                 spec = self._assert_builds(name).spec

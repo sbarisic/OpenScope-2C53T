@@ -17,7 +17,8 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
     public volatile bool Running;
     public volatile float Volume = 0.25f;
     public long Received, Missing, Bad, PatternErrors;
-    public volatile int Throughput;
+    public volatile int Throughput, DataBytesPerSecond;
+    public long DataBytes, GroupedBlocks, RepeatBlocks, StepBlocks, SlopeBlocks, RepackedBlocks;
     public volatile bool TraceEnabled = true, AudioEnabled = true;
     public double Rate => (double)Wire.Clock / divisor * (source == 3 ? 1.2 : 1);
     public byte Divisor => divisor;
@@ -85,7 +86,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
 
     void Publish(Block block)
     {
-        if (source != 0 && !Wire.PatternMatches(block)) Interlocked.Increment(ref PatternErrors);
+        if (source != 0 && !Wire.PatternMatches(block, source)) Interlocked.Increment(ref PatternErrors);
         lock (Gate)
         {
             next = block.End;
@@ -150,15 +151,19 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
         WriterFailed = false;
         Monitor = null;
         Received = Missing = Bad = PatternErrors = 0;
-        Throughput = 0;
+        Throughput = DataBytesPerSecond = 0;
+        DataBytes = GroupedBlocks = RepeatBlocks = StepBlocks = SlopeBlocks = RepackedBlocks = 0;
         IDisposable? sound = null;
         bool started = false, end = false;
-        long measuredAt = 0, measuredSamples = 0;
+        long measuredAt = 0, measuredSamples = 0, measuredBytes = 0;
         long last = Environment.TickCount64, ping = last;
-        byte probe = 2, codecs = 1;
+        byte probe = 2, codecs = 1, groupFormats = 1;
+        bool tryGroups = source == 0, grouped = false;
+        bool WantGroups() => tryGroups && divisor is 2 or >=5 and <=11;
         void Send(byte cmd)
         {
-            var bytes = Wire.Request(cmd, id, range, coupling, source, started ? Version : probe, divisor, codecs);
+            var bytes = Wire.Request(cmd, id, range, coupling, source, started ? Version : probe, divisor, codecs,
+                started ? grouped : WantGroups(), groupFormats);
             port.Write(bytes, 0, bytes.Length);
         }
         void Handle(byte cmd, byte[] p)
@@ -166,6 +171,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
             if (end) return;
             if (cmd == 0x82)
             {
+                if (!started && probe==2 && WantGroups()) { tryGroups=false; Send(Wire.Caps); return; }
                 if (!started && probe == 2) { probe = 1; Send(Wire.Caps); return; }
                 if (p[0] == 8) throw new IOException("Previous session still active");
                 Status = $"Scope rejected request ({p[0]})";
@@ -174,13 +180,31 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
             }
             if (cmd == Wire.Capabilities && !started)
             {
+                // A failed or changing image deliberately omits the fast
+                // divisors. Report that state before checking the rate.
+                if (p[1] == 0) { Status = "Select USB Streaming on the scope"; end = true; return; }
+                if (p[1] == 6) { Status = "FPGA switch failed. Exit streaming and retry."; end = true; return; }
+                if (p[1] is 4 or 5) throw new IOException("Switching FPGA image");
                 BuildToken = p[0] == 2 && p.Length >= 19 ? ReadUInt32LittleEndian(p.AsSpan(p.Length-4)) : 0;
+                // Auto is keyed by the newly connected firmware. A change
+                // can move into or out of a grouped capability reply. Ask
+                // for the selected rate before interpreting the extra byte.
+                byte requested = divisor;
                 if (AutoDivisor != null) divisor = AutoDivisor(BuildToken);
+                if (probe == 2 && p[0] == 2 && divisor!=requested)
+                {
+                    Send(Wire.Caps);
+                    return;
+                }
                 bool legacy = p[0] == 1 && p.Length == 12 && divisor == 50 &&
                     ReadUInt32LittleEndian(p.AsSpan(4)) == Wire.Rate;
-                bool native = p[0] == 2 && p.Length >= 19 && p.Length == 18 + p[13] &&
+                grouped = WantGroups() && divisor==requested && p[0]==2 &&
+                    p.Length==68 && p[13]==49 && p[12]==255 &&
+                    (divisor==2 ? p[63] is 1 or 3 : p[63]==4);
+                if (grouped) groupFormats=p[63];
+                bool native = p[0] == 2 && p.Length >= 19 && p.Length == (grouped ? 19 : 18) + p[13] &&
                     ReadUInt32LittleEndian(p.AsSpan(4)) == Wire.Clock && (p[12] & 1) != 0 &&
-                    divisor is >= 12 and <= 50 && p.AsSpan(14,p[13]).Contains(divisor);
+                    divisor is >= 2 and <= 50 && p.AsSpan(14,p[13]).Contains(divisor);
                 if ((!legacy && !native) || p[2] != 1 ||
                     ReadUInt16LittleEndian(p.AsSpan(8)) != 512 || (p[3] & 1 << coupling) == 0 ||
                     (ReadUInt16LittleEndian(p.AsSpan(10)) & 1 << range) == 0)
@@ -189,10 +213,17 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                     end = true;
                     return;
                 }
-                if (p[1] == 0) { Status = "Select USB Streaming on the scope"; end = true; return; }
+                if (divisor == 2 && (!native || (p[12] & 127) != 127))
+                { Status = "6.25 MS/s requires the sparse mask codec"; end = true; return; }
+                if (source == 4 && (!native || (p[12] & 2) == 0 || !p.AsSpan(14,p[13]).Contains((byte)5)))
+                { Status = "FPGA runs test requires the extended streaming image"; end = true; return; }
+                if (source == 5 && (!native || (p[12] & 15) != 15))
+                { Status = "Triangle test requires FPGA prediction"; end = true; return; }
+                if (source == 6 && (!native || (p[12] & 63) != 63))
+                { Status = "Packed ramp requires lag compression"; end = true; return; }
                 Version = p[0];
                 UpdateAudio();
-                if (native) codecs = (byte)(p[12] & 3);
+                if (native) codecs = p[12];
                 started = true;
                 Send(Wire.Start);
             }
@@ -203,7 +234,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
             else if (cmd == Wire.State && started && ReadUInt32LittleEndian(p.AsSpan(4)) == id)
             {
                 if (p[0] != Version || ReadUInt32LittleEndian(p.AsSpan(8)) != id ||
-                    (Version == 1 ? p.Length != 44 : p.Length != 50 ||
+                    (Version == 1 ? p.Length != 44 : p.Length != (grouped ? 51 : 50) || (grouped && p[50]!=groupFormats) ||
                      ReadUInt32LittleEndian(p.AsSpan(44)) != Wire.Clock || p[48] != divisor || p[49] != codecs))
                     throw new InvalidDataException("Session or rate mismatch");
                 SourceLoss = ReadInt64LittleEndian(p.AsSpan(24));
@@ -245,18 +276,46 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                 }
                 if (Version == 2 && !token.IsCancellationRequested) Send(Wire.Stats);
             }
-            else if (cmd == Wire.Data && Running)
+            else if (cmd is Wire.Data or Wire.Compact or Wire.Group && Running)
             {
-                if (p[0] != Version || (p[1] & 8) != 0 && codecs != 3)
-                    throw new InvalidDataException("Unnegotiated DATA");
-                if (timeline.Accept(p) is not Block b) return;
+                if (cmd==Wire.Group)
+                {
+                    if (!grouped) throw new InvalidDataException("Unnegotiated group");
+                    var blocks=timeline.AcceptGroup(p,groupFormats);
+                    if (blocks.Length==0) return;
+                    foreach (var block in blocks) Publish(block);
+                    GroupedBlocks+=blocks.Length;
+                }
+                else
+                {
+                    bool compact = cmd == Wire.Compact;
+                    if ((compact && p[4] >> 4 == 15 && (codecs&128)==0) ||
+                        (compact && (p[4]&128)!=0 && (codecs&64)==0) ||
+                        (compact && p[4] >> 4 == 7 && (codecs & 32) == 0) ||
+                        (compact && (p[4] & 0x40) != 0 && (codecs & 16) == 0) ||
+                        (compact && (p[4] & 0x30) != 0 && (codecs & 8) == 0) ||
+                        compact != ((codecs & 4) != 0) || (!compact && p[0] != Version) ||
+                        ((p[compact ? 4 : 1] & 8) != 0 && (codecs & 2) == 0))
+                        throw new InvalidDataException("Unnegotiated DATA");
+                    if (timeline.Accept(p, compact) is not Block b) return;
+                    if ((b.Flags & 8) != 0)
+                    {
+                        if ((b.Flags & 64) != 0) RepackedBlocks++;
+                        else if ((b.Flags & 32) != 0) SlopeBlocks++;
+                        else if ((b.Flags & 16) != 0) StepBlocks++;
+                        else RepeatBlocks++;
+                    }
+                    Publish(b);
+                }
                 last = Environment.TickCount64;
-                Publish(b);
+                DataBytes += p.Length + 5;
                 if (last - measuredAt >= 1000)
                 {
                     Throughput = (int)((Received - measuredSamples) * 1000 / (last - measuredAt));
+                    DataBytesPerSecond = (int)((DataBytes - measuredBytes) * 1000 / (last - measuredAt));
                     measuredAt = last;
                     measuredSamples = Received;
+                    measuredBytes = DataBytes;
                 }
             }
         }

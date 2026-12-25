@@ -1,7 +1,7 @@
 # OpenScope Remote Protocol — design spec
 
 The experimental [continuous CH1 extension](ch1_streaming.md#usb-wire-contract)
-uses commands 0x30–0x33 and replies 0xA0–0xA2 on the streaming guest.
+uses commands 0x30–0x33 and 0x35 with replies 0xA0–0xA2 and 0xA4–0xA6.
 The [USB updater](ch1_streaming.md#subsequent-usb-updates) uses 0x34/0xA3
 to request the shell when streaming is idle.
 The following describes the existing snapshot protocol.
@@ -490,10 +490,19 @@ Where the implementation departs from, or sharpens, the design above:
 | `WAVEFORM_FRAME` header | 12 B, `u16 reserved` | 24 B: `reserved` is `header_len`; appended `u32 sample_rate_hz`, `u32 uv_per_div`, `u16 counts_per_div`, `u16 head_skip` (`esp_comm.h`) | the host must not guess the scale: the rate and gain are the bench-measured tables (`scope_timebase.c`, `scope_cal.c`), 0 where none exists; `header_len` lets fields be appended without a major bump |
 | `WAVEFORM_FRAME` flags | bit0 calibrated | bit0 calibrated (always 0), bit1/bit2 rate/volts MEASURED, bit3 synthetic (never set), bit4/bit5 PROVISIONAL, bit6 time-ordered (trigger at 512), bit7 display/hardware timebase disagree (rate withheld) | flags are derived by the encoder from the tiers, never copied from the provider; a number its tier disowns is zeroed |
 | Synthetic data | `synthetic` flag if ever sent | never sent: `NO_CAPTURE_DATA` when `fpga_data_ready()` is false, when no record was ever committed (generation 0), or when the provider marks the record synthetic | a flag the host might ignore is weaker than a refusal (§2.3) |
-| `GET_WAVEFORM` coherence | — | `spi3 frame`'s generation bracket: CH1+CH2 copied into the shell scratch under one unchanged even `fpga_acq_frame_generation()`; `frame_id` is that generation | RAM-only, acquisition never parked; one request = one capture on both channels; no new static RAM (+4 B bss) |
-| `timebase_idx` | `scope_state` index | the reg 0x01 code in force (`fpga_acq_rate_idx_get()`); rate withheld when the display disagrees | the samples were taken at the hardware's code (the 2026-08-19 divergence) |
+| `GET_WAVEFORM` coherence | — | `spi3 frame`'s generation bracket: CH1+CH2 copied into the shell scratch under one unchanged even `fpga_acq_frame_generation()`; `frame_id` is that generation | RAM-only copy, acquisition never parked. Both channels in a request share a capture ID. |
+| `timebase_idx` | `scope_state` index | reg 0x01 code at commit in the streaming build with the display pipeline. Other builds report it at request time. Rate withheld if display or hardware differs | the samples were taken at the hardware's code (the 2026-08-19 divergence) |
 | `GET_WAVEFORM` gates | — | `UNSUPPORTED_IN_MODE` outside scope mode; `NOT_READY` if no tear-free copy in 8 tries; `BAD_ARG` for mask 0 or bits above CH2; all channels validated before the first byte | the buffers are not live outside scope mode; never CH1 followed by a NAK |
 | Version | `"0.2.0-dev"` | the build string | the constant was stale |
+
+With `FPGA_FAST_SNAPSHOTS`, the provider reads the timebase and both
+range indices under the same generation check as the samples. In the
+normal time view at 12.5 MS/s or faster, consecutive requests less than
+32 ms apart shorten the FPGA readiness poll to 2 ms for one channel or
+3 ms for a pair. This expires 32 ms after the last request. Explicit
+nondefault poll gaps, post-edge overrides and long trigger delays keep
+their existing timing. The provider can wait up to two RTOS ticks for
+a duplicate to advance. A stopped scope keeps sending its held record.
 
 Transport health (issue #39): the Artery CDC class ignores `SET_CONTROL_LINE_STATE`, so a
 wrapped setup handler records DTR. After the host drops DTR (1 → 0: it closed the port) output

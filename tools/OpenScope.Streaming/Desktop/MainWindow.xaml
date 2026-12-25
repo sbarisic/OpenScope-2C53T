@@ -43,13 +43,25 @@
    </Grid.ColumnDefinitions>
    <StackPanel><TextBlock Text="FNIRSI 2C53T"/><ComboBox Name="Devices"/></StackPanel>
    <Button Grid.Column="1" Name="Scan" Click="Refresh" VerticalAlignment="Bottom" Margin="8,0,18,0" Content="Scan"/>
-   <StackPanel Grid.Column="2" Margin="0,0,12,0"><TextBlock Text="CH1 scale · 1×"/><ComboBox Name="Ranges" ToolTip="Voltage per vertical division at the CH1 connector. Smaller values give more sensitivity. ≈ marks provisional scales. Disconnect to change."/></StackPanel>
-   <StackPanel Grid.Column="3" Margin="0,0,12,0"><TextBlock Text="Coupling"/><ComboBox Name="Coupling" SelectedIndex="1"><ComboBoxItem>DC</ComboBoxItem><ComboBoxItem>AC</ComboBoxItem></ComboBox></StackPanel>
-   <StackPanel Grid.Column="4" Margin="0,0,12,0"><TextBlock Text="Source"/><ComboBox Name="Source" SelectedIndex="0"><ComboBoxItem>Analog input</ComboBoxItem><ComboBoxItem>FPGA test</ComboBoxItem><ComboBoxItem>MCU test</ComboBoxItem><ComboBoxItem>MCU +20%</ComboBoxItem></ComboBox></StackPanel>
+   <StackPanel Name="RangeGroup" Grid.Column="2" Margin="0,0,12,0"><TextBlock Text="CH1 scale · 1×"/><ComboBox Name="Ranges" ToolTip="Voltage per vertical division at the CH1 connector. Smaller values give more sensitivity. ≈ marks provisional scales. Disconnect to change."/></StackPanel>
+   <StackPanel Name="CouplingGroup" Grid.Column="3" Margin="0,0,12,0"><TextBlock Text="Coupling"/><ComboBox Name="Coupling" SelectedIndex="1"><ComboBoxItem>DC</ComboBoxItem><ComboBoxItem>AC</ComboBoxItem></ComboBox></StackPanel>
+   <StackPanel Name="SnapshotOptions" Grid.Column="2" Grid.ColumnSpan="2" Margin="0,0,12,0" Visibility="Collapsed">
+    <TextBlock Text="Snapshot view"/>
+    <ComboBox Name="SnapshotZoom" SelectedIndex="0" ToolTip="Zoom around the record center or fold one stable waveform by phase. Folding uses only the measured points in one record. Aliases can appear stable.">
+     <ComboBoxItem>Full record</ComboBoxItem>
+     <ComboBoxItem>2x  /  512 samples</ComboBoxItem>
+     <ComboBoxItem>4x  /  256 samples</ComboBoxItem>
+     <ComboBoxItem>8x  /  128 samples</ComboBoxItem>
+     <ComboBoxItem>16x  /  64 samples</ComboBoxItem>
+     <ComboBoxItem>32x  /  32 samples</ComboBoxItem>
+     <ComboBoxItem>Fold one cycle</ComboBoxItem>
+    </ComboBox>
+   </StackPanel>
+   <StackPanel Grid.Column="4" Margin="0,0,12,0"><TextBlock Text="Source"/><ComboBox Name="Source" SelectedIndex="0"><ComboBoxItem>Analog input</ComboBoxItem><ComboBoxItem>FPGA test</ComboBoxItem><ComboBoxItem>MCU test</ComboBoxItem><ComboBoxItem>MCU +20%</ComboBoxItem><ComboBoxItem>FPGA runs</ComboBoxItem><ComboBoxItem>FPGA triangle</ComboBoxItem><ComboBoxItem>Packed ramp</ComboBoxItem><ComboBoxItem>Scope CH1</ComboBoxItem><ComboBoxItem>Scope CH2</ComboBoxItem><ComboBoxItem>CH1 + CH2</ComboBoxItem></ComboBox></StackPanel>
    <Button Grid.Column="5" Name="Connect" Content="Connect" VerticalAlignment="Bottom" Foreground="#072721" Background="#70E1C5" Click="ToggleLink"/>
   </Grid>
   <StackPanel Grid.Row="2" Margin="0,0,0,14">
-   <DockPanel>
+   <DockPanel Name="StreamingOptions">
     <Button Name="Benchmark" DockPanel.Dock="Right" Content="Run benchmark" Click="RunBenchmark"/>
     <TextBlock Text="Sample rate" VerticalAlignment="Center"/>
     <ComboBox Name="Rates" Width="160" Margin="12,0,20,0" ToolTip="Auto uses qualified rates for this setup. Disconnect before changing rate."/>
@@ -73,21 +85,33 @@
      <Canvas Name="Plot" Margin="96,0,0,0" ClipToBounds="True">
       <Path Name="GridLines" Stroke="#1F3041" StrokeThickness="1"/>
       <Line Name="ZeroLine" Stroke="#609E9C" StrokeDashArray="5,4" Visibility="Hidden"/>
+      <Image Name="Dense" SnapsToDevicePixels="True" IsHitTestVisible="False"/>
       <Path Name="Trace" Stroke="#FFCB69" StrokeThickness="1.25"/>
+      <Path Name="Trace2" Stroke="#62CBFF" StrokeThickness="1.25"/>
      </Canvas>
     </Grid>
     <DockPanel Grid.Row="2" Height="29">
-     <TextBlock Name="Hint" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#93AABD" Text="Select USB Streaming on the scope to connect."/>
+     <TextBlock Name="Hint" ToolTip="Delivered samples per second, DATA bytes per second and decoded bytes per DATA byte, including framing. Values below 1 indicate overhead." DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#93AABD" Text="Select USB Streaming on the scope to connect."/>
      <Button Name="Zero" DockPanel.Dock="Left" Padding="10,4" Margin="0,0,12,0" Click="SetZero" Content="Set 0 V" Visibility="Collapsed" ToolTip="Apply a known 0 V to CH1, let it settle, then click to capture the reference for this DC session."/>
+     <TextBlock Name="Frequency" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0,18,0" Foreground="#FFCB69" FontWeight="SemiBold" ToolTip="Estimated from consecutive samples. Slow signals can use the full selected time span. Unstable edges or insufficient cycles leave this blank. Above-band signals can alias."/>
      <TextBlock Name="Reference" VerticalAlignment="Center" Foreground="#74DDC7"/>
     </DockPanel>
    </Grid>
   </Border>
-  <TextBlock Grid.Row="4" Name="Stats" Margin="0,14" FontFamily="Consolas" Foreground="#B2C7D9" Text="Waiting for live samples"/>
-  <DockPanel Grid.Row="5">
+  <TextBlock Grid.Row="4" Name="Stats" TextWrapping="Wrap" Margin="0,14" FontFamily="Consolas" Foreground="#B2C7D9" Text="Waiting for live samples"/>
+  <DockPanel Name="CaptureControls" Grid.Row="5" Visibility="Collapsed">
+   <Button Name="RecordCaptures" DockPanel.Dock="Right" Content="Record captures" Background="#963D4B" Click="ToggleCaptures" IsEnabled="False"
+           ToolTip="Save each new capture to JSON Lines. Zoom and folding only affect the display."/>
+   <StackPanel VerticalAlignment="Center" Margin="0,0,15,0">
+    <TextBlock Text="Independent captures · Gaps between records · No audio" Foreground="#E8EFF5"/>
+    <TextBlock Name="CaptureFile" Foreground="#9BB2C7" TextTrimming="CharacterEllipsis"/>
+   </StackPanel>
+  </DockPanel>
+  <DockPanel Name="StreamingControls" Grid.Row="5">
    <Button Name="Record" DockPanel.Dock="Right" Content="Record raw" Background="#963D4B" Click="ToggleRecording" IsEnabled="False"/>
    <TextBlock VerticalAlignment="Center" Text="Time span"/>
-   <ComboBox Name="SpanBox" Margin="12,0,24,0" Width="100" SelectedIndex="1"><ComboBoxItem>2 ms</ComboBoxItem><ComboBoxItem>20 ms</ComboBoxItem><ComboBoxItem>100 ms</ComboBoxItem><ComboBoxItem>250 ms</ComboBoxItem></ComboBox>
+   <ComboBox Name="SpanBox" Margin="12,0,24,0" Width="100" ToolTip="Visible time across the plot. Short spans show individual samples."/>
+   <CheckBox Name="EdgeLock" VerticalAlignment="Center" Foreground="#E8EFF5" Margin="0,0,20,0" Content="Rising edge" ToolTip="Align the display to a recent rising edge at 25% of the plot. Free runs if there is no suitable edge. Recording and audio stay live."/>
    <CheckBox Name="Listen" VerticalAlignment="Center" Foreground="#E8EFF5" IsChecked="True" Content="Listen"/>
    <Slider Margin="12,0,15,0" Minimum="0" Maximum="2" Value="0.25" Width="155" Name="Volume" VerticalAlignment="Center"/>
    <TextBlock Name="Level" VerticalAlignment="Center"/>

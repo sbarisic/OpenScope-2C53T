@@ -5,7 +5,7 @@
  *   1. Each task registers with health_register() at startup
  *   2. Each task calls health_checkin() in its main loop
  *   3. A timer periodically calls health_check(), which:
- *      - Updates stack high water marks
+ *      - Requests stack diagnostics from the preemptible display task
  *      - Checks if any task has missed its deadline
  *      - Feeds the FWDGT only if all tasks are healthy
  *   4. If any task is stalled, the FWDGT starves and resets the MCU
@@ -97,17 +97,29 @@ bool health_is_stalled(int slot)
     return elapsed > pdMS_TO_TICKS(HEALTH_DEADLINE_MS);
 }
 
+/* Diagnostic stack scans walk thousands of bytes. They do not decide
+ * whether the watchdog is fed. Keep them out of the highest priority
+ * timer task so a streaming bank can interrupt the scan. One pending
+ * request is enough, even if the display was busy for several periods. */
+static volatile bool stack_scan_due;
+
+void health_sample_stacks(void)
+{
+    if (!stack_scan_due) return;
+    stack_scan_due = false;
+    for (int i = 0; i < health_count; i++)
+        if (health_tasks[i].registered)
+            health_tasks[i].stack_hwm = uxTaskGetStackHighWaterMark(health_tasks[i].handle);
+}
+
 void health_check(void)
 {
+    stack_scan_due = true;
     bool all_healthy = true;
 
     for (int i = 0; i < health_count; i++) {
         if (!health_tasks[i].registered)
             continue;
-
-        /* Update stack high water mark */
-        health_tasks[i].stack_hwm = uxTaskGetStackHighWaterMark(
-            health_tasks[i].handle);
 
         /* Check deadline */
         if (health_is_stalled(i)) {
