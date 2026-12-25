@@ -7,11 +7,11 @@ public enum MeterKind : byte
 {
     Value, Function, Hold, Resume, Overload, Invalid, Stale, Contact, Open, Break,
     HistoryLoss, RxLoss, Threshold, Fast, Switching, Unconfirmed,
-    Disconnect, Reconnect, Overwrite, Start, End
+    Disconnect, Reconnect, Overwrite, Start, End, Interlock
 }
 
 public readonly record struct MeterPoint(long Ms, long Sequence, long Segment, byte Mode,
-    MeterKind Kind, int Detail = 0, byte Unit = 0, byte Places = 0, uint Tick = 0, uint Boot = 0, uint Generation = 0)
+    MeterKind Kind, int Detail = 0, byte Unit = 0, byte Places = 0, uint Tick = 0, uint Boot = 0, uint Generation = 0, GuardEvent? Guard = null)
 {
     public static readonly string[] Functions = ["DC voltage","AC voltage","DC current (mA)","DC current (A)",
         "AC current (mA)","AC current (A)","Resistance","Continuity"];
@@ -23,6 +23,7 @@ public readonly record struct MeterPoint(long Ms, long Sequence, long Segment, b
     public double Normalized => Value * Scale[Unit];
     public string Label => Kind switch
     {
+        MeterKind.Interlock => Guard?.Label ?? "Interlock",
         MeterKind.Value => Value.ToString("F" + Places, CultureInfo.InvariantCulture) + " " + Units[Unit],
         MeterKind.Overload => "OL",
         MeterKind.Overwrite or MeterKind.HistoryLoss or MeterKind.RxLoss => $"{Kind} · {Detail} missed",
@@ -32,7 +33,7 @@ public readonly record struct MeterPoint(long Ms, long Sequence, long Segment, b
     };
     public bool Gap => Kind is MeterKind.Overload or MeterKind.Invalid or MeterKind.Stale or
         MeterKind.HistoryLoss or MeterKind.RxLoss or MeterKind.Disconnect or MeterKind.Overwrite or
-        MeterKind.Switching or MeterKind.Unconfirmed or MeterKind.Reconnect;
+        MeterKind.Switching or MeterKind.Unconfirmed or MeterKind.Reconnect or MeterKind.Interlock;
 }
 
 public sealed record MeterBatch(uint Boot, uint Now, uint Next, uint Generation, uint Request, byte Result,
@@ -101,6 +102,13 @@ public sealed class MeterSession(IMonitor monitor, string serial)
     readonly System.Diagnostics.Stopwatch time = System.Diagnostics.Stopwatch.StartNew();
     public readonly DateTimeOffset Started = DateTimeOffset.UtcNow;
     public volatile MeterBatch? State;
+    public volatile GuardBatch? Interlock;
+    GuardEvent? cancellation;
+    public void CancelInterlock()
+    {
+        lock (gate)
+            if (Online && Interlock is { Active: true, Remote: true } g) cancellation = g.State;
+    }
     public volatile string Status = "Connecting…", FileStatus = "";
     public volatile bool Online;
     public long Elapsed => time.ElapsedMilliseconds;
@@ -123,6 +131,8 @@ public sealed class MeterSession(IMonitor monitor, string serial)
         {
             if (!Online || State is not { Mode: < 8 } s || s.Generation != expected || (expectedBoot.HasValue && expectedBoot != s.Boot) || mode > 7 ||
                 pending != null || s.Result is 1 or 2) throw new InvalidOperationException("Meter changed or busy. Check the function.");
+            if (Interlock is { Active: true } || (mode >= 2 && Interlock == null))
+                throw new InvalidOperationException("Protected functions require idle interlock firmware.");
             pending = (mode, expected, (uint)Random.Shared.Next(1, int.MaxValue));
         }
     }
@@ -162,8 +172,16 @@ public sealed class MeterSession(IMonitor monitor, string serial)
         await closing;
         if (f != null && Store == null) FileStatus = f.Error ?? "Saved " + f.Path;
     }
+    bool guardGap;
     void Add(MeterPoint point)
     {
+        if (point.Kind is MeterKind.Disconnect or MeterKind.Reconnect or MeterKind.Value ||
+            point.Guard is { Phase: GuardPhase.Idle }) guardGap = false;
+        if (!guardGap && point.Guard is { Phase: GuardPhase.DC or GuardPhase.AC or GuardPhase.Blocked })
+        {
+            guardGap = true;
+            Interlocked.Increment(ref gaps);
+        }
         if (point.Kind is MeterKind.HistoryLoss or MeterKind.RxLoss or MeterKind.Disconnect or MeterKind.Overwrite)
             Interlocked.Increment(ref gaps);
         recent.Enqueue(point);
@@ -191,7 +209,7 @@ public sealed class MeterSession(IMonitor monitor, string serial)
         boot = id;
     }
 
-    internal void Accept(MeterBatch b, long now, bool initial)
+    internal void Accept(MeterBatch b, long now, bool initial, GuardBatch? interlock = null)
     {
         lock (gate)
         {
@@ -211,23 +229,33 @@ public sealed class MeterSession(IMonitor monitor, string serial)
                     }
                 }
             }
+            Interlock = interlock;
+            if (interlock is { Lost: > 0 }) Mark(MeterKind.Overwrite, (int)Math.Min(int.MaxValue, interlock.Lost));
             if (b.Lost > 0) Mark(MeterKind.Overwrite, (int)Math.Min(int.MaxValue, b.Lost));
-            foreach (var p in b.Points)
+            IEnumerable<MeterPoint> pendingRows = b.Points;
+            if (interlock is { Events.Length: > 0 })
+                pendingRows = pendingRows.Concat(interlock.Events.Select(e => new MeterPoint(0, 0, 0, b.Mode,
+                    MeterKind.Interlock, Tick: e.Tick, Boot: b.Boot, Generation: b.Generation, Guard: e)))
+                    .OrderBy(x => unchecked((int)(x.Tick - b.Now)));
+            foreach (var p in pendingRows)
             {
                 if (p.Mode < 8 && p.Kind is MeterKind.Function or MeterKind.Value or MeterKind.Overload or MeterKind.Open or MeterKind.Contact or MeterKind.Break)
                     EnsureSegment(p.Mode, p.Generation, p.Boot, false);
                 // Receive ticks can precede a later-published contact marker. Keep source time.
                 long ms = Math.Clamp(now - unchecked((int)(b.Now - p.Tick)), anchorFloor, Elapsed);
                 if (store != null) ms = Math.Max(ms, store.StartMs);
-                Add(p with { Ms = ms, Segment = segment, Sequence = ++sequence });
+                Add(p with { Ms = ms, Segment = segment, Sequence = ++sequence, Mode = p.Guard == null ? p.Mode : current });
             }
             State = b;
             Online = true;
-            Status = b.Mode >= 8 ? "Select a supported function in Multimeter on the device" :
+            Status = interlock is { Active: true } ? interlock.State.Label :
+                b.Mode >= 8 ? "Select a supported function in Multimeter on the device" :
                 b.Result == 4 ? "Request rejected · check the handheld" :
                 b.Result == 5 ? "Switch unconfirmed · check the handheld" :
                 !b.Ready || b.Result is 1 or 2 ? "Switching or waiting for confirmation…" :
                 $"Connected  ·  {MeterPoint.Function(b.Mode)}";
+            if (interlock == null) Status += " · No voltage interlock";
+            else if (!interlock.Active && !interlock.Verified) Status += " · Validation build · protected functions inhibited";
             if (store?.Error is { } error) { FileStatus = $"Recording stopped after {store.Committed} rows. {error}"; store = null; }
         }
     }
@@ -247,12 +275,22 @@ public sealed class MeterSession(IMonitor monitor, string serial)
                     var state = MeterBatch.Read(io, 0x2b, (uint)Random.Shared.Next(1, int.MaxValue));
                     uint cursor = state.Next, tick = state.Now;
                     long anchor = Elapsed;
-                    Accept(state, anchor, true);
+                    GuardBatch? guard;
+                    try { guard = GuardBatch.Read(io); }
+                    catch (NotSupportedException) { guard = null; }
+                    Accept(state, anchor, true, guard);
                     while (!token.IsCancellationRequested)
                     {
                         (byte mode, uint gen, uint id)? request;
-                        lock (gate) { request = pending; pending = null; }
-                        if (request is { } r)
+                        GuardEvent? stop;
+                        lock (gate) { request = pending; pending = null; stop = cancellation; cancellation = null; }
+                        if (guard != null)
+                        {
+                            uint intent = request is { mode: >= 2 } next && stop == null ? next.id : 0;
+                            try { guard = GuardBatch.Read(io, guard.Next, stop, intent); }
+                            catch (NotSupportedException) when (stop != null) { guard = GuardBatch.Read(io, guard.Next); }
+                        }
+                        if (request is { } r && guard is not { Active: true } && stop == null)
                         {
                             if (token.IsCancellationRequested) break;
                             var ack = MeterBatch.Read(io, 0x2d, state.Boot, r.id, r.gen, r.mode);
@@ -262,7 +300,7 @@ public sealed class MeterSession(IMonitor monitor, string serial)
                         cursor = b.Next;
                         anchor += unchecked(b.Now - tick);
                         tick = b.Now;
-                        Accept(b, anchor, false);
+                        Accept(b, anchor, false, guard);
                         if (b.Mode == 255 && device.ModeChanged(io, false)) return;
                         if (b.Points.Length < 8 && token.WaitHandle.WaitOne(120)) break;
                     }
@@ -279,7 +317,7 @@ public sealed class MeterSession(IMonitor monitor, string serial)
                     lock (gate)
                     {
                         if (Online) Mark(MeterKind.Disconnect);
-                        Online = false; pending = null;
+                        Online = false; pending = null; cancellation = null; Interlock = null;
                         Status = "Reconnecting · " + e.Message;
                     }
                     token.WaitHandle.WaitOne(900);
@@ -292,7 +330,7 @@ public sealed class MeterSession(IMonitor monitor, string serial)
             {
                 if (Online && retainRecording && store != null) Mark(MeterKind.Disconnect);
                 Online = false;
-                pending = null;
+                pending = null; cancellation = null; Interlock = null;
             }
             if (!retainRecording) StopFile().GetAwaiter().GetResult();
         }

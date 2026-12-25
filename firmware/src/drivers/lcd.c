@@ -16,6 +16,7 @@
  */
 
 #include "lcd.h"
+#include <stddef.h>
 #ifdef DISPLAY_PIPELINE
 #ifndef LCD_HOST_BUS
 #include "at32f403a_407.h"

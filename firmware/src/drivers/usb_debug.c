@@ -9106,6 +9106,25 @@ static void dispatch_command(char *line)
         return;
     }
 
+#ifdef CH1_STREAM
+    /* Raw bring-up commands bypass the request owner. Block writes at
+     * command dispatch even when the meter is not the selected screen. */
+    const char *name=best->name;
+    if ((!strcmp(name,"mode") && *args) ||
+        !strncmp(name,"usart ",6) || !strcmp(name,"gpio set") ||
+        !strcmp(name,"gpio mode") || !strcmp(name,"bench restore") ||
+        !strcmp(name,"mem write") || !strcmp(name,"fpga cmd") ||
+        !strcmp(name,"fpga frame") || !strncmp(name,"fpga wire ",10) ||
+        !strncmp(name,"fpga stock ",11) || !strcmp(name,"fpga usart") ||
+        !strcmp(name,"fpga meter reinit") || !strcmp(name,"fpga reinit") ||
+        (!strncmp(name,"meter ",6) && strcmp(name,"meter dump") &&
+         strcmp(name,"meter trace") && strcmp(name,"meter wave")) ||
+        (current_mode==MODE_MULTIMETER && (!strncmp(name,"fpga ",5) ||
+         !strncmp(name,"spi3 ",5) || !strcmp(name,"gpio scan")))) {
+        usb_send_str("Meter interlock: use the mode picker or guarded USB controls.\\r\\n");
+        return;
+    }
+#endif
     if (best->flags & SC_SPI3) {
         if (!spi3_shell_claim())
             return;

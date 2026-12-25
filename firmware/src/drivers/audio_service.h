@@ -6,7 +6,7 @@ typedef enum {
     FX_CLICK, FX_ACCEPT, FX_BACK, FX_FUNCTION, FX_HOLD, FX_LIVE,
     FX_START, FX_STOP, FX_BATTERY, FX_OVERLOAD, FX_BREAK, FX_SPAN,
     FX_HIGH, FX_LOW, FX_PEAK, FX_CONTACT, FX_POS, FX_NEG, FX_FLOOR, FX_TOP,
-    FX_COUNT
+    FX_COUNT, FX_INTERLOCK=FX_COUNT /* internal warning, no persisted bit */
 } cue_t;
 enum { PITCH=1, LOW_ALARM=2, HIGH_ALARM=4, PEAK_ALERT=8 };
 typedef struct {

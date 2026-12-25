@@ -22,6 +22,7 @@
  */
 
 #include "fpga.h"
+#include "meter_interlock.h"
 #include "acquire_rate.h"
 #include "stream.h"
 #ifdef CAN_LISTEN
@@ -195,6 +196,14 @@ static TaskHandle_t      rx_task_handle  = NULL;
 static volatile bool data_ready = false;
 static volatile bool scope_reinit_pending = false;
 static volatile bool meter_transition_busy = false;
+#ifdef CH1_STREAM
+static volatile uint32_t queued_epoch, worker_epoch;
+static volatile uint8_t worker_target;
+static bool worker_valid(void)
+{
+    return guard_allows(worker_epoch,worker_target);
+}
+#endif
 volatile uint8_t meter_frame_discard_count;
 volatile uint32_t meter_transition_frame_skip_count;
 
@@ -1949,6 +1958,9 @@ bool fpga_debug_apply_meter_mux_arms(uint8_t portc_porte_mux,
                                      uint16_t *planned_gpio,
                                      uint16_t *actual_gpio)
 {
+#ifdef CH1_STREAM
+    return false; /* Raw bring-up paths have no interlock ticket. */
+#endif
     fpga_meter_mux_gpio_state_t mux_state;
 
     if (!fpga_meter_mux_gpio_state_for_stock_mux_arms(portc_porte_mux,
@@ -2029,6 +2041,9 @@ bool fpga_debug_send_meter_boot_order(uint8_t submode, uint32_t delay_ms,
                                       uint16_t *planned_gpio,
                                       uint16_t *actual_gpio)
 {
+#ifdef CH1_STREAM
+    return false; /* Raw bring-up paths have no interlock ticket. */
+#endif
     fpga_meter_transition_plan_t plan;
     fpga_meter_mux_gpio_state_t mux_state;
     uint8_t probe_cmd;
@@ -2084,6 +2099,9 @@ bool fpga_debug_send_meter_pc11_timing(uint8_t submode,
                                        uint16_t *planned_gpio,
                                        uint16_t *actual_gpio)
 {
+#ifdef CH1_STREAM
+    return false; /* Raw bring-up paths have no interlock ticket. */
+#endif
     fpga_meter_transition_plan_t plan;
     fpga_meter_mux_gpio_state_t mux_state;
 
@@ -2667,6 +2685,15 @@ static void fpga_usart_rx_task(void *pv)
 #else
         meter_data_process_frame(event.frame, parse_submode);
 #endif
+#ifdef CH1_STREAM
+        guard_rx(event.mode_sequence_count,parse_submode,event.frame,
+#ifdef DISPLAY_PIPELINE
+                 event.received
+#else
+                 xTaskGetTickCount()
+#endif
+        );
+#endif
 
         /*
          * Range feedback is intentionally not driven from the parsed number.
@@ -2759,7 +2786,12 @@ void fpga_request_meter_mode(uint8_t submode)
         fpga_set_meter_mode(submode);
         return;
     }
+    taskENTER_CRITICAL();
+#ifdef CH1_STREAM
+    queued_epoch=guard_epoch();
+#endif
     meter_mode_request = submode;
+    taskEXIT_CRITICAL();
     xTaskNotifyGive(meter_poll_handle);
 }
 
@@ -2771,9 +2803,18 @@ static void fpga_meter_poll_task(void *pv)
 
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250));  /* ~4 Hz, or a request */
+        taskENTER_CRITICAL();
         int16_t req = meter_mode_request;
+        if (req>=0 && fpga.initialized) meter_mode_request=-1;
+#ifdef CH1_STREAM
+        uint32_t epoch=queued_epoch;
+#endif
+        taskEXIT_CRITICAL();
         if (req >= 0 && fpga.initialized) {
-            meter_mode_request = -1;
+#ifdef CH1_STREAM
+            if (!guard_allows(epoch,(uint8_t)req)) continue;
+            worker_epoch=epoch;
+#endif
             if (current_mode == MODE_MULTIMETER) {
                 fpga_set_meter_mode((uint8_t)req);
                 /* Left the meter while the chip was switching? The display
@@ -2800,7 +2841,7 @@ static void fpga_meter_poll_task(void *pv)
                 vTaskDelay(pdMS_TO_TICKS(10));
                 usart2_send_cmd_ex(0x05, 0x14, false);  vTaskDelay(pdMS_TO_TICKS(50));
             }
-            fpga_send_meter_poll_sequence(meter_submode);
+            fpga_send_meter_poll_sequence(guard_active() ? fpga.meter_mode_sequence_submode : meter_submode);
         }
     }
 }
@@ -3555,8 +3596,14 @@ volatile bool fpga_meter_needs_activation = false;
 void fpga_set_meter_mux(bool enable)
 {
     GPIOC->cfghr = (GPIOC->cfghr & ~(0xFu << 12)) | (0x3u << 12);  /* PC11 PP 50MHz */
+#ifdef CH1_STREAM
+    /* The worker resets PC11, then raises it for the checked route.
+     * A display repaint must not re-enable the last relay posture. */
+    if (!enable) GPIOC->clr = (1u << 11);
+#else
     if (enable) GPIOC->scr = (1u << 11);
     else        GPIOC->clr = (1u << 11);
+#endif
 
     /* PC11 alone is necessary but NOT sufficient — bench 2026-08-17: with PC11
      * high the relay audibly clicks and the DMM screen still sits frozen,
@@ -7955,6 +8002,11 @@ static void fpga_send_selector_confirmed(uint16_t word, uint32_t settle_ms)
         uint16_t echo_before = fpga.rx_echo_valid_count;
         uint32_t waited = 0;
 
+#ifdef CH1_STREAM
+        /* The UART wait yields to input. A user exit invalidates the
+         * selector ticket even between successive echo retries. */
+        if (!worker_valid()) return;
+#endif
         fpga.meter_selector_attempts++;
         fpga_wire_send_word(word, 0);
         while (waited < FPGA_METER_SELECTOR_ECHO_WAIT_MS) {
@@ -8051,7 +8103,23 @@ static void fpga_apply_meter_transition(uint8_t submode, bool wake_preamble)
     uint16_t tx_before;
     uint16_t frame_before;
 
+#ifdef CH1_STREAM
+    /* Only the poll worker can consume a protected ticket. Direct
+     * reinitialization and AUTO are restricted to voltage selectors. */
+    taskENTER_CRITICAL();
+    if (meter_transition_busy || (submode>=2 &&
+        (!meter_poll_handle || xTaskGetCurrentTaskHandle()!=meter_poll_handle ||
+         !guard_allows(worker_epoch,submode)))) {
+        taskEXIT_CRITICAL();
+        return;
+    }
+    if (submode<2) worker_epoch=guard_epoch();
+    worker_target=submode;
+    meter_transition_busy=true;
+    taskEXIT_CRITICAL();
+#else
     meter_transition_busy = true;
+#endif
 
     meter_data_invalidate(submode);
     if (!fpga_meter_submode_is_valid(submode)) {
@@ -8077,10 +8145,30 @@ static void fpga_apply_meter_transition(uint8_t submode, bool wake_preamble)
     planned_gpio = fpga_meter_mux_gpio_mask_from_state(&planned_mux);
     tx_before = fpga.tx_count;
     frame_before = fpga.frame_count;
+#ifdef CH1_STREAM
+    /* The mux changes before the selector. Do not apply a queued
+     * front-end state after cancellation or exit from Meter. */
+    taskENTER_CRITICAL();
+    if (!worker_valid()) {
+        taskEXIT_CRITICAL();
+        meter_transition_busy=false;
+        return;
+    }
+#endif
     fpga_set_meter_frontend_for_submode(submode);
+#ifdef CH1_STREAM
+    taskEXIT_CRITICAL();
+#endif
     actual_gpio = fpga_meter_mux_gpio_mask_live();
     fpga_scope_delay_ms(plan.settle_ms);
     fpga_meter_wait_for_soc(frame_before);
+#ifdef CH1_STREAM
+    if (!worker_valid() || (submode>=2 && fpga.meter_soc_wake_ms==0xffff)) {
+        fpga.meter_selector_confirmed=0;
+        meter_transition_busy=false;
+        return;
+    }
+#endif
     fpga_send_meter_mode_sequence(submode);
     fpga_record_meter_transition_snapshot(submode, &plan, planned_gpio,
                                           actual_gpio, tx_before, frame_before);

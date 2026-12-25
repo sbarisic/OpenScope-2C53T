@@ -1,7 +1,8 @@
 #pragma once
 #include "ui.h"
 #include "audio_service.h"
-enum { SOUND_MENU=9, SOUND_EFFECTS, SOUND_PREVIEW };
+enum { SOUND_MENU=9, SOUND_EFFECTS, SOUND_PREVIEW, INTERLOCK_MENU };
+void guard_settings_draw(void);
 extern bool audio_dirty;
 extern uint32_t audio_edited;
 void save_audio(bool flush);

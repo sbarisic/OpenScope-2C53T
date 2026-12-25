@@ -48,6 +48,9 @@ static const char *settings_items[SETTINGS_ITEM_COUNT] = {
 #endif
     "Pulse Flight",
     "Utah Teapot",
+#ifdef CH1_STREAM
+    "Voltage Interlock",
+#endif
 };
 
 /* Math / Persistence sub-menu items */
@@ -183,7 +186,7 @@ static void draw_settings_top(void)
         if (i == 8) value = ">";        /* About: has detail screen */
         if (i == 10) value = "DFU";     /* Firmware Update: reboot to bootloader */
 
-        if (i == SET_FLIGHT || i == SET_TEAPOT) value = ">";
+        if (i == SET_FLIGHT || i == SET_TEAPOT || i == SET_INTERLOCK) value = ">";
         draw_menu_item(i, scroll, selected, settings_items[i], value, th);
     }
 }
@@ -343,6 +346,9 @@ void draw_settings_screen(void)
     }
 #endif
     switch (settings_depth) {
+#ifdef CH1_STREAM
+    case INTERLOCK_MENU: guard_settings_draw(); break;
+#endif
     case SOUND_MENU: case SOUND_EFFECTS: case SOUND_PREVIEW: sound_draw(); break;
     case 1:  draw_settings_osc();              break;
     case 2:  draw_settings_about();            break;

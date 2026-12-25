@@ -609,6 +609,25 @@ static int test_dcv_range_frames_are_not_latched_from_acv_mains(void)
     return 1;
 }
 
+/* First post-discard AC report observed while checking resistance / temperature
+ * with the leads off. A structurally valid blank is never a measured zero. */
+static int test_acv_settling_blank(void)
+{
+    static const uint8_t frame[12] = {
+        0x5A,0xA5,0x05,0,0,0,0,0,0x02,0,0,0
+    };
+    meter_data_init();
+    meter_data_set_function_confirmed(true);
+    process_frame(frame, 1);
+    meter_data_set_function_confirmed(false);
+    ASSERT(meter_reading.valid && !meter_reading.reject_reason);
+    ASSERT(meter_reading.result_class == METER_RESULT_BLANK);
+    ASSERT(!meter_reading.is_hold);
+    ASSERT(meter_reading.expected_frame_family == meter_reading.observed_frame_family);
+    for (unsigned i=0; i<4; ++i) ASSERT(meter_reading.dbg_nibbles[i]==0);
+    return 1;
+}
+
 static int test_acv_mains_frame_uses_high_voltage_scale_and_frequency(void)
 {
     static const uint8_t frame[12] = {
@@ -3324,6 +3343,7 @@ int main(void)
     TEST(dcv_aux_extra_bytes_do_not_change_stock_range_class);
     TEST(dcv_7005_without_class_bits_stays_class0);
     TEST(dcv_range_frames_are_not_latched_from_acv_mains);
+    TEST(acv_settling_blank);
     TEST(acv_mains_frame_uses_high_voltage_scale_and_frequency);
     TEST(acv_rejects_dc_voltage_without_ac_evidence);
     TEST(acv_rejects_live_low_dcv_status24_without_frequency_hint);

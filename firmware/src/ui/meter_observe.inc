@@ -82,6 +82,12 @@ bool meter_observe(void)
 #ifdef METER_LOG
     meter_log_sync();
 #endif
+    if (guard_active() || meter_autoselect_is_running()) {
+        report_cursor=meter_report_count;
+        smoothing.valid=false;
+        gap=true;
+        return false;
+    }
     static uint32_t previous, dropped;
     static uint8_t mode, range, decimals;
     static const char *source_unit;

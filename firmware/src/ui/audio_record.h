@@ -1,5 +1,6 @@
 #pragma once
 #include "audio_service.h"
+#include "meter_interlock.h"
 #include <string.h>
 #include <math.h>
 
@@ -36,10 +37,26 @@ static inline bool audio_valid(const audio_config_t *c)
 }
 /* Returns next free word, or zero to inhibit writes on foreign or torn
  * data. A prior verified record is still usable in the latter case. */
-static inline unsigned audio_scan(const volatile uint32_t *p,unsigned words,audio_config_t *out)
+#define GUARD_V1 0x314C5647u
+/* A tag, packed DC/AC limits and commit check. Older firmware stops
+ * before an unknown tag and refuses to erase the unrecognized tail. */
+static inline uint32_t guard_check(uint32_t limits)
+{
+    return (GUARD_V1 ^ limits ^ 0x56A98BF2u) & 0x7fffffffu;
+}
+static inline unsigned pref_scan(const volatile uint32_t *p,unsigned words,audio_config_t *out,guard_limits_t *limits)
 {
     unsigned i=6;
-    while (i+AUDIO_WORDS<=words && p[i]==AUDIO_V1) {
+    while (i<words && p[i]!=UINT32_MAX) {
+        if (p[i]==GUARD_V1 && i+3<=words) {
+            uint32_t w=p[i+1];
+            guard_limits_t l={(uint16_t)w,(uint16_t)(w>>16)};
+            if (p[i+2]!=guard_check(w) || !gi_limits_ok(l)) return 0;
+            if (limits) *limits=l;
+            i+=3;
+            continue;
+        }
+        if (p[i]!=AUDIO_V1 || i+AUDIO_WORDS>words) return 0;
         audio_record_t r;
         for (unsigned j=0;j<AUDIO_WORDS;j++) {
             uint32_t w=p[i+j];
@@ -51,4 +68,8 @@ static inline unsigned audio_scan(const volatile uint32_t *p,unsigned words,audi
     }
     for (unsigned j=i;j<words;j++) if (p[j]!=UINT32_MAX) return 0;
     return i;
+}
+static inline unsigned audio_scan(const volatile uint32_t *p,unsigned words,audio_config_t *out)
+{
+    return pref_scan(p,words,out,NULL);
 }

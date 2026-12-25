@@ -53,7 +53,9 @@ public sealed class MeterStore
             using var c = db.CreateCommand();
             c.CommandText = """
               PRAGMA application_id=1330851156;
-              PRAGMA user_version=1;
+              PRAGMA user_version=2;
+              CREATE TABLE guard_event(log_id INTEGER PRIMARY KEY,request INTEGER,epoch INTEGER,
+                phase INTEGER,reason INTEGER,target INTEGER,measured INTEGER,microvolts INTEGER);
               CREATE TABLE session(serial TEXT, utc TEXT, start INTEGER, closed INTEGER);
               INSERT INTO session VALUES($serial,$utc,$start,0);
               CREATE TABLE log(ms INTEGER,seq INTEGER,segment INTEGER,mode INTEGER,kind INTEGER,
@@ -87,12 +89,17 @@ public sealed class MeterStore
             save.CommandText = "INSERT INTO log VALUES($a,$b,$c,$d,$e,$f,$g,$h,$i,$j,$k)";
             for (char i = 'a'; i <= 'k'; i++) save.Parameters.Add("$" + i, SqliteType.Integer);
             save.Prepare();
+            using var guard = db.CreateCommand();
+            guard.CommandText = "INSERT INTO guard_event VALUES(last_insert_rowid(),$req,$epoch,$phase,$reason,$target,$mode,$uv)";
+            foreach (var name in new[] { "$req", "$epoch", "$phase", "$reason", "$target", "$mode", "$uv" })
+                guard.Parameters.Add(name, SqliteType.Integer);
+            guard.Prepare();
             var v = save.Parameters;
             while (await queue.Reader.WaitToReadAsync())
             {
                 if (!queue.Reader.Completion.IsCompleted && queue.Reader.Count < 128) await Task.Delay(150);
                 using var tx = db.BeginTransaction();
-                save.Transaction = tx;
+                save.Transaction = guard.Transaction = tx;
                 int count = 0;
                 while (count < 512 && queue.Reader.TryRead(out var p))
                 {
@@ -101,6 +108,18 @@ public sealed class MeterStore
                     v[6].Value = p.Unit; v[7].Value = p.Places; v[8].Value = (long)p.Tick;
                     v[9].Value = (long)p.Boot; v[10].Value = (long)p.Generation;
                     save.ExecuteNonQuery();
+                    if (p.Guard is { } e)
+                    {
+                        var a = guard.Parameters;
+                        a[0].Value = (long)e.Request;
+                        a[1].Value = (long)e.Epoch;
+                        a[2].Value = (int)e.Phase;
+                        a[3].Value = (int)e.Reason;
+                        a[4].Value = e.Target;
+                        a[5].Value = e.Measured;
+                        a[6].Value = e.Microvolts;
+                        guard.ExecuteNonQuery();
+                    }
                     ++count;
                 }
                 tx.Commit();
@@ -132,6 +151,7 @@ public sealed class MeterArchive
     public string Serial { get; }
     public bool Complete { get; }
 
+    readonly bool hasInterlocks;
     public MeterArchive(string path)
     {
         Path = path;
@@ -140,8 +160,9 @@ public sealed class MeterArchive
         cmd.CommandText = "SELECT * FROM pragma_application_id(),pragma_user_version()";
         using (var info = cmd.ExecuteReader())
         {
-            if (!info.Read() || info.GetInt32(0) != 1330851156 || info.GetInt32(1) != 1)
+            if (!info.Read() || info.GetInt32(0) != 1330851156 || info.GetInt32(1) is not (1 or 2))
                 throw new InvalidDataException("Unknown meter recording version.");
+            hasInterlocks = info.GetInt32(1) == 2;
         }
         cmd.CommandText = "SELECT serial,utc,start,closed FROM session LIMIT 1";
         using var data = cmd.ExecuteReader();
@@ -174,8 +195,16 @@ public sealed class MeterArchive
         var p = new MeterPoint(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), r.GetByte(3), (MeterKind)r.GetByte(4),
             r.GetInt32(5), r.GetByte(6), r.GetByte(7), checked((uint)r.GetInt64(8)), checked((uint)r.GetInt64(9)),
             checked((uint)r.GetInt64(10)));
-        if (p.Unit > 7 || p.Places > 6 || p.Kind > MeterKind.End || p.Ms < 0 || p.Ms > TimeSpan.MaxValue.TotalMilliseconds)
+        if (p.Unit > 7 || p.Places > 6 || p.Kind > MeterKind.Interlock || p.Ms < 0 || p.Ms > TimeSpan.MaxValue.TotalMilliseconds)
             throw new InvalidDataException("Invalid meter row.");
+        if (p.Kind == MeterKind.Interlock)
+        {
+            if (r.FieldCount < 19 || r.IsDBNull(12)) throw new InvalidDataException("Missing interlock data");
+            var e = new GuardEvent(p.Tick, checked((uint)r.GetInt64(12)), checked((uint)r.GetInt64(13)), r.GetInt32(18),
+                (GuardPhase)r.GetByte(14), (GuardReason)r.GetByte(15), r.GetByte(16), r.GetByte(17));
+            if (!e.Valid) throw new InvalidDataException("Invalid interlock data");
+            p = p with { Guard = e };
+        }
         return p;
     }
 
@@ -186,8 +215,11 @@ public sealed class MeterArchive
         // Release the read lock between pages so a long export cannot block live commits.
         cmd.CommandText = "SELECT max(rowid) FROM log";
         if (cmd.ExecuteScalar() is not long ceiling) yield break;
-        cmd.CommandText = "SELECT *,rowid FROM log WHERE ms BETWEEN $a AND $b AND (ms,rowid)>($a,$id) AND rowid<=$max" +
-            (id < 0 ? "" : " AND segment=$s") + (events ? " AND kind<>0" : "") + " ORDER BY ms,rowid LIMIT 4096";
+        cmd.CommandText = (hasInterlocks
+            ? "SELECT log.*,log.rowid,g.request,g.epoch,g.phase,g.reason,g.target,g.measured,g.microvolts FROM log LEFT JOIN guard_event g ON log.rowid=g.log_id "
+            : "SELECT *,rowid FROM log ") +
+            "WHERE ms BETWEEN $a AND $b AND (ms,log.rowid)>($a,$id) AND log.rowid<=$max" +
+            (id < 0 ? "" : " AND segment=$s") + (events ? " AND kind<>0" : "") + " ORDER BY ms,log.rowid LIMIT 4096";
         cmd.Parameters.AddWithValue("$a", left);
         cmd.Parameters.AddWithValue("$b", right);
         if (id >= 0) cmd.Parameters.AddWithValue("$s", id);
@@ -218,13 +250,13 @@ public sealed class MeterArchive
     {
         using var db = MeterStore.Open(Path);
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT kind FROM log WHERE segment=$s AND ms<$a AND kind<>0 AND kind IN (6,7,8,10,11,12,13,14,15,16,17,18) ORDER BY ms DESC,rowid DESC LIMIT 1";
+        cmd.CommandText = "SELECT kind FROM log WHERE segment=$s AND ms<$a AND kind<>0 AND kind IN (6,7,8,10,11,12,13,14,15,16,17,18,21) ORDER BY ms DESC,rowid DESC LIMIT 1";
         cmd.Parameters.AddWithValue("$s", id);
         cmd.Parameters.AddWithValue("$a", left);
         bool? closed = (MeterKind)Convert.ToInt32(cmd.ExecuteScalar()) switch
         {
             MeterKind.Contact => true,
-            MeterKind.Disconnect or MeterKind.Overwrite or MeterKind.Unconfirmed or MeterKind.Switching => null,
+            MeterKind.Disconnect or MeterKind.Overwrite or MeterKind.Unconfirmed or MeterKind.Switching or MeterKind.Interlock => null,
             _ => false
         };
         return Summarize(Read(id, left, right, cancel, throttle: throttle), left, right, closed);
@@ -285,12 +317,13 @@ public sealed class MeterArchive
     public void Export(string output, long segment = -1, long from = 0, long to = long.MaxValue, CancellationToken token = default)
     {
         using var file = new StreamWriter(new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None), new System.Text.UTF8Encoding(true));
-        file.WriteLine("utc,elapsed_ms,segment,function,kind,filtered_value,unit,detail,sequence,device_tick,boot,generation");
+        file.WriteLine("utc,elapsed_ms,segment,function,kind,filtered_value,unit,detail,sequence,device_tick,boot,generation,request,epoch,phase,reason,target,voltage_type,detected_uV");
         foreach (var p in Read(segment, from, to, token))
         {
             var numeric = p.Kind == MeterKind.Value;
             string value = numeric ? p.Value.ToString("F" + p.Places, CultureInfo.InvariantCulture) : "";
-            file.WriteLine(FormattableString.Invariant($"{Utc.AddMilliseconds(p.Ms):O},{p.Ms - Start},{p.Segment},{MeterPoint.Function(p.Mode)},{p.Kind},{value},{(numeric ? MeterPoint.Units[p.Unit] : "")},{(numeric ? "" : p.Detail.ToString(CultureInfo.InvariantCulture))},{p.Sequence},{p.Tick},{p.Boot},{p.Generation}"));
+            string extra = p.Guard is { } e ? FormattableString.Invariant($"{e.Request},{e.Epoch},{e.Phase},{e.Reason},{e.Name},{(e.Measured == 0 ? "DC" : e.Measured == 1 ? "AC" : "")},{(e.Measured == 255 ? "" : e.Microvolts.ToString(CultureInfo.InvariantCulture))}") : ",,,,,,";
+            file.WriteLine(FormattableString.Invariant($"{Utc.AddMilliseconds(p.Ms):O},{p.Ms - Start},{p.Segment},{MeterPoint.Function(p.Mode)},{p.Kind},{value},{(numeric ? MeterPoint.Units[p.Unit] : "")},{(numeric ? "" : p.Detail.ToString(CultureInfo.InvariantCulture))},{p.Sequence},{p.Tick},{p.Boot},{p.Generation},{extra}"));
         }
     }
 }

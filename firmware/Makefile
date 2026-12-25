@@ -75,7 +75,7 @@ C_SOURCES += src/drivers/dac_output.c
 C_SOURCES += src/drivers/scope_trigger.c
 C_SOURCES += src/dsp/trig_edge.c
 C_SOURCES += src/drivers/meter_data.c
-C_SOURCES += src/drivers/meter_auto.c
+C_SOURCES += src/drivers/meter_auto.c src/drivers/meter_interlock.c src/drivers/meter_guard.c
 C_SOURCES += src/drivers/meter_autoselect.c
 C_SOURCES += src/drivers/usb_debug.c
 C_SOURCES += src/drivers/fw_loader.c
@@ -787,7 +787,16 @@ test-meter-log: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/drivers tests/test_meter_log.c -o $(BUILD_DIR)/test_meter_log
 	$(BUILD_DIR)/test_meter_log
 
-test-meter: test-meter-log test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals
+.PHONY: test-meter-interlock
+test-meter-interlock: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/drivers -Isrc/ui tests/test_meter_interlock.c src/drivers/meter_interlock.c -o $(BUILD_DIR)/test_meter_interlock
+	$(BUILD_DIR)/test_meter_interlock
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/drivers tests/test_meter_guard.c src/drivers/meter_interlock.c -o $(BUILD_DIR)/test_meter_guard
+	$(BUILD_DIR)/test_meter_guard
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DMETER_ORDER_TEST -Isrc/drivers tests/test_meter_guard.c src/drivers/meter_interlock.c -o $(BUILD_DIR)/test_meter_orders
+	$(BUILD_DIR)/test_meter_orders
+
+test-meter: test-meter-interlock test-meter-log test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals
 
 # Redraw gate (B2): counts full-area repaints for the scope/siggen screens
 # against a transcription of the pre-B2 logic. See tests/test_redraw_gate.c.
@@ -1432,6 +1441,9 @@ stream-header:
 CAN_LISTEN ?= 1
 DISPLAY_PIPELINE ?= 1
 guest-stream: CFLAGS += $(if $(filter 1,$(DISPLAY_PIPELINE)),-DMETER_LOG) -DSTREAM_BITMAP -DSCOPE_BODY_DMA $(if $(filter 1,$(DISPLAY_PIPELINE)),-DDISPLAY_PIPELINE) $(if $(filter 1,$(CAN_LISTEN)),-DCAN_LISTEN) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
+ifeq ($(METER_ORDER_TEST),1)
+guest-stream: CFLAGS += -DMETER_ORDER_TEST
+endif
 guest-stream: LDSCRIPT = ld/at32f403a_guest.ld
 guest-stream: clean stream-header all
 

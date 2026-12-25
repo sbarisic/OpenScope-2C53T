@@ -255,7 +255,7 @@ public partial class HistoryPanel : UserControl
         var unit = MeterPoint.BaseUnit(m.Mode);
         Plot(data, start, end, x => $"{(x - origin) / 1000d:0.###} s", contact ? "" : unit, contact);
         Graph.DeltaLabel = x => $"{x / 1000d:0.###} s";
-        Graph.Markers = v.Events.Where(x => x.Kind is MeterKind.Break or MeterKind.Hold or MeterKind.Resume)
+        Graph.Markers = v.Events.Where(x => x.Kind is MeterKind.Break or MeterKind.Hold or MeterKind.Resume or MeterKind.Interlock)
             .Select(x => (double)x.Ms).ToList();
         string stats = v.Count > 0 ? $"Min  {v.Min:G6} {unit}      Avg  {v.Avg:G6} {unit}      Max  {v.Max:G6} {unit}" : "No numeric readings";
         SummaryLine.Text = contact ? $"Continuity     ·     {v.Breaks:N0} brief breaks in view" : $"{stats}       ·       {v.Count:N0} readings";

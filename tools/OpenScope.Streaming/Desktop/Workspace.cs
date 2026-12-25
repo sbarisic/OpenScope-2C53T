@@ -155,6 +155,7 @@ public partial class MainWindow
             LiveNumber.Text = "—";
             MeterNotice.Text = "Disconnected";
             RecordMeter.IsEnabled = Apply.IsEnabled = false;
+            CancelCheck.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -183,7 +184,9 @@ public partial class MainWindow
         if (switching) return;
         if (meter is not { } m) return;
         var s = m.State;
-        bool ready = m.Online && s is { Ready: true } && s.Result is not (1 or 2);
+        var guard = m.Interlock;
+        CancelCheck.Visibility = m.Online && guard is { Active: true, Remote: true } ? Visibility.Visible : Visibility.Collapsed;
+        bool ready = m.Online && guard is not { Active: true } && s is { Ready: true } && s.Result is not (1 or 2);
         Status.Text = m.FileStatus.StartsWith("Recording stopped") ? m.FileStatus : m.Status;
         if (s != null && s.Mode != lastMode)
         {
@@ -191,6 +194,7 @@ public partial class MainWindow
             Functions.SelectedIndex = s.Mode < 8 ? s.Mode : -1;
         }
         Apply.IsEnabled = m.Online && s is { Mode: < 8 } && (s.Flags & 8) == 0 && s.Result is not (1 or 2)
+            && guard is not { Active: true } && (Functions.SelectedIndex < 2 || guard != null)
             && Functions.SelectedIndex >= 0 && Functions.SelectedIndex != s.Mode;
         RecordMeter.Content = active ? "Stop recording" : "Record session";
         RecordMeter.IsEnabled = active || ready;
@@ -216,10 +220,17 @@ public partial class MainWindow
         }
     }
 
+    void CancelCheckClick(object sender, RoutedEventArgs e) => meter?.CancelInterlock();
     void ApplyMeter(object sender, RoutedEventArgs e)
     {
         if (meter is not { State: { } s } m || Functions.SelectedIndex < 0) return;
         byte mode = (byte)Functions.SelectedIndex;
+        if (m.Interlock != null)
+        {
+            try { m.Select(mode, s.Generation, s.Boot); }
+            catch (InvalidOperationException ex) { MeterNotice.Text = ex.Message; }
+            return;
+        }
         string notice = mode switch
         {
             2 or 4 => "Verify the mA input and a series connection.",

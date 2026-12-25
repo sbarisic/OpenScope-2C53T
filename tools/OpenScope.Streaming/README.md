@@ -11,10 +11,18 @@ Press **Connect** once. Windows follows the active instrument on the handheld. U
 - Changing instruments ends an active scope or raw stream capture. Windows asks before a sidebar change. Start a new capture manually when you return.
 - **Recordings** stays open during handheld changes. Settings and Signal Generator have no live PC page. CAN Monitor suspends USB control until you exit it on the handheld.
 
+## Live voltage interlock
+
+The current validation image allows AC and DC voltage. Requests for the other functions run the interlock checks with protected entry disabled. A Windows request for current needs physical OK on the handheld. Cancel a remote request with **Cancel check** or use MENU on the meter. An interlock retry requires a fresh physical OK. A reconnect observes the device without resending the request.
+
+While checking, the live number clears. The recording continues with a gap. Version 2 `.osmeter` files store each check as an event with the target, reason and any measured voltage. CSV includes the request ID, epoch, phase, reason, target, voltage type and microvolts. Check readings stay out of statistics and continuity counts. The viewer can still open version 1 files.
+
+With older firmware the app can read supported functions and request voltage. Use the handheld for other functions. See the [validation limits](../../docs/design/live_voltage_interlock.md).
+
 ## Log the meter
 
 1. On the 2C53T choose **MENU → Multimeter → OK**. Connect USB and select **Multimeter** in the app. Select the matching port and press **Connect**. Close other programs using the port.
-2. Check the active function. Use **MOVE** on the handheld or choose a function on Windows and press **Apply**. Read the wiring prompt before confirming. Connecting and browsing functions leave the instrument unchanged.
+2. Check the active function. Use **MOVE** on the handheld or choose a function on Windows and press **Apply**. Watch the status line and handheld for checks and confirmation. Connecting and browsing functions leave the instrument unchanged.
 3. Press **Record session** and choose a new `.osmeter` filename. Each confirmed change starts a segment. Returning to a previous function starts another segment. A prefix change within a function stays in the same segment.
 4. Choose a segment to review earlier readings. **Fit** shows its full interval. Zoom with the wheel or +/−, drag to pan, or use the timeline slider. The large number stays live. **Follow Live** returns the plot to the latest segment.
 5. Press **Stop recording** to finish the file. The same action is available while browsing **Recordings**. Reopen the file to review the saved history.

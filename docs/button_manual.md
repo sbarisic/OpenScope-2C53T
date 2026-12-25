@@ -253,8 +253,34 @@ current value. Softkeys arrived with the softkey UI (2026-10-06; spec
 Press **MOVE** to see all 11 functions. The highlight starts on the active
 function. **UP / DOWN** move within a column and **LEFT / RIGHT** switch
 columns. The meter stays on the active function until you press **OK**.
-Press **MOVE** again or **MENU** to cancel. With the picker closed,
-**LEFT / RIGHT** still cycle directly. Fuse view keeps its own controls.
+Press **MOVE** again or **MENU** to cancel. On the main meter screen,
+**LEFT / RIGHT** open Function one item before or after the active function.
+Fuse and in-view editors keep their own controls.
+
+#### Live voltage interlock
+
+**Validation build** — only voltage measurement is enabled. The nine
+other functions remain inhibited pending independent bench verification.
+
+- Cold start uses DC voltage. Returning from another instrument restores
+  AC or DC voltage only. **AUTO** cancels a pending check and scans voltage.
+- **Settings → Voltage Interlock** sets separate AC and DC limits. Select
+  with UP/DOWN and change with LEFT/RIGHT. OK on Restore defaults sets
+  both to 100 mV. These are experimental trip levels.
+- The meter checks the V/Ω input independently of HOLD and Relative.
+  After the live check it measures AC first and DC second. While the AC
+  converter settles, initial blank reports leave **Checking AC** on screen
+  without counting as zero or extending the deadline.
+  A blocked request shows the reason or live voltage. **OK to retry**
+  starts new checks. Dropping below the limit never starts measurement.
+- For current, check the indicated jack and series wiring. For capacitance,
+  disconnect power and discharge the capacitor. These prompts require a
+  separate physical **OK** on the handheld, followed by new checks.
+- **MENU** cancels and returns to DC voltage. **MOVE** cancels and opens
+  Function after recovery. A failed recovery shows Meter unavailable.
+
+V/Ω cannot verify the current jacks. A low or zero reading cannot prove
+isolation. See the [limitations](design/live_voltage_interlock.md).
 
 ### Choosing a meter view
 
@@ -322,14 +348,12 @@ measure the physical duration of a contact bounce.
 | Button | Action |
 |--------|--------|
 | **OK** | **Hold**: freeze the reading on screen now (HOLD badge); OK again = live |
-| **LEFT / RIGHT** | Previous / next function (Fuse view: fuse type) |
+| **LEFT / RIGHT** | Open Function at previous / next item (Fuse view keeps fuse type) |
 | **UP / DOWN** | Limits view: move the highlighted limit. Fuse view: rating up/down (Scan: threshold ±0.1 mV) |
 | **AUTO** | Automatic function select (DC V / AC V) |
 | **SAVE** | Raw-frame debug overlay |
 
-Changing function is instant: the reading shows dashes while the meter chip
-switches in the background (~1.5 s in the `-meter` image). In the plain
-`coldtrace` image only DC volts is measured; other functions show `---`.
+During a switch, wait for the confirmed function and a fresh reading.
 
 ### 11 Functions
 
@@ -588,8 +612,8 @@ Shows device info, pool status, heap free, license. **MENU** or **OK** to go bac
 | CH2    | Channel menu     |        -         |        -         |        -         |
 | UP     | V/div up         |        -         | Amplitude up     | Selection up     |
 | DOWN   | V/div down       |        -         | Amplitude down   | Selection down   |
-| LEFT   | Timebase down    | Prev function    | Duty cycle down  |        -         |
-| RIGHT  | Timebase up      | Next function    | Duty cycle up    |        -         |
+| LEFT   | Timebase down    | Browse previous  | Duty cycle down  |        -         |
+| RIGHT  | Timebase up      | Browse next      | Duty cycle up    |        -         |
 | OK     | Run/Stop         | Hold             | Output on/off    | Enter / Toggle   |
 | PRM    | View menu        | Softkey: View    | Freq presets     |        -         |
 | SELECT | Measure / Window | Softkey (Reset)  | Cycle waveform   | Cycle comp type  |

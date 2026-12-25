@@ -7,6 +7,7 @@
 
 #include "esp_comm.h"
 #include "meter_log.h"
+#include "meter_interlock.h"
 #include "stream.h"
 #ifdef CAN_LISTEN
 #include "can_listen.h"
@@ -795,6 +796,10 @@ void esp_comm_process(const esp_packet_t *pkt)
         return;
     }
 #ifdef METER_LOG
+    if (pkt->cmd==0x2f) {
+        guard_usb(pkt->payload,pkt->payload_len);
+        return;
+    }
     if (pkt->cmd==0x2e) {
         instrument_command(pkt->payload,pkt->payload_len);
         return;
@@ -816,7 +821,11 @@ void esp_comm_process(const esp_packet_t *pkt)
     case ESP_CMD_PING:              handle_ping(pkt); break;
     case ESP_CMD_STATUS:            handle_status(pkt); break;
     case ESP_CMD_BUTTON:            handle_button(pkt); break;
-    case ESP_CMD_GET_METER:         handle_get_meter(pkt); break;
+    case ESP_CMD_GET_METER:
+#ifdef CH1_STREAM
+        if (guard_active()) { esp_comm_send_nak(ESP_ERR_NOT_READY); break; }
+#endif
+        handle_get_meter(pkt); break;
     case ESP_CMD_CH1_LANES:
     case ESP_CMD_GET_WAVEFORM:      handle_get_waveform(pkt); break;
 #if ESP_COMM_TRANSFER_STUBS

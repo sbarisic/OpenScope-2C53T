@@ -18,7 +18,7 @@ public readonly record struct InstrumentState(Instrument Mode, byte Function, bo
 
     // Exchange only at request boundaries. Never inject a probe into a DATA stream
     // or between the two frames of a paired capture.
-    static byte[] Exchange(Stream io, byte command, ReadOnlySpan<byte> payload, byte expected)
+    internal static byte[] Exchange(Stream io, byte command, ReadOnlySpan<byte> payload, byte expected)
     {
         byte[] request = Wire.Wrap(command, payload);
         io.Write(request, 0, request.Length);

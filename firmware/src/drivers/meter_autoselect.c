@@ -59,6 +59,7 @@ bool meter_autoselect_start(uint32_t settle_ms)
 void meter_autoselect_cancel(void)
 {
     taskENTER_CRITICAL();
+    autoselect_start_pending = false;
     autoselect_cancel_pending = true;
     taskEXIT_CRITICAL();
 }
@@ -134,7 +135,19 @@ static void meter_autoselect_prepare_candidate(uint8_t submode)
      * every autoscan candidate makes the physical relay path and producer frames
      * differ from normal user mode changes.
      */
+#ifdef CH1_STREAM
+    /* Serialize AUTO with regular selectors. Never score the prior
+     * function while the worker is still waking the converter. */
+    uint16_t seq=fpga.meter_mode_sequence_count;
+    fpga_request_meter_mode(submode);
+    for (unsigned i=0;i<550 && !meter_autoselect_mode_changed();i++) {
+        if (!fpga_meter_transition_busy() && fpga.meter_mode_sequence_count!=seq &&
+            fpga.meter_mode_sequence_submode==submode) break;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+#else
     fpga_set_meter_mode(submode);
+#endif
 }
 
 static uint8_t meter_autoselect_wait_score(uint8_t submode,
@@ -163,7 +176,10 @@ static void meter_autoselect_run_once(uint32_t settle_ms)
     const uint8_t *candidates = meter_auto_candidates(&candidate_count_sz);
     uint8_t candidate_count = (uint8_t)candidate_count_sz;
     uint8_t original_mode = meter_submode;
-    uint8_t best_mode = original_mode;
+    /* A cancelled or inconclusive AUTO must not re-arm a current
+     * shunt or passive stimulus. Only voltage functions are restorable. */
+    uint8_t fallback = original_mode == 1 ? 1 : 0;
+    uint8_t best_mode = fallback;
     uint8_t best_score = 0;
     uint32_t wait_budget_ms =
         (settle_ms < METER_AUTOSELECT_MIN_WAIT_MS) ?
@@ -200,7 +216,7 @@ static void meter_autoselect_run_once(uint32_t settle_ms)
     if (meter_autoselect_cancel_requested() ||
         meter_autoselect_mode_changed()) {
         if (!meter_autoselect_mode_changed()) {
-            best_mode = original_mode;
+            best_mode = fallback;
             best_score = 0;
             meter_autoselect_prepare_candidate(best_mode);
         }
@@ -230,7 +246,7 @@ static void vMeterAutoselectTask(void *pvParameters)
         settle_ms = autoselect_requested_settle_ms;
         if (start) {
             autoselect_start_pending = false;
-            autoselect_cancel_pending = false;
+            autoselect_status.state = METER_AUTOSELECT_RUNNING;
         }
         taskEXIT_CRITICAL();
 

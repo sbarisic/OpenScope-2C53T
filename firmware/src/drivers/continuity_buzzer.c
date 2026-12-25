@@ -3,6 +3,7 @@
  */
 
 #include "meter_log.h"
+#include "meter_interlock.h"
 #include "continuity_buzzer.h"
 #include "continuity_veto.h"
 #include "buzzer_pwm.h"
@@ -289,11 +290,11 @@ static void buzzer_task(void *arg)
         if (!force_active && buzzer_force_until_tick != 0) {
             buzzer_force_until_tick = 0;
         }
-        buzzer_active_now = force_active || continuity_short_active(now);
+        buzzer_active_now = force_active || (!guard_active() && continuity_short_active(now));
 
         if (buzzer_active_now && !sounding) ++buzzer_start_count;
         sounding=buzzer_active_now;
-        bool meter=current_mode==MODE_MULTIMETER;
+        bool meter=current_mode==MODE_MULTIMETER && !guard_active();
         bool fast=meter && meter_submode==7 && meter_continuity_fast();
         bool monitor=meter && meter_layout==METER_LAYOUT_AUDIO;
 #ifdef METER_LOG

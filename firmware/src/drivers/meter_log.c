@@ -1,5 +1,6 @@
 #ifdef METER_LOG
 #include "meter_log.h"
+#include "meter_interlock.h"
 #ifndef METER_LOG_TEST
 #include "FreeRTOS.h"
 #include "task.h"
@@ -41,7 +42,9 @@ void meter_log_sync(void)
     taskENTER_CRITICAL();
     const uint32_t now=xTaskGetTickCount();
     uint8_t m=current_mode==MODE_MULTIMETER ? meter_submode : INACTIVE;
-    bool busy=fpga_meter_transition_busy() || meter_autoselect_is_running();
+    bool scanning=meter_autoselect_is_running();
+    if (scanning && m!=INACTIVE && mode!=INACTIVE) m=mode;
+    bool busy=fpga_meter_transition_busy() || scanning || guard_active();
     /* Match fpga.c's USART2 acceptance rule. A queued command is not
      * evidence of a switched relay. Wait for wake and selector echo. */
     bool ready=m<8 && !busy && fpga.meter_soc_wake_ms!=0xffff &&
@@ -63,6 +66,16 @@ void meter_log_sync(void)
     flags=status;
     if (result==APPLYING) {
         /* A USB poll can interrupt the input task just before the setter. */
+#ifdef CH1_STREAM
+        guard_t g=guard_view();
+        if (guard_remote_busy()) {
+            if (g.request!=request || g.phase==GI_FAULT || g.phase==GI_RECOVER)
+                result=FAILED;
+            else requested_at=now;
+        } else if (g.remote && g.request==request && g.phase==GI_IDLE && g.reason)
+            result=FAILED;
+        else
+#endif
         if (now-requested_at>pdMS_TO_TICKS(7000)) result=FAILED;
         else if (generation!=expected) {
             if (mode!=target) result=FAILED;
@@ -132,7 +145,11 @@ bool meter_log_input(bool blocked)
     }
     taskEXIT_CRITICAL();
     if (apply) {
+#ifdef CH1_STREAM
+        if (!guard_request(m,request)) result=REJECTED;
+#else
         meter_apply_function(m);
+#endif
         meter_log_sync();
     }
     return apply;
@@ -155,7 +172,7 @@ void instrument_command(const uint8_t *p, unsigned n)
     state[1]=meter_submode;
     state[2]=route.pending;
     bool valid=n==0 || (n==3 && !route.pending && p[0]==state[0] && p[1]==state[1] &&
-        (p[2]==0 || (p[2]==1 && state[1]<8) || p[2]==4) &&
+        (p[2]==0 || p[2]==1 || p[2]==4) &&
         result!=QUEUED && result!=APPLYING);
     if (valid && n) {
         route.source=p[0];
@@ -213,8 +230,12 @@ void meter_log_command(uint8_t cmd,const uint8_t *p,unsigned n)
     if (!cookie && cmd==0x2b) cookie=id;
     bool bad=cmd!=0x2b && cookie!=id;
     if (!bad && cmd==0x2d) {
+#ifdef CH1_STREAM
+        if (p[12]>=2 && get32(p+4)!=request && !guard_client(get32(p+4))) bad=true;
+#endif
         uint32_t r=get32(p+4);
-        if (r!=request) {
+        if (!bad && r==request && (target!=p[12] || expected!=get32(p+8))) bad=true;
+        if (!bad && r!=request) {
             if (result==QUEUED || result==APPLYING || route.pending) bad=true;
             else {
                 request=r;

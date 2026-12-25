@@ -52,6 +52,9 @@ int main(void)
     assert(meter_log_input(false) && result==APPLYING && calls==1);
     meter_log_command(0x2d,p,13);
     assert(!meter_log_input(false) && calls==1);
+    p[12]=2; meter_log_command(0x2d,p,13);
+    assert(code==ESP_RSP_NAK && calls==1); /* reused ID, different target */
+    p[12]=7;
     busy=0; fpga.meter_mode_sequence_submode=7; meter_log_sync();
     assert(result==CONFIRMED && (flags&FAST));
     put32(p+4,3); meter_log_command(0x2d,p,13);

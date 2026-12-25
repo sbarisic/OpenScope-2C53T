@@ -17,6 +17,7 @@
  */
 
 #include "ui.h"
+#include "meter_interlock.h"
 #include "audio_ui.h"
 #include "fmt_float.h"
 #include "lcd.h"
@@ -927,15 +928,27 @@ void meter_hold_toggle_now(void)
     scope_show_popup("HOLD");
 }
 
-static void meter_function_set(uint8_t m)
+void guard_commit(uint8_t m)
 {
+#ifdef DISPLAY_PIPELINE
+    report_cursor=meter_report_count;
+#endif
+    meter_screen_invalidate();
     if (meter_layout==METER_LAYOUT_FUSE && m!=0) meter_layout=METER_LAYOUT_BIG;
     if (meter_layout==METER_LAYOUT_AUDIO && !audio_supported(m)) meter_layout=METER_LAYOUT_BIG;
     meter_submode = m;
     meter_reset_minmaxavg();
     meter_hold_release();
     if (meter_rel_enabled) meter_toggle_relative();     /* a reference in another function means nothing */
-    fpga_request_meter_mode(meter_submode);             /* in the background: the UI shows dashes meanwhile */
+}
+static void meter_function_set(uint8_t m)
+{
+#ifdef CH1_STREAM
+    (void)guard_request(m,0);
+#else
+    guard_commit(m);
+    fpga_request_meter_mode(meter_submode);
+#endif
 }
 
 #ifdef METER_LOG
@@ -950,7 +963,8 @@ void meter_function_step(int8_t dir)
     uint8_t m = meter_submode < METER_SUBMODE_COUNT ? meter_submode : 0;
     if (dir > 0) m = (uint8_t)((m + 1) % METER_SUBMODE_COUNT);
     else         m = (m == 0) ? (uint8_t)(METER_SUBMODE_COUNT - 1) : (uint8_t)(m - 1);
-    meter_function_set(m);
+    ui_popup_overlay_cancel();
+    picker_choice=m+1;
 }
 
 /* ── Limits (pass/fail) ───────────────────────────────────────────── */
@@ -1350,14 +1364,24 @@ void meter_picker_cancel(void) { picker_choice = 0; monitor_cancel(); }
 /* AUTO can still be restoring the original function when View opens. */
 bool meter_picker_needs_refresh(void)
 {
+#ifdef CH1_STREAM
+    if (guard_active()) {
+        static uint32_t previous;
+        uint32_t now=xTaskGetTickCount();
+        if (now-previous>=100) { previous=now; return true; }
+        return false;
+    }
+#endif
     return picker_drawn != picker_choice || (picker_drawn && meter_screen_last_mode != meter_submode);
 }
 
-static void skp_function(void)
+void meter_browse(void)
 {
     ui_popup_overlay_cancel();
     picker_choice = (meter_submode < METER_SUBMODE_COUNT ? meter_submode : 0) + 1;
 }
+
+static void skp_function(void) {meter_browse();}
 
 static void skp_view(void)
 {
@@ -1679,6 +1703,14 @@ bool meter_softkey_press(int8_t slot)
 void meter_softkeys_draw(void)
 {
     uint8_t choice = picker_choice;
+#ifdef CH1_STREAM
+    if (guard_active()) {
+        const theme_t *t=theme_get();
+        lcd_fill_rect(0,SOFTKEY_BAR_Y,LCD_WIDTH,SOFTKEY_BAR_H,t->status_bar_bg);
+        font_draw_string_center(160,SOFTKEY_BAR_Y+6,"MENU cancel    AUTO voltage",t->text_primary,t->status_bar_bg,&font_small);
+        return;
+    }
+#endif
     if (choice) draw_picker_help(choice & PICK_VIEW);
     else softkey_bar_draw(meter_bar());
 }
@@ -1686,6 +1718,9 @@ void meter_softkeys_draw(void)
 uint32_t meter_softkeys_epoch(void)
 {
     uint8_t choice = picker_choice;
+#ifdef CH1_STREAM
+    if (guard_active()) return 0x7f000000u|guard_view().phase;
+#endif
     return choice ? (choice & PICK_VIEW) : softkey_bar_epoch(meter_bar());
 }
 
@@ -1733,8 +1768,63 @@ void meter_toggle_hold(void)
     }
 }
 
+#ifdef CH1_STREAM
+void guard_draw(void)
+{
+    guard_t g=guard_view();
+    const theme_t *t=theme_get();
+    static const char *const phase[]={"","Checking DC","Checking AC","Confirm setup",
+        "Blocked","Blocked - OK to retry","Switching","Returning to DC","Meter unavailable"};
+    static const char *const cause[]={"","Voltage too high","Overload","Invalid reading",
+        "Stale reading","Missing report","Check timed out","Cancelled","Awaiting validation","Setup failed"};
+    const char *msg=cause[g.reason],*hint="";
+    if (g.phase==GI_CONFIRM) {
+        msg=g.target==9 ? "Power off and discharge" :
+            (g.target==2 || g.target==4) ? "mA jack - series only" : "10 A jack - series only";
+        hint=g.target==9 ? "OK confirms discharged" : "Disconnect first. OK confirms";
+    } else if (g.phase==GI_RETRY) msg="Retry checks before entry";
+    else if (g.phase==GI_BLOCK) hint=g.reason==GR_UNTESTED ? "Test build - entry disabled" : "Disconnect power";
+    char value[28]="---";
+    uint32_t age=xTaskGetTickCount()*portTICK_PERIOD_MS-g.last;
+    if (g.valid && age<=GI_SAMPLE_MS) {
+        unsigned v=(unsigned)(g.uv<0 ? -(int64_t)g.uv : g.uv);
+        snprintf(value,sizeof value,"%s%u.%03u V %s",g.uv<0?"-":"",v/1000000,
+                 (v/1000)%1000,g.measured?"AC":"DC");
+    }
+    static uint32_t epoch;
+    static char last[28];
+    static uint32_t last_age;
+    if (epoch!=g.epoch || meter_screen_retained_valid || picker_drawn) {
+        epoch=g.epoch;
+        meter_screen_invalidate();
+        lcd_fill_rect(0,METER_TOP,LCD_WIDTH,METER_BOTTOM-METER_TOP,t->background);
+        font_draw_string_center(160,25,meter_submode_name(g.target),t->text_primary,t->background,&font_medium);
+        font_draw_string_center(160,54,phase[g.phase],t->highlight,t->background,&font_medium);
+        font_draw_string_center(160,148,msg,t->highlight,t->background,&font_medium);
+        font_draw_string_center(160,178,hint,t->text_secondary,t->background,&font_small);
+        last[0]=0;
+    }
+    unsigned bucket=g.valid && age<=GI_SAMPLE_MS ? age/100 : GI_NONE;
+    if (bucket!=last_age || !last[0]) {
+        last_age=bucket;
+        char age_text[26]="";
+        if (bucket!=GI_NONE) snprintf(age_text,sizeof age_text,"%u ms old",(unsigned)age);
+        lcd_fill_rect(0,128,LCD_WIDTH,18,t->background);
+        font_draw_string_center(160,128,age_text,t->text_secondary,t->background,&font_small);
+    }
+    if (strcmp(value,last)) {
+        strcpy(last,value);
+        lcd_fill_rect(0,87,LCD_WIDTH,41,t->background);
+        font_draw_string_center(160,95,value,t->text_primary,t->background,&font_large);
+    }
+}
+#endif
+
 void draw_meter_screen(void)
 {
+#ifdef CH1_STREAM
+    if (guard_active()) {guard_draw();return;}
+#endif
     uint32_t draw_start_cycles = meter_draw_cycles_now();
     const theme_t *th = theme_get();
     uint8_t choice = picker_choice;

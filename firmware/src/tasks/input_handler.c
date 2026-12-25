@@ -19,6 +19,7 @@
 #include "acquire_rate.h"
 #include "settings_apps.h"
 #include "audio_ui.h"
+#include "meter_interlock.h"
 #include "stream.h"
 #ifdef CAN_LISTEN
 #include "can_listen.h"
@@ -129,6 +130,12 @@ void input_handle_settings_ok(void)
         case SET_OSC: /* Oscilloscope Settings -- enter sub-menu */
             settings_depth = 1;
             settings_sub_selected = 0;
+            break;
+        case SET_INTERLOCK:
+#ifdef CH1_STREAM
+            settings_depth=INTERLOCK_MENU;
+            settings_sub_selected=0;
+#endif
             break;
         case SET_SOUND:
             settings_depth=SOUND_MENU;
@@ -672,6 +679,10 @@ static void enter_destination(unsigned dest)
     device_mode_t mode=dest>=DEST_CAN ? MODE_SETTINGS : (device_mode_t)dest;
     if (mode==current_mode && !tool) return;
     meter_autoselect_cancel();
+#ifdef CH1_STREAM
+    guard_leave();
+    meter_submode=gi_restore(meter_submode);
+#endif
     meter_picker_cancel();
     scope_bars_hide();
     settings_depth=settings_sub_selected=0;
@@ -873,6 +884,20 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
         send_cmd(dq,DCMD_DRAW_SETTINGS);
         return DCMD_DRAW_SETTINGS;
     }
+#ifdef CH1_STREAM
+    if (current_mode==MODE_MULTIMETER && guard_active() && button!=BTN_POWER) {
+        /* Synthetic taps reach this dispatcher too. OK is consumed only
+         * at the physical edge below. MENU always cancels the request. */
+        if (button==BTN_MENU || button==BTN_MOVE) guard_cancel(button==BTN_MOVE);
+        else if (button==BTN_AUTO) {
+            guard_leave();
+            meter_submode=gi_restore(meter_submode);
+            meter_autoselect_start(700U);
+        }
+        send_cmd(dq,DCMD_DRAW_METER);
+        return DCMD_DRAW_METER;
+    }
+#endif
     if (current_mode==MODE_MULTIMETER && monitor_key(button)) {
         send_cmd(dq,DCMD_DRAW_METER);
         return DCMD_DRAW_METER;
@@ -1682,12 +1707,29 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
         if (key_policy().context != policy.context) input_key_resync(keys.held, dq);
         return;
     }
+#ifdef CH1_STREAM
+    uint16_t before_keys=keys.held;
+#endif
     key_actions_t a = keys_step(&keys, policy, e ? e->held : keys.held,
                                 e ? e->blocked : 0, e ? e->ms : now, !e);
     if ((a.press || a.chord || (e && e->held)) && input_auto_off_activity(dq)) {
         input_key_resync(keys.held, dq);
         return;
     }
+#ifdef CH1_STREAM
+    if (guard_active() && current_mode==MODE_MULTIMETER && !menu_current().root) {
+        guard_t g=guard_view();
+        /* Require all keys up, then one new debounced physical OK after
+         * the prompt was armed. Exclude injected taps and queued edges. */
+        if (e && !e->tap && gi_ok_edge(e->ms*portTICK_PERIOD_MS,g.since,before_keys,
+            e->held,a.press,KEY(BTN_OK),e->blocked || a.repeated || a.recovery || a.chord)) {
+            guard_ok(g.epoch);
+            return;
+        }
+        if (a.long_menu) guard_cancel(false);
+        a.chord=0;
+    }
+#endif
     update_guide(dq);
     if (a.long_menu) {
         monitor_cancel();

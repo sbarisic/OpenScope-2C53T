@@ -1,4 +1,5 @@
 #include "audio_ui.h"
+#include "meter_interlock.h"
 #include "theme.h"
 #include "lcd.h"
 #include "font.h"
@@ -41,9 +42,40 @@ static void row(unsigned y,bool selected,const char *name,const char *value)
     font_draw_string(14,y+2,name,t->text_primary,bg,&font_medium);
     font_draw_string_right(304,y+2,value,t->highlight,bg,&font_medium);
 }
+#ifdef CH1_STREAM
+void guard_settings_draw(void)
+{
+    char v[20];
+    heading("Voltage Interlock","Left/Right adjust   MENU back");
+    for (int i=0;i<2;i++) {
+        snprintf(v,sizeof v,"%u mV",i ? guard_limits.ac : guard_limits.dc);
+        row(54+26*i,settings_sub_selected==i,i?"AC limit":"DC limit",v);
+    }
+    row(106,settings_sub_selected==2,"Restore defaults","100 mV");
+    row(142,false,"Range","10 - 100 mV");
+    row(168,false,"Test build","Entry disabled");
+}
+static bool guard_settings_key(button_id_t b)
+{
+    int sel=settings_sub_selected;
+    if (b==BTN_MENU) {settings_depth=0; save_audio(true);}
+    else if (b==BTN_UP || b==BTN_DOWN) settings_sub_selected=wrap(sel+(b==BTN_UP?-1:1),3);
+    else if (b==BTN_OK && sel==2) {
+        guard_limits=(guard_limits_t){GI_DEFAULT,GI_DEFAULT}; changed();
+    } else if (sel<2 && (b==BTN_LEFT || b==BTN_RIGHT)) {
+        uint16_t *value=sel ? &guard_limits.ac : &guard_limits.dc;
+        int n=*value+(b==BTN_LEFT?-GI_STEP:GI_STEP);
+        if (n>=GI_MIN && n<=GI_MAX) {*value=n;changed();}
+    }
+    return true;
+}
+#endif
 bool sound_key(button_id_t b)
 {
     int d=settings_depth;
+#ifdef CH1_STREAM
+    if (d==INTERLOCK_MENU && b!=BTN_POWER) return guard_settings_key(b);
+#endif
     if (d<SOUND_MENU || d>SOUND_PREVIEW || b==BTN_POWER) return false;
     int i=settings_sub_selected;
     audio_cancel_preview();

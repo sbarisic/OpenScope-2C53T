@@ -77,7 +77,7 @@ static unsigned volume(int id)
 }
 static bool enabled(int id)
 {
-    return volume(id) && (audio_config.enabled & (1u<<id));
+    return volume(id) && (id==FX_INTERLOCK || (audio_config.enabled & (1u<<id)));
 }
 static bool measurement(int id) { return id>=FX_SPAN && id<=FX_PEAK; }
 static void invalidate(void)
@@ -124,7 +124,7 @@ void audio_context(bool in_meter, unsigned m, bool active, bool hold, uint32_t n
 void audio_cue(cue_t id)
 {
     taskENTER_CRITICAL();
-    if (id<FX_CONTACT && !closing && enabled(id) &&
+    if ((id<FX_CONTACT || id==FX_INTERLOCK) && !closing && enabled(id) &&
         (event<FX_BATTERY || id>=FX_BATTERY)) event=id;
     taskEXIT_CRITICAL();
 }
@@ -218,7 +218,7 @@ void audio_report(unsigned m,float raw,float filtered,float count,uint32_t recei
 }
 static void start_part(uint32_t now)
 {
-    effect_t c=effects[playing];
+    effect_t c=playing==FX_INTERLOCK ? (effect_t){3100,1800,90,3,-400} : effects[playing];
     int delta=(int)part*c.interval;
     buzzer_clip(c.start+delta,c.end+delta,c.ms,volume(playing));
     ++part;
@@ -231,7 +231,7 @@ static void start(int id, bool test, uint32_t now)
     silence();
     if (!volume(id)) return;
     playing=id; preview=test; part=0; busy=true;
-    if (id<FX_CONTACT) start_part(now);
+    if (id<FX_CONTACT || id==FX_INTERLOCK) start_part(now);
     else end=now+650;
 }
 void audio_cancel_preview(void)
@@ -270,7 +270,7 @@ void audio_shutdown(bool goodbye)
 static bool advance(uint32_t now)
 {
     if (playing<0) return false;
-    if (playing>=FX_CONTACT) {
+    if (playing>=FX_CONTACT && playing!=FX_INTERLOCK) {
         if ((int32_t)(now-end)<0) {
             unsigned hz=playing==FX_CONTACT?2700:playing==FX_FLOOR?800:playing==FX_TOP?3200:2000;
             if (playing==FX_NEG && ((end-now)%250)<125) hz=0;
@@ -280,7 +280,7 @@ static bool advance(uint32_t now)
         }
     } else {
         if (buzzer_playing() || (int32_t)(now-end)<0) return true;
-        if (part<effects[playing].parts) {
+        if (part<(playing==FX_INTERLOCK ? 3 : effects[playing].parts)) {
             if ((int32_t)(now-part_due)>=0) start_part(now);
             return true;
         }

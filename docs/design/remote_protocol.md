@@ -36,6 +36,51 @@ ASCII `FWC1` requests the same exit as **OK**. Expect USB to restart without
 an acknowledgement. Reopen the same serial number and check the mode before
 requesting a destination from the returning mode picker.
 
+## Voltage interlock v1
+
+The instrument image uses command **0x2F**, response **0x99**, little-endian
+payloads and the same framing as the meter log. A NAK on the initial query
+means protection is unavailable. The Windows monitor then withholds
+protected requests. Meter logging and voltage selection remain available.
+
+| Request | Payload after version byte 1 |
+|---|---|
+| Query | Empty. Returns the snapshot and current cursor. |
+| Poll | Event cursor (u32). |
+| Poll before a protected 0x2D | Event cursor, nonzero intended request ID (two u32). |
+| Cancel | Event cursor, pending remote request ID, current epoch (three u32). |
+
+An intent names one new request and expires in 500 ms or on an epoch change.
+Send the matching 0x2D immediately and continue polling. A plain poll
+replaces an unused intent. No command confirms a prompt. Stop requests are
+scoped to the current remote ID and epoch. Never replay a switch after USB
+loss. Read the meter boot label with 0x2B and validate it with 0x2C before
+publishing events. Restart both cursors on a new connection.
+
+| Reply offset | Field |
+|---|---|
+| 0–3 | Version, phase, reason, target (four u8) |
+| 4, 8 | First event sequence and overwritten count (u32) |
+| 12, 16 | Phase epoch and request ID (u32). Local requests use ID 0. |
+| 20, 24 | Signed microvolts (i32), measured function (u8, DC 0, AC 1, absent 255) |
+| 25–28 | Event count, DC limit in mV, AC limit in mV, reference verified (four u8) |
+| 29–31 | Hardware sequence function, user function, remote request flag (three u8) |
+| 32 | Voltage sample tick (u32). Ignore when measurement is absent. |
+| 36 onward | Up to six 20-byte events from the 32-entry ring |
+
+Each event carries tick, request ID, epoch, signed microvolts (four 32-bit
+fields), then phase, reason, target and measured function (four bytes).
+Advance by lost count plus event count modulo 2³². Phases 0–8 are idle,
+checking DC, checking AC, confirmation, blocked, retry, applying, recovery
+and fault. Reasons 0–9 are none, voltage, overload, invalid, stale, loss,
+timeout, cancelled, unverified and routing failure. Targets 8–10 mean diode,
+capacitance and temperature on the handheld only.
+
+During a check the v1 meter log reports busy. GET_METER rejects snapshots.
+Mark a gap in the current segment and log events separately from readings.
+Acknowledge success only on a confirmed target. See the [validation
+restrictions](live_voltage_interlock.md) before testing.
+
 ## Filtered meter log v1
 
 The default `guest-stream` build adds these commands in the instrument image

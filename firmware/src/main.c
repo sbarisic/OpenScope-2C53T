@@ -47,6 +47,7 @@ extern void system_clock_config(void);
 #include "battery.h"
 #include "fpga.h"
 #include "meter_autoselect.h"
+#include "meter_interlock.h"
 #include "meter_data.h"
 #include "meter_voltage_wave.h"
 #include "flash_fs.h"
@@ -147,6 +148,14 @@ static bool startup_record_valid(void)
 
 static audio_config_t saved_audio;
 static bool audio_written;
+#ifdef CH1_STREAM
+static guard_limits_t saved_limits={GI_DEFAULT,GI_DEFAULT};
+#define PREF_WORDS (AUDIO_WORDS+3)
+static bool limits_changed(void) {return memcmp(&guard_limits,&saved_limits,sizeof saved_limits)!=0;}
+#else
+#define PREF_WORDS AUDIO_WORDS
+static bool limits_changed(void) {return false;}
+#endif
 static bool program_audio(unsigned i)
 {
     audio_record_t r={AUDIO_V1,audio_config,0};
@@ -158,6 +167,18 @@ static bool program_audio(unsigned i)
             return false;
         if (startup_page[i+j]!=w) return false;
     }
+#ifdef CH1_STREAM
+    /* Repack both preferences on compaction, writing the guard checksum
+     * last. A torn record must inhibit further erases. */
+    uint32_t packed=guard_limits.dc|((uint32_t)guard_limits.ac<<16);
+    uint32_t tail[3]={GUARD_V1,packed,guard_check(packed)};
+    for (unsigned j=0;j<3;j++) {
+        unsigned index=i+AUDIO_WORDS+j;
+        if (flash_word_program(STARTUP_SETTINGS_ADDR+4*index,tail[j])!=FLASH_OPERATE_DONE ||
+            startup_page[index]!=tail[j]) return false;
+    }
+    saved_limits=guard_limits;
+#endif
     saved_audio=r.data;
     audio_written=true;
     return true;
@@ -195,7 +216,7 @@ static bool startup_mode_save(startup_mode_t mode)
     bool ok = used == 0 || flash_sector_erase(STARTUP_SETTINGS_ADDR) == FLASH_OPERATE_DONE;
     for (unsigned i = 0; ok && i < (quality ? 6u : 4u); ++i)
         ok = flash_word_program(STARTUP_SETTINGS_ADDR + 4u * i, words[i]) == FLASH_OPERATE_DONE;
-    if (ok && (audio_written || memcmp(&audio_config,&saved_audio,sizeof saved_audio)))
+    if (ok && (audio_written || limits_changed() || memcmp(&audio_config,&saved_audio,sizeof saved_audio)))
         ok=program_audio(6);
     flash_bank2_lock();
     return ok && startup_record_valid() && startup_page[2] == (uint32_t)mode &&
@@ -209,7 +230,12 @@ static void startup_mode_load(void)
 #ifdef STARTUP_SETTINGS_ADDR
     saved_audio=audio_config;
     if (startup_record_valid()) {
+#ifdef CH1_STREAM
+        (void)pref_scan(startup_page,STARTUP_PAGE_WORDS,&audio_config,&guard_limits);
+        saved_limits=guard_limits;
+#else
         (void)audio_scan(startup_page,STARTUP_PAGE_WORDS,&audio_config);
+#endif
         saved_audio=audio_config;
         audio_written=startup_page[6]==AUDIO_V1;
         startup_mode = (startup_mode_t)startup_page[2];
@@ -229,10 +255,10 @@ void save_audio(bool flush)
         return;
     vTaskSuspendAll();
     bool ok=audio_valid(&audio_config);
-    if (ok && memcmp(&saved_audio,&audio_config,sizeof saved_audio)) {
+    if (ok && (limits_changed() || memcmp(&saved_audio,&audio_config,sizeof saved_audio))) {
         unsigned i=audio_scan(startup_page,STARTUP_PAGE_WORDS,NULL);
         if (i && startup_record_valid() && profile_writable(startup_page,6) &&
-            i+AUDIO_WORDS<=STARTUP_PAGE_WORDS) {
+            i+PREF_WORDS<=STARTUP_PAGE_WORDS) {
             flash_bank2_unlock();
             ok=program_audio(i);
             flash_bank2_lock();
@@ -242,7 +268,7 @@ void save_audio(bool flush)
     (void)xTaskResumeAll();
     if (!ok) {
         failed=now;
-        scope_show_popup("Audio save failed");
+        scope_show_popup("Preferences save failed");
     }
 #else
     (void)flush;
@@ -1270,6 +1296,9 @@ static void vInputTask(void *pvParameters)
 #endif
         bool got = xQueueReceive(xInputQueue, &event, wait) == pdTRUE;
         uint16_t held;
+#ifdef CH1_STREAM
+        guard_service();
+#endif
         if (button_scan_recover(&held)) input_key_resync(held, xDisplayQueue);
         else input_keys(got ? &event : NULL, xTaskGetTickCount(), xDisplayQueue);
 
@@ -1594,6 +1623,10 @@ int main(void)
      * And BEFORE the fpga_request_meter_mode(meter_submode) call below, which
      * consumes the restored meter submode, and before the display task exists. */
     settings_store_init();
+#ifdef CH1_STREAM
+    /* Never restore an old selector from persistent settings on boot. */
+    meter_submode=0;
+#endif
 
 #if defined(CAL_BACKUP_AUTO_RESTORE) && CAL_BACKUP_AUTO_RESTORE
     /* OFF by default. Manual `cal restore` is the primary path. Even when built

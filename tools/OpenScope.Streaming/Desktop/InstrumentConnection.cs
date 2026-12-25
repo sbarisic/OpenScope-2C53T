@@ -69,18 +69,6 @@ public partial class MainWindow
         activeReader.Cancel();
     }
 
-    bool ConfirmReturn(byte function)
-    {
-        if (function <= 1) return true;
-        if (function >= 8)
-        {
-            Status.Text = "Select a supported function on the handheld.";
-            return false;
-        }
-        return MessageBox.Show(this, $"Return to {MeterPoint.Function(function)}?\n\nDisconnect the leads from the circuit and check the meter jacks first.",
-            "Confirm meter wiring", MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) == MessageBoxResult.OK;
-    }
-
     // Only observation is retried. Never replay a switch after USB loss. The
     // stream image returns through Settings, so wait for that specific state
     // before applying a pending meter/scope destination once.
@@ -106,7 +94,11 @@ public partial class MainWindow
                         continue;
                     }
                     if (leaving ? state.Mode != Instrument.Settings : expected.HasValue && state.Mode != expected) return state;
-                    if (target == Instrument.Meter && state.Mode != Instrument.Streaming && !ConfirmReturn(state.Function)) return state;
+                    if (target == Instrument.Meter && state.Mode != Instrument.Streaming && state.Function > 1)
+                    {
+                        Status.Text = "Select voltage on the handheld before returning to Meter.";
+                        return state;
+                    }
                     token.ThrowIfCancellationRequested();
                     leaving = state.Mode == Instrument.Streaming;
                     sent = !leaving;
