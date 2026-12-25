@@ -39,14 +39,15 @@ all aliases. The 48 kHz resampler cannot undo aliases in the input.
 For faster signals select **Oscilloscope** on the device, enable the channel
 and use Normal acquisition. Choose **Scope CH1**, **Scope CH2** or **CH1 + CH2** on the PC
 before connecting. The timebase, range and trigger stay under device control.
-These three sources request individual records at up to 125 MS/s and skips the first
+These three sources request individual records at up to 125 MS/s and skip the first
 unreliable code. Zoom from 1× (1,023 usable codes) to 32× (32 centered codes).
 The paired view displays CH1 above CH2. It issues a single mask-3 request
 and requires matching capture IDs, ordered samples, timebase and length.
 Each vertical axis is relative to its own record mean. Vpp and estimated frequency
 use the whole record, even when zoomed. A blank frequency means the record
 did not yield a stable estimate. These records have gaps. Choose **Analog
-input** in USB Streaming for continuous recording and audio.
+input** in USB Streaming for continuous recording and audio. For the
+fourth scope source, see [interleaved CH1 at 250 MS/s](#fast-ch1-and-the-frequency-counter).
 
 ### Continuous spectrum
 
@@ -618,12 +619,13 @@ session ID, source, coupling, range and codec before it accepts samples.
 | 35 | Request counters with session u32. |
 | A4 | Eleven u32 fields in the order below. |
 
-For analog D=2, the monitor first sends CAPS `02 06`. Compared with `02 02`
-the reply adds a format mask before the build token. Mask 27 includes
-packed moves. On rejection retry `02 05` for mask 11 (binary, ternary and
-moving-pair banks). If that also fails, retry `02 03` for
-binary (1) or binary and ternary (3), then `02 02` without grouping.
-To enable grouping append the chosen mask (1, 3, 11 or 27) to the
+For analog D=2, the monitor first sends CAPS `02 07`. Compared with `02 02`
+the reply adds a format mask before the build token. Mask 59 includes
+sparse parity planes. On rejection retry `02 06` for mask 27 (packed
+moves), then `02 05` for mask 11 (binary, ternary and moving-pair banks).
+If that also fails, retry `02 03` for binary (1) or binary and ternary
+(3), then `02 02` without grouping.
+To enable grouping append the chosen mask (1, 3, 11, 27 or 59) to the
 nine-byte V2 START payload with codec mask 255. STATE echoes the chosen
 group format mask as byte 50, zero-based.
 For D=5…11 the analog monitor probes with `02 04`. The reply follows
@@ -747,7 +749,7 @@ in sample order, LSB first. For each bit b the ordinary code is
 Replace those upper bits at the indicated indices. Require strictly
 increasing indices, an exact length and a valid CRC for the whole group.
 
-**Moving-pair banks** require format mask 11 or 27 and E = 0x21…0x32.
+**Moving-pair banks** require format mask 11, 27 or 59 and E = 0x21…0x32.
 Start with B ≤ 254. After the same low-bit plane as binary banks, read
 E − 0x20 bytes of changes. Start the previous index at zero. Indices must
 increase strictly within 1…511. Each change moves the pair [B, B+1] by
@@ -765,7 +767,7 @@ Require the shortest representation. The zero prefix only applies to
 moves larger than 64. Each bank starts afresh. With more than 18 bytes
 of changes the encoder keeps the original FPGA block for A5 packing.
 
-**Packed moves** require mask 27. Use the same base, low-bit plane
+**Packed moves** require mask 27 or 59. Use the same base, low-bit plane
 and direction rule. E = 0x50 + the number of nibbles (1…36). Read each
 byte low nibble first and require zero padding in the last high nibble.
 For each change, read one prefix nibble p followed by any extra bits
@@ -781,9 +783,22 @@ in little-endian order. Use the shortest applicable form.
 
 The MCU probes eight evenly spaced samples to choose between byte and
 nibble tokens. That probe never discards data. The encoder still checks
-all samples and rejects a bank if the change list exceeds 18 bytes.
+all samples. A conventional bank can carry at most 18 bytes of moves.
 
-**Ternary banks** use E = `0x80` and require mask 3, 11 or 27. Read a 64-bit
+**Sparse parity planes** require mask 59 and E = `0x81`. Byte 2 contains
+the move length in nibbles (bits 0–6, 1…64) and the parity fill (bit 7,
+0 for `00`, 1 for `FF`). Bytes 3–10 form a 64-bit little-endian bitmap.
+Start with 64 copies of the fill byte. For each set bit, starting at
+the lowest, read one literal and replace that byte of the parity plane.
+A literal must differ from the fill. Require fewer than 55 literals so
+the extra control byte and bitmap cost less than the omitted bytes.
+Read the packed moves as above, with the same padding, index and rail
+checks. The entire bank must still fit in 84 bytes. The savings can pay
+for additional moves without increasing the maximum USB frame size.
+If neither representation fits, the MCU retains the original FPGA
+block for A5. A6 validation covers every bank before any is delivered.
+
+**Ternary banks** use E = `0x80` and require mask 3, 11, 27 or 59. Read a 64-bit
 little-endian presence map, then one nonzero byte per set bit. Each byte
 marks which of the corresponding eight samples differ from B. Read one
 sign bit per marked sample in order, packed LSB first. A 1 means B+1,
@@ -971,6 +986,40 @@ Duty cycle affected compressibility. In the same session
 10 kHz at 25% duty lost 1,730,048 samples, and 20 kHz at 75% duty
 lost 1,536 samples with recording alone. Check the loss counters even
 if the monitor shows a stable frequency.
+
+#### Sparse parity replay
+
+In 2,432,125 blocks from 63 saved analog files (up to 80,000 blocks
+per file), mask 59 fit 2,375,201 blocks in A6, up from 2,340,460 for
+mask 27. No previously eligible block grew. Counting only the blocks
+that fit both formats, the mean bank size fell from 75.15 to 74.10
+bytes before group headers. This comparison reconstructs the FPGA
+delta bodies in software. It excludes any gaps already in the files.
+
+In a separate C-to-Windows replay, 104,819,200 recorded samples and
+19,526,656 synthetic samples in eligible banks matched byte for byte.
+The firmware and Windows tests share a two-bank test vector with both
+fill values and changes at both ends of the parity map.
+
+On the 2C53T at 6.25 MS/s, range 7 and 10×, the same firmware
+accepted both masks. Each run used a separate ESP32 GPIO18 capture.
+The PC recorded, plotted and processed audio with the output muted
+except at 40 kHz, where it only recorded. The table shows USB data
+bytes per 512 received samples and the missing sample count.
+
+| Input | Duty | Seconds | Bytes, 27 → 59 | Missing, 27 → 59 |
+|---|---:|---:|---:|---:|
+| 10 kHz | 25% | 4 | 82.4 → 78.3 | 443,904 → 230,400 |
+| 20 kHz | 90% | 4 | 77.9 → 77.7 | 0 → 3,584 |
+| 20 kHz | 50% | 3 | 86.1 → 80.8 | 891,904 → 351,232 |
+| 30 kHz | 25% | 3 | 105.8 → 86.6 | 4,203,520 → 2,335,232 |
+| 40 kHz | 75% | 3 | 107.1 → 103.5 | 4,341,248 → 3,894,784 |
+
+With mask 59 and the combined workload, 1 kHz and 10 kHz at 50%
+duty recorded 18,830,336 and 31,413,760 samples respectively without
+gaps or audio underruns. At 20 kHz and 75% duty, two blocks were
+lost in three seconds. Short runs depend on analog noise and USB
+scheduling. Smaller banks alone cannot guarantee continuous capture.
 
 ### Earlier rate experiments
 

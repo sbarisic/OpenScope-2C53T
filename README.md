@@ -1,17 +1,29 @@
 # OpenScope 2C53T
 
-**Experimental CH1 streaming branch.** See the [build, receiver and bench guide](docs/design/ch1_streaming.md)
-for the integrated USB mode and Windows monitor. The regular release image
-does not include this feature. On one 2C53T, short tests reached **961.5 kS/s
-raw** and **6.25 MS/s** with lossless compression on a quiet open CH1
-input and an FPGA-generated triangle. On the most sensitive range the
-same open input reached **2.5 MS/s**. Signals that compress poorly can
-drop samples at higher rates. Auto starts at 250 kS/s until you qualify a rate on your PC.
-Entering and leaving USB Streaming restarts the scope to load the selected
-FPGA image. Ordinary scope mode retains 125 MS/s burst capture. The PC
-viewer can inspect and record either channel or a synchronized pair,
-zoom up to 32× or fold a stable periodic signal into one cycle.
-There are gaps between these captures.
+**Experimental streaming branch** · [Build and install](docs/design/ch1_streaming.md#reproduce-the-build) · [Windows receiver](docs/design/ch1_streaming.md#try-the-receiver) · [Bench results](docs/design/ch1_streaming.md#d2-with-a-driven-input)
+
+The `guest-stream` build adds two ways to get samples onto a PC.
+The upstream release images below do not include these extensions.
+
+| Goal | Select on the 2C53T | Select in the Windows monitor |
+| --- | --- | --- |
+| Record raw samples, listen or [demodulate AM/NFM](docs/design/ch1_streaming.md#live-am-and-narrowband-fm) | MENU → USB Streaming | Analog input |
+| Inspect fast signals on one or both channels | Oscilloscope, Normal acquisition | Scope CH1, Scope CH2 or CH1 + CH2 |
+| [Interleave both ADCs on CH1](docs/design/ch1_streaming.md#fast-ch1-and-the-frequency-counter) | Oscilloscope, CH1 alone, Normal, 256 ns/div | CH1 250 MS/s |
+
+**Continuous streaming** starts at 250 kS/s in Auto until you qualify
+a faster rate. Short tests on one scope reached 961.5 kS/s raw and
+6.25 MS/s with lossless compression on selected signals. Input noise,
+range and duty cycle all affect compression. Check for gaps before
+relying on a recording. Entering or leaving USB Streaming restarts the
+scope to load the corresponding FPGA image.
+
+**Scope captures** run at up to 125 MS/s per ADC or 250 MS/s on
+interleaved CH1. Each capture covers a short interval with gaps between
+records. The monitor can record these snapshots, zoom up to 32×, fold
+a stable waveform into one cycle or show its spectrum. On the scope,
+**SELECT → Readout → Counter** counts CH1 crossings independently of
+the displayed waveform.
 
 **Open-source firmware for the FNIRSI 2C53T, a $76 handheld oscilloscope, multimeter and signal generator.**
 

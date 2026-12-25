@@ -25,6 +25,13 @@ internal static class BinaryGroups
                 offset+=n;
                 continue;
             }
+            if (p[offset+1]==0x81)
+            {
+                int n=Sparse(p[offset..^4],default);
+                if (n==0) return false;
+                offset+=n;
+                continue;
+            }
             if (p[offset+1]==0x80)
             {
                 ulong map=ReadUInt64LittleEndian(p[(offset+2)..]);
@@ -110,6 +117,34 @@ internal static class BinaryGroups
             }
         }
         return pos==bank.Length && bits<8 && word==0;
+    }
+
+    // Sparse banks omit repeated parity bytes. Rebuild a bounded plane
+    // and reuse the packed-move rules, including rail and padding checks.
+    static int Sparse(ReadOnlySpan<byte> bank, Span<byte> output)
+    {
+        if (bank.Length<11) return 0;
+        int nibbles=bank[2]&127;
+        if (nibbles is 0 or >64) return 0;
+        byte fill=(byte)((bank[2]&128)==0 ? 0 : 255);
+        ulong map=ReadUInt64LittleEndian(bank[3..]);
+        int literals=BitOperations.PopCount(map), bytes=(nibbles+1)/2;
+        int length=11+literals+bytes;
+        if (literals>=55 || length>84 || length>bank.Length) return 0;
+        Span<byte> full=stackalloc byte[66+32];
+        full[0]=bank[0];
+        full[1]=(byte)(0x50+nibbles);
+        full.Slice(2,64).Fill(fill);
+        int pos=11;
+        while (map!=0)
+        {
+            byte value=bank[pos++];
+            if (value==fill) return 0;
+            full[2+BitOperations.TrailingZeroCount(map)]=value;
+            map&=map-1;
+        }
+        bank.Slice(pos,bytes).CopyTo(full[66..]);
+        return Moving(full[..(66+bytes)],output) ? length : 0;
     }
 
     static int MovingLength(int tag) => 66+(tag>=0x51 ? (tag-0x50+1)/2 : tag-0x20);
@@ -212,6 +247,13 @@ internal static class BinaryGroups
                 int length=MovingLength(exceptions);
                 if ((formats&(exceptions>=0x51 ? 16 : 8))==0 || !Moving(body[..length],samples))
                     throw new InvalidDataException("Invalid or unnegotiated moving pair");
+                body=body[length..];
+            }
+            else if (exceptions==0x81)
+            {
+                if ((formats&32)==0) throw new InvalidDataException("Unnegotiated sparse plane");
+                int length=Sparse(body,samples);
+                if (length==0) throw new InvalidDataException("Invalid sparse plane");
                 body=body[length..];
             }
             else if (exceptions==0x80)

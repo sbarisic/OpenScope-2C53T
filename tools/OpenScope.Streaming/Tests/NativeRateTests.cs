@@ -20,6 +20,18 @@ public class NativeRateTests
                 {
                     if (cmd==Wire.Group)
                     {
+                        if (received==12)
+                        {
+                            Assert.Throws<InvalidDataException>(()=>timeline.AcceptGroup(p,27));
+                            var sparse=timeline.AcceptGroup(p,59);
+                            Assert.Equal(2,sparse.Length);
+                            for (int j=0;j<2;j++)
+                                for (int i=0;i<512;i++)
+                                    Assert.Equal(100+j+(i<384 ? i/24%2*2 : 0)+(i is 1 or 511 ? 1 : 0),
+                                                 sparse[j].Samples[i]);
+                            received+=sparse.Length;
+                            return;
+                        }
                         if (received==11)
                         {
                             Assert.Throws<InvalidDataException>(()=>timeline.AcceptGroup(p,11));
@@ -95,8 +107,8 @@ public class NativeRateTests
                     }
                     received++;
                 });
-            Assert.Equal(12, received);
-            Assert.Equal(6144ul,timeline.Next);
+            Assert.Equal(14, received);
+            Assert.Equal(7168ul,timeline.Next);
         }
     }
 

@@ -62,9 +62,10 @@ static inline unsigned str_ternary(const uint8_t *samples, unsigned center, uint
 }
 
 /* Closely spaced changes often occur next to a square-wave edge.
- * Pack complete tokens into the last 18 bytes, low nibble first. */
+ * Pack complete tokens low nibble first. With a sparse parity plane
+ * the move list may use some of the space that plane saves. */
 static inline unsigned str_hop(uint8_t *dest, unsigned used, unsigned distance,
-                               unsigned gap, unsigned index, unsigned code)
+                               unsigned gap, unsigned index, unsigned code, unsigned limit)
 {
     unsigned token, length;
     if (distance==1 && gap<=4) {
@@ -80,13 +81,63 @@ static inline unsigned str_hop(uint8_t *dest, unsigned used, unsigned distance,
     } else {
         token=15 | (index<<4) | ((code&254)<<12); length=5;
     }
-    if (used+length>36) return 0;
+    if (used+length>limit) return 0;
     uint8_t *p=dest+(used>>1);
     if (used&1) token=(token<<4)|*p;
     p[0]=(uint8_t)token;
     if (length+(used&1)>2) p[1]=(uint8_t)(token>>8);
     if (length+(used&1)>4) p[2]=(uint8_t)(token>>16);
     return used+length;
+}
+
+/* An 8-byte bitmap marks parity bytes that differ from the fill value.
+ * Count bytes first to avoid building an oversized bank. Check again before
+ * modifying the original plane. Scratch no longer holds live samples. */
+static inline unsigned str_sparse_plane(uint8_t *out, uint8_t *scratch,
+                                         const uint8_t *tokens, unsigned hops)
+{
+    unsigned zeros=0, ones=0;
+    unsigned count=(hops+1)/2;
+#if defined(__ARM_FEATURE_SIMD32) && !defined(STREAM_TEST)
+    /* Saturating byte subtraction yields exactly one for each 00
+     * (respectively FF) lane and zero for every other byte. */
+    for (unsigned i=0;i<64;i+=4) {
+        uint32_t v;
+        __builtin_memcpy(&v,out+2+i,4);
+        zeros=__USADA8(__UQSUB8(0x01010101u,v),0,zeros);
+        ones=__USADA8(__UQSUB8(v,0xfefefefeu),0,ones);
+    }
+#else
+    for (unsigned i=0;i<64;i++) {
+        zeros+=out[2+i]==0;
+        ones+=out[2+i]==255;
+    }
+#endif
+    unsigned saved=ones>zeros ? ones : zeros;
+    if (saved<=9 || 75+count-saved>STR_PAIR_MAX) return 0;
+    uint8_t fill=ones>zeros ? 255 : 0;
+    unsigned pos=11;
+    for (unsigned i=0;i<8;i++) {
+        unsigned mask=0;
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 8
+#endif
+        for (unsigned j=0;j<8;j++) {
+            uint8_t v=out[2+i*8+j];
+            if (v!=fill) {
+                mask|=1u<<j;
+                scratch[pos++]=v;
+            }
+        }
+        scratch[3+i]=(uint8_t)mask;
+    }
+    if (pos>=66 || pos+count>STR_PAIR_MAX) return 0;
+    scratch[0]=out[0];
+    scratch[1]=0x81;
+    scratch[2]=(uint8_t)(hops | (fill&128));
+    memcpy(out,scratch,pos);
+    memcpy(out+pos,tokens,count);
+    return pos+count;
 }
 
 /* Return the number of bytes written, or zero to retain the original.
@@ -127,6 +178,9 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
             continue;
         }
 #endif
+#if defined(__ARM_FEATURE_SIMD32) && defined(__GNUC__) && !defined(__clang__) && !defined(STREAM_TEST)
+#pragma GCC unroll 4
+#endif
         for (unsigned j=0;j<4;j++,codes>>=2) {
             unsigned code=codes&3;
             if (code==3) {
@@ -154,6 +208,8 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
     if (moving && (base==255 || (unsigned)samples[0]-base>1))
         base=samples[0]==255 ? 254 : samples[0];
     unsigned hops=0;
+    uint8_t tokens[32];
+    unsigned limit=(formats&32) ? 64 : 36;
     /* Preserve byte tokens on wide transitions where literals dominate.
      * This small probe only selects the codec. Every sample still goes
      * through the lossless bounds check below. */
@@ -193,7 +249,7 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
                 unsigned gap=j-last;
                 last=j;
                 if (compact) {
-                    hops=str_hop(out+66,hops,distance,gap,j,samples[j]);
+                    hops=str_hop(tokens,hops,distance,gap,j,samples[j],limit);
                     if (!hops) return 0;
                     continue;
                 }
@@ -215,6 +271,12 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
         }
     }
     if (hops) {
+        if ((formats&32) && hops>=20) {
+            unsigned size=str_sparse_plane(out,samples,tokens,hops);
+            if (size) return size;
+            if (hops>36) return 0;
+        }
+        memcpy(out+66,tokens,(hops+1)/2);
         out[1]=(uint8_t)(0x50+hops);
         return 66+((hops+1)>>1);
     }

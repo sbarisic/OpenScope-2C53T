@@ -83,6 +83,58 @@ public class BinaryGroupTests
         Assert.Equal(1,accepted);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void SparsePlaneUsesBothFillValuesAndExtendedMoves(int fill)
+    {
+        Assert.Equal(Wire.Wrap(Wire.Caps,[2,7]),Wire.Request(Wire.Caps,1,version:2,divisor:2,grouped:true,groupFormats:59));
+        byte[] body=[..new byte[12],(byte)(100+fill),0x81,(byte)(48+128*fill),..new byte[8],..new byte[24],..new byte[4]];
+        for (int j=0;j<16;j++)
+        {
+            int index=24*(j+1);
+            int word=(7+(index>>8) | (index&255)<<4) << ((j&1)*4);
+            body[23+j*3/2]|=(byte)word;
+            body[24+j*3/2]|=(byte)(word>>8);
+        }
+        int accepted=0;
+        new FrameReader().Feed(Packet(body),(_,p)=>{
+            var t=new Timeline(0);
+            Assert.Throws<InvalidDataException>(()=>t.AcceptGroup(p,27));
+            var block=Assert.Single(t.AcceptGroup(p,59));
+            for (int i=0;i<512;i++)
+                Assert.Equal(100+fill+(i<384 ? 2*(i/24%2) : 0),block.Samples[i]);
+            accepted++;
+        });
+        Assert.Equal(1,accepted);
+    }
+
+    [Fact]
+    public void SparseMapRejectsTruncationPaddingAndRedundantLiterals()
+    {
+        int accepted=0;
+        void Check(byte ctrl, byte map, params byte[] payload)
+        {
+            byte[] body=[..new byte[12],128,0x81,ctrl,map,..new byte[7],..payload,..new byte[4]];
+            new FrameReader().Feed(Packet(body),(_,p)=>{
+                var samples=Assert.Single(new Timeline(0).AcceptGroup(p,59)).Samples;
+                Assert.Equal(128,samples[0]);
+                Assert.Equal(130,samples[1]);
+                Assert.Equal(130,samples[8]);
+                Assert.Equal(129,samples[9]);
+                accepted++;
+            });
+        }
+        Check(1,2,2,0);
+        Check(1,2,2);
+        Check(1,2,0,0);
+        Check(1,2,2,0x10);
+        Check(1,2,2,0,0);
+        Check(0,0);
+        Check(65,0,new byte[33]);
+        Assert.Equal(1,accepted);
+    }
+
     [Fact]
     public void PackedMovesRequireExactNibbleLengthAndPadding()
     {

@@ -84,6 +84,31 @@ static void hop_vector(void)
     puts("");
 }
 
+static void sparse_plane_vector(void)
+{
+    uint8_t f[STREAM_BYTES]={0}, work[512];
+    str_put(f+4,123,4);
+    str_put(f+8,12*512+16,8);
+    unsigned offset=16;
+    for (unsigned bank=0;bank<2;bank++) {
+        uint8_t p[145]={0};
+        for (unsigned j=0;j<=16;j++) {
+            p[j*6]=3;
+            p[128+j]=100+bank+2*(j&1);
+        }
+        /* Toggle samples in both the first and last bitmap positions. */
+        p[0]|=(1u<<2)|(2u<<4);
+        p[127]|=1u<<6;
+        unsigned n=str_binary(p,sizeof p,work,f+offset,59);
+        assert(n==37 && f[offset+1]==0x81);
+        offset+=n;
+    }
+    str_put(f+offset,str_crc(f+4,offset-4),4);
+    unsigned total=str_wrap(f,STR_GROUP,offset);
+    for (unsigned i=0;i<total;i++) printf("%02x",f[i]);
+    puts("");
+}
+
 static void predictor_vector(void)
 {
     uint8_t f[STREAM_BYTES]={0}, p[256];
@@ -172,4 +197,5 @@ int main(void)
     predictor_vector();
     moving_vector();
     hop_vector();
+    sparse_plane_vector();
 }

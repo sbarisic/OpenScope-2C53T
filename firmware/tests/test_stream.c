@@ -114,13 +114,28 @@ static void test_moving(void)
     for (unsigned i=0;i<sizeof cases/sizeof cases[0];i++) {
         for (unsigned used=30;used<=36;used++) {
             memset(packed,0x55,sizeof packed);
-            unsigned n=str_hop(packed+1,used,cases[i][0],cases[i][1],511,255);
+            unsigned n=str_hop(packed+1,used,cases[i][0],cases[i][1],511,255,36);
             unsigned end=used+cases[i][2];
             assert(n==(end>36 ? 0 : end));
             assert(packed[0]==0x55 && packed[19]==0x55);
             if (n&1) assert((packed[1+n/2]&0xf0)==0);
             if (used&1) assert((packed[1+used/2]&15)==5);
         }
+    }
+    /* Sixteen moves 24 samples apart need 48 nibbles. Omitting the
+     * all-zero or all-one parity plane makes the bank fit. */
+    for (unsigned fill=0;fill<2;fill++) {
+        memset(input,0,sizeof input);
+        for (unsigned j=0;j<=16;j++) {
+            input[j*6]=3;
+            input[128+j]=100+fill+2*(j&1);
+        }
+        assert(!str_binary(input,145,scratch,packed+1,27));
+        memset(packed,0x55,sizeof packed);
+        assert(str_binary(input,145,scratch,packed+1,59)==35);
+        assert(packed[0]==0x55 && packed[STR_PAIR_MAX+1]==0x55);
+        assert(packed[1]==100+fill && packed[2]==0x81 && packed[3]==48+128*fill);
+        for (unsigned i=4;i<12;i++) assert(!packed[i]);
     }
     for (unsigned n=1;n<=10;n++) {
         memset(input,0,sizeof input);
@@ -484,6 +499,14 @@ int main(int argc, char **argv)
     request(STR_STOP,clustered,4);
     assert(size==31+56 && bytes[1]==STR_GROUP && bytes[16]==17 && bytes[17]==128);
     predict=false;
+    ext[1]=7;
+    request(STR_CAPS,ext,2);
+    assert(size==73 && bytes[67]==59);
+    clustered[0]++;
+    clustered[9]=59;
+    request(STR_START,clustered,10);
+    assert(size==56 && bytes[54]==59);
+    request(STR_STOP,clustered,4);
     ext[1]=6;
     request(STR_CAPS,ext,2);
     assert(size==73 && bytes[67]==27);
