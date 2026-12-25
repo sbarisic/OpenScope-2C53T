@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace OpenScope.Streaming;
 
 [Flags]
-public enum Workload { Disk = 1, Plot = 2, Audio = 4, Combined = 7 }
+public enum Workload { Disk = 1, Plot = 2, Audio = 4, Combined = 7, Spectrum = 8 }
 
 public sealed record Qualification(string Profile, uint Firmware, Workload Workload, byte Divisor)
 {

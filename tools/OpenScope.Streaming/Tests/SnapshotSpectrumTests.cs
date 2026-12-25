@@ -59,6 +59,44 @@ public class SnapshotSpectrumTests
     }
 
     [Fact]
+    public void ContinuousSpectrumUsesExactRateAndClearsAtGaps()
+    {
+        const double rate=12500000.0/3;
+        var samples=Enumerable.Range(0,SnapshotSpectrum.StreamSamples+512)
+            .Select(i=>(byte)Math.Round(128+72*Math.Sin(Math.Tau*i*100000/rate))).ToArray();
+        var history=samples.Chunk(512).Select((v,i)=>new Block((ulong)i*512,v,0,0)).ToArray();
+        history[0].Samples[100]=0; // Outside the most recent window.
+        history[1]=history[1] with {Gap=512};
+        var a=new SnapshotSpectrum();
+        Assert.True(a.AnalyzeRecent(history,rate,out bool rail));
+        Assert.False(rail);
+        Assert.InRange(a.Peaks[0].Hertz,99998,100002);
+        Assert.Equal(rate/2,(a.Levels.Length-1)*a.BinHz);
+        history[^1].Samples[51]=227; // Raw stream still has headroom.
+        Assert.True(a.AnalyzeRecent(history,rate,out rail));
+        Assert.False(rail);
+        history[^1].Samples[51]=255;
+        Assert.True(a.AnalyzeRecent(history,rate,out rail));
+        Assert.True(rail);
+        history[^2]=history[^2] with { Gap=1 };
+        Assert.False(a.AnalyzeRecent(history,rate,out _));
+        Assert.True(a.Levels.IsEmpty && a.Peaks.IsEmpty);
+        history[^2]=history[^2] with { Gap=0, First=42 };
+        Assert.False(a.AnalyzeRecent(history,rate,out _));
+        Assert.False(a.AnalyzeRecent(history[..3],rate,out _));
+    }
+
+    [Fact]
+    public void AutomaticRatesDistinguishTheTwoRenderingWorkloads()
+    {
+        var time=new Qualification("pc",1,Workload.Combined,3);
+        var fft=new Qualification("pc",1,Workload.Spectrum|Workload.Disk|Workload.Audio,5);
+        Assert.Equal(50,Qualification.Choose([time],"pc",1,Workload.Spectrum));
+        Assert.Equal(50,Qualification.Choose([fft],"pc",1,Workload.Plot));
+        Assert.Equal(5,Qualification.Choose([time,fft],"pc",1,Workload.Spectrum|Workload.Audio));
+    }
+
+    [Fact]
     public void DoesNotLabelBroadbandNoiseOrInventAnUnverifiedClock()
     {
         var analyzer=new SnapshotSpectrum();

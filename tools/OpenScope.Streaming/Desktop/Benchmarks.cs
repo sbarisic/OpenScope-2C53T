@@ -29,8 +29,10 @@ public partial class MainWindow
     int ActiveRate => (int)(link?.Rate ?? Wire.Rate);
     int Seconds => new[] {30,600,1800}[Duration.SelectedIndex];
     byte Requested => Rates.SelectedIndex <= 0 ? (byte)50 : (byte)(51 - Rates.SelectedIndex);
+    // The automatic rate callback runs off the dispatcher thread.
+    volatile Workload chart=Workload.Plot;
     Workload Features(bool disk) => (disk ? Workload.Disk : 0) |
-        (ShowTrace.IsChecked == true ? Workload.Plot : 0) |
+        (ShowTrace.IsChecked == true ? chart : 0) |
         (Listen.IsChecked == true && Source.SelectedIndex != 3 ? Workload.Audio : 0);
 
     static List<Qualification> LoadResults()
@@ -49,7 +51,8 @@ public partial class MainWindow
             endpoint = device.ID;
         }
         catch { endpoint = "no-output"; }
-        return $"{Environment.MachineName}|{port.Serial}|{port.Name}|{GetType().Module.ModuleVersionId}|{typeof(Link).Module.ModuleVersionId}|{diskRoot}|{endpoint}";
+        string detector=Tuning.Mode==AudioMode.Direct ? "" : "|"+Tuning.Mode;
+        return $"{Environment.MachineName}|{port.Serial}|{port.Name}|{GetType().Module.ModuleVersionId}|{typeof(Link).Module.ModuleVersionId}|{diskRoot}|{endpoint}{detector}";
     }
 
     RadioTuning Tuning
@@ -81,16 +84,15 @@ public partial class MainWindow
         var wanted = Features(PlanDisk.IsChecked == true);
         string profile = Profile(port);
         var tuning=Tuning;
-        if (tuning.Mode!=AudioMode.Direct) profile+="|"+tuning.Mode;
         var l = new Link(new WindowsMonitor(port), (byte)Ranges.SelectedIndex, (byte)Coupling.SelectedIndex,
             (byte)Source.SelectedIndex, Requested) {
-            Tuning = tuning, Profile = profile, TraceEnabled = wanted.HasFlag(Workload.Plot),
+            Tuning = tuning, Profile = profile, TraceEnabled = (wanted & (Workload.Plot|Workload.Spectrum))!=0,
             AudioEnabled = wanted.HasFlag(Workload.Audio), Volume = bench ? 0 : (float)Volume.Value
         };
         if (Rates.SelectedIndex == 0)
             l.AutoDivisor = fw => Qualification.Choose(qualified,l.Profile,fw,
                 (wanted & Workload.Disk) | (l.AudioEnabled ? Workload.Audio : 0) |
-                (l.TraceEnabled ? Workload.Plot : 0));
+                (l.TraceEnabled ? chart : 0));
         return l;
     }
 
@@ -141,14 +143,14 @@ public partial class MainWindow
         int seconds = Seconds;
         byte source = (byte)Source.SelectedIndex;
         if (source == 3 && disk) { Status.Text = "Disable disk for MCU margin tests"; return; }
-        bool plot = mode.HasFlag(Workload.Plot), audio = mode.HasFlag(Workload.Audio);
+        bool plot = (mode & (Workload.Plot|Workload.Spectrum))!=0, audio = mode.HasFlag(Workload.Audio);
         testing = true;
         ages.Clear();
         longestPause = previousDraw = pendingTrace = 0;
         if (plot) System.Windows.Media.CompositionTarget.Rendering += OnRendering;
         Connect.IsEnabled = Scan.IsEnabled = Devices.IsEnabled = Ranges.IsEnabled = Coupling.IsEnabled =
             Rates.IsEnabled = Source.IsEnabled = Listen.IsEnabled = ShowTrace.IsEnabled =
-            TuningControls.IsEnabled = Duration.IsEnabled = PlanDisk.IsEnabled = false;
+            SpanBox.IsEnabled = TuningControls.IsEnabled = Duration.IsEnabled = PlanDisk.IsEnabled = false;
         Benchmark.Content = "Cancel benchmark";
         var l = link = NewLink(port,true);
         using var cts = cancel = new CancellationTokenSource();
@@ -242,7 +244,7 @@ public partial class MainWindow
             Benchmark.Content = "Run benchmark";
             Connect.IsEnabled = Scan.IsEnabled = Devices.IsEnabled = Ranges.IsEnabled = Coupling.IsEnabled =
                 Rates.IsEnabled = Source.IsEnabled = Listen.IsEnabled = ShowTrace.IsEnabled =
-                TuningControls.IsEnabled = Duration.IsEnabled = PlanDisk.IsEnabled = true;
+                SpanBox.IsEnabled = TuningControls.IsEnabled = Duration.IsEnabled = PlanDisk.IsEnabled = true;
             Record.IsEnabled = false;
             Record.Content = "Record raw";
         }

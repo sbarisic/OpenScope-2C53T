@@ -21,7 +21,12 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        SpanBox.ItemsSource = SpansUs.Select(t => t < 1000 ? $"{t} µs" : $"{t/1000} ms");
+        SpanBox.ItemsSource = SpansUs.Select(t => t < 1000 ? $"{t} µs" : $"{t/1000} ms").Append("Spectrum");
+        SpanBox.SelectionChanged += (_,_) =>
+        {
+            chart = SpanBox.SelectedIndex==SpansUs.Length ? Workload.Spectrum : Workload.Plot;
+            EdgeLock.IsEnabled = chart==Workload.Plot;
+        };
         SpanBox.SelectedIndex = Array.IndexOf(SpansUs, 20000);
         Rates.Items.Add("Auto");
         for (int d = 50; d >= 2; d--) Rates.Items.Add($"{Wire.Clock / (1000.0*d):0.###} kS/s{(d < 13 ? " *" : "")}");
@@ -237,6 +242,7 @@ public partial class MainWindow : Window
     // The full converter range stays visible, including both clipping rails.
     void DrawAxis(Ch1Scale scale, bool analog, int w, int h, Ch1Scale? second = null)
     {
+        CarrierLine.Visibility=Visibility.Hidden;
         SpectrumAxis.Visibility=Visibility.Hidden;
         Axis.Visibility=Visibility.Visible;
         int visible = 0;
@@ -291,6 +297,11 @@ public partial class MainWindow : Window
         double? dcReference = history.Length > 0 ? dcZero ?? factoryZero : null;
         int w = (int)Plot.ActualWidth, h = (int)Plot.ActualHeight;
         if (w < 10 || h < 10) return;
+        if (!SnapshotMode && chart==Workload.Spectrum && link is { Running:true, TraceEnabled:true } stream)
+        {
+            DrawStreamSpectrum(history,stream,w,h);
+            return;
+        }
         var scale = DrawScale(history, w, h, dcReference);
         Frequency.Text = "";
         if (history.Length == 0) { Dense.Source = null; Trace.Data = null; return; }

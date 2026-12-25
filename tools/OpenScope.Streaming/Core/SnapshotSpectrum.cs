@@ -10,10 +10,12 @@ public sealed class SnapshotSpectrum
 {
     Complex[] bins=[], roots=[];
     double[] window=[], levels=[];
+    public const int StreamSamples=8192;
+    byte[] recent=[];
     double gain;
     readonly SpectralPeak[] peaks=new SpectralPeak[3];
     int count;
-    public ReadOnlySpan<double> Levels => levels;
+    public ReadOnlySpan<double> Levels => BinHz>0 ? levels : [];
     public ReadOnlySpan<SpectralPeak> Peaks => peaks.AsSpan(0,count);
     public double BinHz { get; private set; }
 
@@ -23,10 +25,38 @@ public sealed class SnapshotSpectrum
     public void Analyze(ScopeSnapshot record)
     {
         if (!Supports(record)) throw new ArgumentException("Expected a time-ordered scope record with a known rate.");
-        ReadOnlySpan<byte> data=record.Samples;
+        TransformRecord(record.Samples,record.Rate);
+    }
+
+    // One FFT needs one continuous sample clock. An explicit gap on the
+    // first used block is fine if all needed samples follow the gap.
+    public bool AnalyzeRecent(Block[] history,double rate,out bool atRail)
+    {
+        atRail=false;
+        count=0;
+        BinHz=0;
+        if (history.Length==0 || !double.IsFinite(rate) || rate<=0) return false;
+        if (recent.Length==0) recent=new byte[StreamSamples];
+        int need=StreamSamples;
+        for (int i=history.Length-1;i>=0 && need>0;i--)
+        {
+            var b=history[i];
+            if (i<history.Length-1 && (history[i+1].Gap!=0 || b.End!=history[i+1].First)) return false;
+            int take=Math.Min(need,b.Samples.Length);
+            need-=take;
+            b.Samples.AsSpan(b.Samples.Length-take).CopyTo(recent.AsSpan(need));
+        }
+        if (need!=0) return false;
+        atRail=recent.AsSpan().IndexOfAny((byte)0,(byte)255)>=0;
+        TransformRecord(recent,rate);
+        return true;
+    }
+
+    void TransformRecord(ReadOnlySpan<byte> data,double rate)
+    {
         if (window.Length!=data.Length) Prepare(data.Length);
         int n=bins.Length;
-        BinHz=(double)record.Rate/n;
+        BinHz=rate/n;
         count=0;
         double mean=0;
         for (int i=0;i<data.Length;i++) mean+=data[i]*window[i];

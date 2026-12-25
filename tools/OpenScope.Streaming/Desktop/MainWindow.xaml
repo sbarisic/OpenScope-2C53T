@@ -89,6 +89,7 @@
       <Line Name="ZeroLine" Stroke="#609E9C" StrokeDashArray="5,4" Visibility="Hidden"/>
       <Image Name="Dense" SnapsToDevicePixels="True" IsHitTestVisible="False"/>
       <Path Name="Trace" Stroke="#FFCB69" StrokeThickness="1.25"/>
+      <Line Name="CarrierLine" Stroke="#74DDC7" StrokeDashArray="4,3" Visibility="Hidden"/>
       <Path Name="Trace2" Stroke="#62CBFF" StrokeThickness="1.25"/>
      </Canvas>
     </Grid>
@@ -111,8 +112,8 @@
   </DockPanel>
   <DockPanel Name="StreamingControls" Grid.Row="5">
    <Button Name="Record" DockPanel.Dock="Right" Content="Record raw" Background="#963D4B" Click="ToggleRecording" IsEnabled="False"/>
-   <TextBlock VerticalAlignment="Center" Text="Time span"/>
-   <ComboBox Name="SpanBox" Margin="10,0,14,0" Width="100" ToolTip="Visible time across the plot. Short spans show individual samples."/>
+   <TextBlock VerticalAlignment="Center" Text="View"/>
+   <ComboBox Name="SpanBox" Margin="10,0,14,0" Width="116" ToolTip="Choose a time span or a spectrum of the newest 8,192 uninterrupted samples. This affects the display only."/>
    <CheckBox Name="EdgeLock" VerticalAlignment="Center" Foreground="#E8EFF5" Margin="0,0,12,0" Content="Rising edge" ToolTip="Align the display to a recent rising edge at 25% of the plot. Free runs if there is no suitable edge. Recording and audio stay live."/>
    <CheckBox Name="Listen" VerticalAlignment="Center" Foreground="#E8EFF5" IsChecked="True" Content="Listen"/>
    <StackPanel Name="TuningControls" Orientation="Horizontal" VerticalAlignment="Center">

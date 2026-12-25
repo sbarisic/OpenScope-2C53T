@@ -8,31 +8,69 @@ public partial class MainWindow
 {
     readonly SnapshotSpectrum upperSpectrum=new(), lowerSpectrum=new();
     int spectrumWidth, spectrumHeight;
-    uint spectrumRate;
+    double spectrumRate;
 
     static string SpectrumLabel(SnapshotSpectrum spectrum,ScopeSnapshot record)
+        => SpectrumLabel(spectrum,$"CH{record.Channel+1}"+(record.AtRail ? "   At rail" : ""));
+
+    static string SpectrumLabel(SnapshotSpectrum spectrum,string prefix)
     {
-        string prefix=$"CH{record.Channel+1}"+(record.AtRail ? "   At rail" : "");
         if (spectrum.Peaks.IsEmpty) return prefix+"   No distinct peak";
         var peak=spectrum.Peaks[0];
         return $"{prefix}   {TraceFrequency.Format(peak.Hertz)}   {peak.Dbfs:0.0} dBFS";
     }
 
-    void DrawSpectrum(ScopeSnapshot record,int w,int h)
+    int BeginSpectrum(int w,int h,double rate)
     {
         int height=Math.Max(1,h-25);
-        if (SpectrumAxis.Visibility!=Visibility.Visible || spectrumWidth!=w || spectrumHeight!=height || spectrumRate!=record.Rate)
-            SetSpectrumAxis(w,height,record.Rate);
+        if (SpectrumAxis.Visibility!=Visibility.Visible || spectrumWidth!=w || spectrumHeight!=height || spectrumRate!=rate)
+            SetSpectrumAxis(w,height,rate);
+        Zero.Visibility=Visibility.Collapsed;
+        CarrierLine.Visibility=Visibility.Hidden;
         Axis.Visibility=Visibility.Hidden;
         SpectrumAxis.Visibility=Visibility.Visible;
         ZeroLine.Visibility=Visibility.Hidden;
         Dense.Source=null;
+        Trace.Data=Trace2.Data=null;
+        Frequency.Text="";
+        return height;
+    }
+
+    void DrawStreamSpectrum(Block[] history,Link stream,int w,int h)
+    {
+        double rate=stream.Rate;
+        int height=BeginSpectrum(w,h,rate);
+        Rate.Text=$"{rate/1000:0.###} kS/s    ·    8,192 samples    ·    Hann";
+        if (!upperSpectrum.AnalyzeRecent(history,rate,out bool atRail))
+        {
+            Readings.Text="Waiting for uninterrupted samples";
+            Reference.Text="Spectrum paused";
+            return;
+        }
+        Trace.Data=SpectrumLine(upperSpectrum,w,height);
+        bool analog=Source.SelectedIndex==0;
+        string prefix=analog ? (atRail ? "CH1   At rail" : "CH1") : "Test signal";
+        Readings.Text=SpectrumLabel(upperSpectrum,prefix);
+        if (stream.Tuning.Mode!=AudioMode.Direct)
+        {
+            var tuned=stream.Tuning;
+            CarrierLine.X1=CarrierLine.X2=(w-1)*2*tuned.CarrierHz/rate;
+            CarrierLine.Y2=height;
+            CarrierLine.Visibility=Visibility.Visible;
+            Reference.Text=$"Tuned to {TraceFrequency.Format(tuned.CarrierHz)}";
+            if (!upperSpectrum.Peaks.IsEmpty)
+                Reference.Text+=$"    Peak offset {(upperSpectrum.Peaks[0].Hertz-tuned.CarrierHz)/1000:+0.###;-0.###;0} kHz";
+        }
+        else OtherPeaks();
+    }
+
+    void DrawSpectrum(ScopeSnapshot record,int w,int h)
+    {
+        int height=BeginSpectrum(w,h,record.Rate);
         upperSpectrum.Analyze(record);
         Trace.Data=SpectrumLine(upperSpectrum,w,height);
-        Trace2.Data=null;
         Rate.Text=$"{record.Rate/1e6:0.######} MS/s    ·    Hann";
         Readings.Text=SpectrumLabel(upperSpectrum,record);
-        Frequency.Text="";
         if (record.Second is { } second)
         {
             lowerSpectrum.Analyze(second);
@@ -41,15 +79,16 @@ public partial class MainWindow
                 { Foreground=Trace2.Stroke });
             Reference.Text="Strongest peak per channel   ·   Full scale at 255 codes peak to peak";
         }
-        else
-        {
-            Reference.Text="Other peaks";
-            var peaks=upperSpectrum.Peaks;
-            if (peaks.Length<2) Reference.Text="Full scale at 255 codes peak to peak";
-            for (int i=1;i<peaks.Length;i++)
-                Reference.Text+=$"     {TraceFrequency.Format(peaks[i].Hertz)}  {peaks[i].Dbfs-peaks[0].Dbfs:0.0} dBc";
-        }
+        else OtherPeaks();
         Footer.Text=$"FFT of {record.Samples.Length:N0} samples per channel   ·   DC removed   ·   Peaks can include harmonics and aliases.";
+    }
+
+    void OtherPeaks()
+    {
+        var peaks=upperSpectrum.Peaks;
+        Reference.Text=peaks.Length<2 ? "Full scale at 255 codes peak to peak" : "Other peaks";
+        for (int i=1;i<peaks.Length;i++)
+            Reference.Text+=$"     {TraceFrequency.Format(peaks[i].Hertz)}  {peaks[i].Dbfs-peaks[0].Dbfs:0.0} dBc";
     }
 
     static double SpectrumY(double db,int h) => h*Math.Clamp((6-db)/96,0,1);
@@ -76,7 +115,7 @@ public partial class MainWindow
         return path;
     }
 
-    void SetSpectrumAxis(int w,int h,uint rate)
+    void SetSpectrumAxis(int w,int h,double rate)
     {
         spectrumWidth=w;
         spectrumHeight=h;

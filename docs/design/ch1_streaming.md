@@ -48,6 +48,22 @@ use the whole record, even when zoomed. A blank frequency means the record
 did not yield a stable estimate. These records have gaps. Choose **Analog
 input** in USB Streaming for continuous recording and audio.
 
+### Continuous spectrum
+
+In USB Streaming, turn on **Live trace** and choose **View → Spectrum**.
+The graph uses the latest 8,192 uninterrupted raw samples. It clears
+after a gap until it has another complete window. The horizontal axis
+runs to half the negotiated sample rate. The same Hann window and level
+reference as the snapshot FFT apply. With AM or NFM selected, the dashed
+line marks the tuned carrier. The signed offset compares the strongest
+visible labeled peak to that setting. It can point to a different signal.
+
+Switching views leaves recording and playback running. Spectrum has its
+own benchmark workload. A time-domain plot qualification does not qualify
+the spectrum display, or vice versa. Select the view before starting a
+benchmark. During a live session the monitor keeps the negotiated rate
+and updates the qualification warning when you switch.
+
 ### Live AM and narrowband FM
 
 Choose **Analog input** in the Windows monitor, enable **Listen**, then
