@@ -15,8 +15,29 @@
 #include <math.h>
 #include <string.h>
 
-void scope_measure_levels(const uint8_t *samples, uint16_t n,
-                          scope_measure_t *out)
+/* Find a stable logic level in each half of a bimodal histogram.
+ * Overshoot can be a substantial fraction of a short period. Taking 90%
+ * of a peak can start the fall timer at the end of rising-edge ringing. */
+static bool plateau(const uint16_t *hist, unsigned start, unsigned stop,
+                    unsigned n, unsigned radius, uint8_t *level)
+{
+    unsigned total=0, below=0;
+    for (unsigned i=start;i<stop;i++) total+=hist[i];
+    if (total*10<n) return false;
+    for (unsigned i=start;i<stop;i++) {
+        below+=hist[i];
+        if (2*below<total) continue;
+        unsigned count=0;
+        for (unsigned j=i>start+radius?i-radius:start;j<=i+radius && j<stop;j++)
+            count+=hist[j];
+        *level=(uint8_t)i;
+        return count*5>=total*3;
+    }
+    return false;
+}
+
+static void levels(const uint8_t *samples, uint16_t n, scope_measure_t *out,
+                   uint8_t *edge_levels)
 {
     if (out == NULL)
         return;
@@ -95,16 +116,36 @@ void scope_measure_levels(const uint8_t *samples, uint16_t n,
      * pp_robust stayed 2 in all 40, and no real signal in the fixtures has
      * pp_robust below 10. */
     out->level_valid = (out->pp_robust >= SCOPE_MEASURE_MIN_PP);
+    if (edge_levels && out->level_valid) {
+        unsigned split=(rob_hi+rob_lo+1)/2;
+        unsigned radius=(out->pp_robust+15u)/16u;
+        uint8_t low,high;
+        if (plateau(hist,smin,split,n,radius,&low) &&
+            plateau(hist,split,smax+1u,n,radius,&high) &&
+            (high-low)*5>=2*out->pp_robust) {
+            edge_levels[0]=low;
+            edge_levels[1]=high;
+        } else {
+            edge_levels[0]=rob_lo;
+            edge_levels[1]=rob_hi;
+        }
+    }
+}
+
+void scope_measure_levels(const uint8_t *samples, uint16_t n, scope_measure_t *out)
+{
+    levels(samples,n,out,NULL);
 }
 
 void scope_measure_record(const uint8_t *samples, uint16_t n, scope_measure_t *out)
 {
-    scope_measure_levels(samples, n, out);
+    uint8_t edge_levels[2];
+    levels(samples,n,out,edge_levels);
     if (!out || !out->level_valid)
         return;                     /* duty/cycles would be counting noise */
 
     const uint8_t smin = out->min, smax = out->max;
-    const uint8_t rob_lo = out->lo_robust, rob_hi = out->hi_robust;
+    const uint8_t rob_lo = edge_levels[0], rob_hi = edge_levels[1];
     /* ── Pass 2: duty cycle ────────────────────────────────────────────
      *
      * Fraction of the record spent above the mid-level, mid = (min+max)/2.
@@ -257,7 +298,7 @@ void scope_measure_record(const uint8_t *samples, uint16_t n, scope_measure_t *o
      * caller-supplied sample_rate this board does not have). Here it is in the
      * unit the instrument actually observes.
      *
-     * The 10/90 references come from the TRIMMED span [rob_lo, rob_hi], not the
+     * The 10/90 references use stable plateaus or the trimmed span, not the
      * raw extremes, so a handful of noise-tail samples cannot stretch the
      * levels and shorten every edge — the same reasoning as pp_robust. Each
      * crossing is linearly interpolated between its bracketing samples;
@@ -278,17 +319,20 @@ void scope_measure_record(const uint8_t *samples, uint16_t n, scope_measure_t *o
                 float prev = (float)samples[i - 1];
                 float cur  = (float)samples[i];
 
-                if (rise_start < 0.0f && prev < l10 && cur >= l10)
+                /* Restart an unfinished crossing if the signal returned to
+                 * its starting side before reaching the other threshold. */
+                if (rise_end < 0.0f && prev < l10 && cur >= l10)
                     rise_start = (float)(i - 1u) + (l10 - prev) / (cur - prev);
                 if (rise_start >= 0.0f && rise_end < 0.0f &&
                     prev < l90 && cur >= l90)
                     rise_end = (float)(i - 1u) + (l90 - prev) / (cur - prev);
 
-                if (fall_start < 0.0f && prev > l90 && cur <= l90)
+                if (fall_end < 0.0f && prev > l90 && cur <= l90)
                     fall_start = (float)(i - 1u) + (l90 - prev) / (cur - prev);
                 if (fall_start >= 0.0f && fall_end < 0.0f &&
                     prev > l10 && cur <= l10)
                     fall_end = (float)(i - 1u) + (l10 - prev) / (cur - prev);
+                if (rise_end>=0.0f && fall_end>=0.0f) break;
             }
 
             if (rise_start >= 0.0f && rise_end >= rise_start) {

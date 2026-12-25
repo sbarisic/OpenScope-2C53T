@@ -115,9 +115,9 @@ typedef struct {
      * (src/tasks/measurement.c) produced that nothing else here did. It now
      * lives in this module, in the instrument's honest horizontal unit, gated
      * on level_valid like duty and cycles. The 10/90 references are taken from
-     * the TRIMMED span [pp_robust], so a few noise-tail outliers do not stretch
-     * them. Multiply by the sample interval for seconds the day a timebase
-     * exists — the same one-multiply wiring job as period_samples. */
+     * the plateau medians of two well-populated, concentrated bands.
+     * Other signals use the trimmed span. Multiply by the sample interval
+     * for seconds, as for period_samples. */
     float    rise_samples;
     bool     rise_valid;
     float    fall_samples;

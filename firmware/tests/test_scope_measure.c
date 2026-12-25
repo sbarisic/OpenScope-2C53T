@@ -435,6 +435,34 @@ static int test_edge_timing(void)
     bad += chk("fall invariant under y=x/2+20",
                m2.fall_valid && near(m2.fall_samples, m.fall_samples, 1.0f));
 
+    /* Both overshoots recur more often than the histogram trim. A
+     * falling timer must not start on the rising-edge overshoot. */
+    for (unsigned i=0;i<N;i++) {
+        unsigned phase=i%100;
+        buf[i]=phase==25?160:phase==75?80:phase>=25 && phase<75?140:100;
+    }
+    scope_measure_record(buf,N,&m);
+    bad += chk("ringing: time the step, not the plateau",
+               m.rise_valid && m.fall_valid && m.rise_samples<1 && m.fall_samples<1);
+    bad += chk("ringing: keep actual Vpp",m.pp_robust==80);
+
+    /* A short incomplete crossing reverses before a real transition. */
+    for (unsigned i=0;i<N;i++) buf[i]=i<N/2?50:150;
+    buf[16]=70;
+    scope_measure_record(buf,N,&m);
+    bad += chk("aborted rise: restart timer",m.rise_valid && near(m.rise_samples,0.8f,0.01f));
+    for (unsigned i=0;i<N;i++) buf[i]=200-buf[i];
+    scope_measure_record(buf,N,&m);
+    bad += chk("aborted fall: restart timer",m.fall_valid && near(m.fall_samples,0.8f,0.01f));
+
+    /* A smooth sine has no plateaus. Preserve its 10-90% crossing. */
+    for (unsigned i=0;i<N;i++)
+        buf[i]=(uint8_t)lround(120-90*cos(6.283185307179586*i/128.0));
+    scope_measure_record(buf,N,&m);
+    bad += chk("sine: time against trimmed extremes",
+               m.rise_valid && m.fall_valid && near(m.rise_samples,37.78f,1.0f) &&
+               near(m.fall_samples,37.78f,1.0f));
+
     /* Silence: a flat record has no edges to time. */
     gen_const(buf, N, 128);
     scope_measure_record(buf, N, &m);
