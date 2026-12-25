@@ -9,7 +9,7 @@ try:
 except ImportError as exc:
     raise unittest.SkipTest("CH1 receiver tests require NumPy and SciPy") from exc
 
-from scripts.ch1_sdr import OUT, tune, receive, demod
+from scripts.ch1_sdr import OUT, tune, receive, demod, preview
 
 
 class TestReceiver(unittest.TestCase):
@@ -40,6 +40,45 @@ class TestReceiver(unittest.TestCase):
                                   (50000, 19000, 0), (50000, 3000, 500)]:
             with self.assertRaises(ValueError):
                 tune(np.full(10000, 128), 50, f, cutoff, search)
+
+    def test_search_does_not_follow_a_neighbor_outside_the_band(self):
+        for hz in (50008,50020):
+            x=np.rint(128+50*np.cos(2*np.pi*hz*np.arange(12500)/250000)).astype("u1")
+            with self.assertRaisesRegex(ValueError, "outside the search band"):
+                tune(x,50,50000,5000,5)
+
+    def test_longest_isolated_run_and_invalid_tail(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"input.u8"
+            # Three spans, with the carrier only in the middle one.
+            middle=np.rint(128+20*np.cos(2*np.pi*50000*np.arange(8192)/250000)).astype("u1")
+            p.write_bytes(bytes(1024)+middle.tobytes()+bytes(512))
+            entries=[dict(type="session", source=0, format="unsigned-8", rate=250000, start=512)]
+            pos=512
+            offset=0
+            for n in (1024,8192,512):
+                entries.append(dict(type="gap", first=pos, count=512))
+                pos+=512
+                for _ in range(n//512):
+                    entries.append(dict(type="data", first=pos, offset=offset, count=512))
+                    pos+=512
+                    offset+=512
+            entries.append(dict(type="end", next=pos, reason="Stopped", queueDrops=512))
+            def read():
+                p.with_suffix(".jsonl").write_text("\n".join(map(json.dumps,entries)))
+                return preview(p,50000,5000,longest=True)
+            iq,_,info=read()
+            self.assertEqual(info,dict(input_first=2560,input_offset=1024,input_samples=8192,
+                                       recording_missing=1536))
+            np.testing.assert_array_equal(iq,tune(middle,50,50000,5000)[0])
+            with self.assertRaises(ValueError):
+                receive(p,50000,5000)
+            for key, bad in [("reason","Interrupted"),("queueDrops",2048),("next",pos+1)]:
+                old=entries[-1][key]
+                entries[-1][key]=bad
+                with self.assertRaises(ValueError):
+                    read()
+                entries[-1][key]=old
 
     def test_gap(self):
         with tempfile.TemporaryDirectory() as d:

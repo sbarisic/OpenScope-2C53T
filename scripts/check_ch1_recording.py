@@ -19,10 +19,13 @@ def pattern(tag, source=1):
 def check(path: Path, require_continuous=False):
     """Return statistics without loading a long capture into RAM."""
     offset = lost = gaps = 0
+    run_offset = best_offset = best_count = best_first = 0
     position = header = end = None
     with path.with_suffix(".u8").open("rb") as raw, path.with_suffix(".jsonl").open(encoding="utf-8-sig") as index:
         for i, line in enumerate(index, 1):
             entry = json.loads(line)
+            if not isinstance(entry, dict):
+                raise ValueError(f"Line {i}: expected an index object")
             kind = entry["type"]
             if i == 1:
                 d = entry.get("divisor", 50)
@@ -36,23 +39,28 @@ def check(path: Path, require_continuous=False):
                     raise ValueError("Missing or unsupported stream header")
                 header = entry
                 position = entry.get('start')
+                if (position is not None and (type(position) is not int or position < 0)) or type(entry["source"]) is not int:
+                    raise ValueError("Invalid source or start position")
                 continue
             if end is not None:
                 raise ValueError(f"Line {i}: extra record after end")
             if kind == "end":
                 end = entry
-                if position != end["next"]:
+                if (type(end["next"]) is not int or type(end["queueDrops"]) is not int or
+                        end["queueDrops"] < 0 or not isinstance(end["reason"], str) or position != end["next"]):
                     raise ValueError(f"Line {i}: wrong final position")
                 continue
             first, count = entry["first"], entry["count"]
-            if count <= 0 or first < 0 or (position is not None and first != position):
+            if (type(first) is not int or type(count) is not int or count <= 0 or first < 0 or
+                    (position is not None and first != position)):
                 raise ValueError(f"Line {i}: unexpected source position or count")
             position = first + count
             if kind == "gap":
                 lost += count
                 gaps += 1
+                run_offset = offset
                 continue
-            if kind != "data" or entry["offset"] != offset or count > 512:
+            if kind != "data" or type(entry["offset"]) is not int or entry["offset"] != offset or count > 512:
                 raise ValueError(f"Line {i}: bad data index")
             data = raw.read(count)
             if len(data) != count:
@@ -64,12 +72,20 @@ def check(path: Path, require_continuous=False):
                 if data != expected:
                     raise ValueError(f"Line {i}: test pattern mismatch at block {block}")
             offset += count
+            if offset - run_offset > best_count:
+                best_count = offset - run_offset
+                best_offset = run_offset
+                best_first = position - best_count
         if not header or not end or not offset or raw.read(1):
             raise ValueError(f"Incomplete recording or unindexed tail. Verified {offset} sample bytes")
-    if require_continuous and (lost or end["queueDrops"] or end["reason"].lower() in ("interrupted", "failed", "write failed")):
+    interrupted = end["reason"].lower() in ("interrupted", "failed", "write failed")
+    if require_continuous and (lost or end["queueDrops"] or interrupted):
         raise ValueError(f"Recording interrupted or incomplete, {lost} missing samples")
     return dict(samples=offset, missing=lost, gaps=gaps, duration_s=(offset+lost)/header["rate"],
-                source=header["source"], close_reason=end["reason"])
+                source=header["source"], close_reason=end["reason"], interrupted=interrupted,
+                queue_drops=end["queueDrops"], rate=header["rate"], divisor=d,
+                longest=dict(first=best_first, offset=best_offset, count=best_count,
+                             duration_s=best_count/header["rate"]))
 
 
 if __name__ == "__main__":

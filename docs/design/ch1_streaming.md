@@ -115,7 +115,7 @@ recovered all 14 changes in each. See the signal details below.
 
 The optional [CH1 receiver](../../scripts/ch1_sdr.py) reads an analog
 USB Streaming recording. Keep the matching `.u8` and `.jsonl` together.
-It checks the whole index and refuses missing samples, interrupted files
+By default it checks the whole index and refuses missing samples, interrupted files
 and synthetic sources. Independent scope snapshots have no continuous
 phase reference. The receiver cannot join them into a radio recording.
 
@@ -125,6 +125,21 @@ on each side and a sample rate above 210.4 kS/s, run
 ```sh
 python -m pip install numpy scipy
 python scripts/ch1_sdr.py capture.u8 100000 --search 200 --cutoff 5000 --iq baseband.npy --mode am --wav preview.wav
+```
+
+For a completed recording with indexed gaps, add `--longest` to preview
+only the longest uninterrupted section. The checker still verifies the
+entire file. It rejects interrupted recordings and queue losses that
+exceed the indexed gaps. Runs shorter than 10 ms cannot be tuned.
+The JSON result includes the absolute input sample index, raw file byte
+offset, number of selected samples and total missing samples. For
+example, on a 6.25 MS/s capture with nine gaps, 4,608 samples were
+missing. The longest run began at sample 12,544,512 and contained
+18,886,144 uninterrupted samples (3.022 s).
+
+```sh
+python scripts/check_ch1_recording.py capture.u8
+python scripts/ch1_sdr.py capture.u8 10000 --cutoff 4000 --longest --search 100
 ```
 
 By default the preview covers three seconds. Use `--seconds` for up to

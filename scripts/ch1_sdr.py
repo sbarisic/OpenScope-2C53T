@@ -26,12 +26,17 @@ def carrier(raw, fs, center, search):
     if lo > hi:
         raise ValueError("search narrower than a frequency bin")
     k = lo + int(np.argmax(power[lo:hi+1]))
+    if power[k] < max(power[k-1], power[k+1]):
+        raise ValueError("strongest candidate peaks outside the search band")
     if power[k] < window.sum()*0.5:
         raise ValueError("no carrier above one ADC count in the search band")
     a, b, c = np.log(np.maximum(power[k-1:k+2], 1e-12))
     den = a-2*b+c
     shift = np.clip(0.5*(a-c)/den, -0.5, 0.5) if den < 0 else 0
-    return float((k+shift)*fs/len(x))
+    fitted = float((k+shift)*fs/len(x))
+    if abs(fitted-center) > search:
+        raise ValueError("strongest candidate peaks outside the search band")
+    return fitted
 
 
 def tune(raw, divisor, center, cutoff, search=0):
@@ -77,17 +82,28 @@ def demod(iq, mode):
     raise ValueError("demodulation must be am or fm")
 
 
-def receive(path, center, cutoff, search=0, seconds=3):
-    meta = check(path, require_continuous=True)
+def preview(path, center, cutoff, search=0, seconds=3, *, longest=False):
+    """Select a complete run in file order. Never mix across a gap."""
+    meta = check(path, require_continuous=not longest)
     if meta['source'] != 0:
         raise ValueError("select an analog CH1 recording")
-    with path.with_suffix(".jsonl").open(encoding="utf-8-sig") as f:
-        header = json.loads(f.readline())
+    if meta["interrupted"] or meta["queue_drops"] > meta["missing"]:
+        raise ValueError("interrupted recording or unindexed queue losses")
     if not 0 < seconds <= 60:
         raise ValueError("preview length must be in (0, 60] seconds")
-    count = min(int(seconds*header["rate"]), meta["samples"])
-    raw = np.memmap(path.with_suffix(".u8"), dtype=np.uint8, mode='r', shape=(count,))
-    return tune(raw, header.get("divisor", 50), center, cutoff, search)
+    run = meta["longest"]
+    count = min(int(seconds*meta["rate"]), run["count"])
+    if count < meta["rate"]/100:
+        raise ValueError("need at least 10 ms of contiguous data")
+    raw = np.memmap(path.with_suffix(".u8"), dtype=np.uint8, mode='r',
+                    offset=run["offset"], shape=(count,))
+    iq, tuned = tune(raw, meta["divisor"], center, cutoff, search)
+    return iq, tuned, dict(input_first=run["first"], input_offset=run["offset"],
+                           input_samples=count, recording_missing=meta["missing"])
+
+
+def receive(path, center, cutoff, search=0, seconds=3):
+    return preview(path, center, cutoff, search, seconds)[:2]
 
 
 def main():
@@ -97,6 +113,8 @@ def main():
     parser.add_argument("--cutoff", type=float, default=6000, help="baseband low-pass Hz")
     parser.add_argument("--search", type=float, default=0, help="retune to strongest line within +/- Hz")
     parser.add_argument("--seconds", type=float, default=3, help="preview the first N seconds")
+    parser.add_argument("--longest", action="store_true",
+                        help="allow indexed gaps, preview only the longest uninterrupted run")
     parser.add_argument("--iq", type=Path, help="write NumPy complex64 .npy")
     parser.add_argument("--wav", type=Path, help="write normalized 48 kHz mono .wav")
     parser.add_argument("--mode", choices=["am","fm"], default="am")
@@ -105,7 +123,8 @@ def main():
         for path, suffix in ((args.iq, ".npy"), (args.wav, ".wav")):
             if path and (path.exists() or path.suffix.lower()!=suffix):
                 raise ValueError(f"choose a new {suffix} output file")
-        iq, center = receive(args.recording, args.center, args.cutoff, args.search, args.seconds)
+        iq, center, selection = preview(args.recording, args.center, args.cutoff, args.search,
+                                        args.seconds, longest=args.longest)
         if args.iq:
             with args.iq.open("xb") as f:
                 np.save(f, iq)
@@ -118,7 +137,7 @@ def main():
             audio[-fade:] *= np.linspace(1, 0, fade)
             with args.wav.open("xb") as f:
                 wavfile.write(f, OUT, np.rint(audio*(30000/max(abs(audio).max(), 1e-6))).astype('<i2'))
-        print(json.dumps(dict(tuned_hz=center, rate=OUT, samples=len(iq),
+        print(json.dumps(dict(tuned_hz=center, rate=OUT, samples=len(iq), **selection,
                               median_amplitude_counts=float(np.median(abs(iq))))))
     except (ValueError, KeyError, TypeError, OSError) as exc:
         parser.exit(1, f"CH1: {exc}\n")

@@ -61,6 +61,26 @@ class RecordingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.read(False)
 
+    def test_longest_run_tracks_file_and_source_separately(self):
+        self.rows[0].update(source=0, start=9000)
+        self.rows[1:] = [
+            dict(type="gap", first=9000, count=17),
+            dict(type="data", first=9017, offset=0, count=1),
+            dict(type="gap", first=9018, count=100),
+            dict(type="data", first=9118, offset=1, count=1),
+            dict(type="data", first=9119, offset=2, count=1),
+            dict(type="gap", first=9120, count=512),
+            dict(type="data", first=9632, offset=3, count=1),
+            dict(type="end", next=9633, reason="Saved", queueDrops=17),
+        ]
+        run=self.read(False)["longest"]
+        self.assertEqual(run, dict(first=9118, offset=1, count=2, duration_s=2/250000))
+        for field in ("count", "offset", "first"):
+            self.rows[2][field]=float(self.rows[2][field])
+            with self.assertRaises(ValueError):
+                self.read(False)
+            self.rows[2][field]=int(self.rows[2][field])
+
     def test_interruption(self):
         self.rows[-1]["reason"] = "Interrupted"
         self.assertEqual(self.read(False)["samples"], 4)
