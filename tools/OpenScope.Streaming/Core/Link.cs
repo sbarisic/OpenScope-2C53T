@@ -11,6 +11,7 @@ public interface IMonitor
 
 public sealed class Link(IMonitor device, byte range, byte coupling, byte source, byte divisor = 50)
 {
+    public RadioTuning Tuning { get; init; }
     public volatile string Status = "Connecting";
     public volatile string AudioError = "";
     public volatile string FileStatus = "";
@@ -338,7 +339,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                     Monitor = null;
                     if (!desired) return;
                     AudioError = "";
-                    var monitor = new AudioMonitor(Rate);
+                    var monitor = new AudioMonitor(Rate,Tuning);
                     sound = device.Listen(monitor, () => Volume, message => AudioError = "Audio stopped · " + message);
                     Monitor = monitor;
                 }

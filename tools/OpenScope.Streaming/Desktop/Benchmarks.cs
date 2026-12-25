@@ -52,13 +52,39 @@ public partial class MainWindow
         return $"{Environment.MachineName}|{port.Serial}|{port.Name}|{GetType().Module.ModuleVersionId}|{typeof(Link).Module.ModuleVersionId}|{diskRoot}|{endpoint}";
     }
 
+    RadioTuning Tuning
+    {
+        get
+        {
+            if (Source.SelectedIndex is not (0 or 1) || Detector.SelectedIndex<=0) return default;
+            const System.Globalization.NumberStyles style=System.Globalization.NumberStyles.AllowDecimalPoint;
+            string text=Carrier.Text.Trim();
+            if (!double.TryParse(text,style,System.Globalization.CultureInfo.CurrentCulture,out double khz))
+                double.TryParse(text,style,System.Globalization.CultureInfo.InvariantCulture,out khz);
+            return new((AudioMode)Detector.SelectedIndex,khz*1000);
+        }
+    }
+
+    bool CheckTuning()
+    {
+        // Auto must be valid at its compatibility rate on every reconnect.
+        double rate=(double)Wire.Clock/Requested;
+        if (Tuning.ValidFor(rate)) return true;
+        Status.Text=$"Carrier must be 12 to {rate/2000-12:0.###} kHz for this rate";
+        Carrier.Focus();
+        Carrier.SelectAll();
+        return false;
+    }
+
     Link NewLink(Port port, bool bench)
     {
         var wanted = Features(PlanDisk.IsChecked == true);
         string profile = Profile(port);
+        var tuning=Tuning;
+        if (tuning.Mode!=AudioMode.Direct) profile+="|"+tuning.Mode;
         var l = new Link(new WindowsMonitor(port), (byte)Ranges.SelectedIndex, (byte)Coupling.SelectedIndex,
             (byte)Source.SelectedIndex, Requested) {
-            Profile = profile, TraceEnabled = wanted.HasFlag(Workload.Plot),
+            Tuning = tuning, Profile = profile, TraceEnabled = wanted.HasFlag(Workload.Plot),
             AudioEnabled = wanted.HasFlag(Workload.Audio), Volume = bench ? 0 : (float)Volume.Value
         };
         if (Rates.SelectedIndex == 0)
@@ -104,6 +130,7 @@ public partial class MainWindow
     {
         if (testing) { cancel?.Cancel(); return; }
         if (cancel != null || Devices.SelectedItem is not Port port) { Status.Text = "Select an idle scope"; return; }
+        if (!CheckTuning()) return;
         bool disk = PlanDisk.IsChecked == true;
         Workload mode = Features(disk);
         if (mode == 0) { Advice.Text = "Enable a consumer first"; return; }
@@ -121,7 +148,7 @@ public partial class MainWindow
         if (plot) System.Windows.Media.CompositionTarget.Rendering += OnRendering;
         Connect.IsEnabled = Scan.IsEnabled = Devices.IsEnabled = Ranges.IsEnabled = Coupling.IsEnabled =
             Rates.IsEnabled = Source.IsEnabled = Listen.IsEnabled = ShowTrace.IsEnabled =
-            Duration.IsEnabled = PlanDisk.IsEnabled = false;
+            TuningControls.IsEnabled = Duration.IsEnabled = PlanDisk.IsEnabled = false;
         Benchmark.Content = "Cancel benchmark";
         var l = link = NewLink(port,true);
         using var cts = cancel = new CancellationTokenSource();
@@ -187,7 +214,7 @@ public partial class MainWindow
             var result = new Qualification(l.Profile,l.BuildToken,mode,l.Divisor);
             string report = stem + ".benchmark.json";
             await File.WriteAllTextAsync(report,JsonSerializer.Serialize(new {
-                result, source, session, seconds, elapsed, actual, l.Rate, pass, promote, failure,
+                result, source, session, seconds, elapsed, l.Tuning, actual, l.Rate, pass, promote, failure,
                 l.Version, l.Received, l.Missing, l.Bad, l.PatternErrors, l.DiskLoss, l.WriterPeak, saved, l.WorstReadMs,
                 l.AudioError, l.Monitor?.Played, l.Monitor?.Underruns, l.Monitor?.Overruns, p95, longestPause, presented = ages.Count,
                 l.DataBytes, l.GroupedBlocks, l.RepeatBlocks, l.StepBlocks, l.SlopeBlocks, l.RepackedBlocks,
@@ -215,7 +242,7 @@ public partial class MainWindow
             Benchmark.Content = "Run benchmark";
             Connect.IsEnabled = Scan.IsEnabled = Devices.IsEnabled = Ranges.IsEnabled = Coupling.IsEnabled =
                 Rates.IsEnabled = Source.IsEnabled = Listen.IsEnabled = ShowTrace.IsEnabled =
-                Duration.IsEnabled = PlanDisk.IsEnabled = true;
+                TuningControls.IsEnabled = Duration.IsEnabled = PlanDisk.IsEnabled = true;
             Record.IsEnabled = false;
             Record.Content = "Record raw";
         }

@@ -48,6 +48,38 @@ use the whole record, even when zoomed. A blank frequency means the record
 did not yield a stable estimate. These records have gaps. Choose **Analog
 input** in USB Streaming for continuous recording and audio.
 
+### Live AM and narrowband FM
+
+Choose **Analog input** in the Windows monitor, enable **Listen**, then
+choose **AM** or **NFM** before connecting. Enter the carrier in kHz.
+For example, enter `100` for a 100 kHz carrier at 250 kS/s. Start with
+low volume. Disconnect before changing the tuning. **Direct** remains
+the default for microphones and other audio signals. Only the listening
+path uses the receiver. The trace, voltage readings and raw recording
+still represent the original input.
+
+Allow at least 12 kHz between the carrier and both DC and half the input
+sample rate. Auto must work at its 250 kS/s compatibility rate, so use a
+manual sample rate for carriers above 113 kHz. Auto qualifications are
+separate for Direct, AM and NFM. Input aliases remain possible. This
+receiver is for narrow signals with an 8 kHz baseband, including NFM
+with a few kHz of deviation. Wideband broadcast FM requires a different
+front end and bandwidth.
+
+A continuous phase oscillator and four-stage CIC filter reduce the
+input to complex samples at about 96–125 kS/s. The audio resampler
+low-passes I and Q and converts them to 48 kS/s. AM follows magnitude.
+NFM uses the phase difference between consecutive samples, mutes weak
+carriers and holds the last audio value for out-of-band phase jumps.
+A sample gap clears the receiver state and refills the playback buffer.
+
+Five short hardware runs with silent Windows audio output, plotting and
+raw recording had no lost samples or audio underruns. Two used the 100 kHz
+tuning and a 1.042 MS/s stream. The others used 2.083, 2.5 and 4.167 MS/s
+with compressible square waves. These checks do not qualify Auto.
+Replaying the two modulated captures through the monitor's audio code
+recovered all 14 changes in each. See the signal details below.
+
 ### Offline IQ and AM/FM preview
 
 The optional [CH1 receiver](../../scripts/ch1_sdr.py) reads an analog

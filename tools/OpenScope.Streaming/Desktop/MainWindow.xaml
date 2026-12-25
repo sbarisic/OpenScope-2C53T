@@ -110,10 +110,19 @@
   <DockPanel Name="StreamingControls" Grid.Row="5">
    <Button Name="Record" DockPanel.Dock="Right" Content="Record raw" Background="#963D4B" Click="ToggleRecording" IsEnabled="False"/>
    <TextBlock VerticalAlignment="Center" Text="Time span"/>
-   <ComboBox Name="SpanBox" Margin="12,0,24,0" Width="100" ToolTip="Visible time across the plot. Short spans show individual samples."/>
-   <CheckBox Name="EdgeLock" VerticalAlignment="Center" Foreground="#E8EFF5" Margin="0,0,20,0" Content="Rising edge" ToolTip="Align the display to a recent rising edge at 25% of the plot. Free runs if there is no suitable edge. Recording and audio stay live."/>
+   <ComboBox Name="SpanBox" Margin="10,0,14,0" Width="100" ToolTip="Visible time across the plot. Short spans show individual samples."/>
+   <CheckBox Name="EdgeLock" VerticalAlignment="Center" Foreground="#E8EFF5" Margin="0,0,12,0" Content="Rising edge" ToolTip="Align the display to a recent rising edge at 25% of the plot. Free runs if there is no suitable edge. Recording and audio stay live."/>
    <CheckBox Name="Listen" VerticalAlignment="Center" Foreground="#E8EFF5" IsChecked="True" Content="Listen"/>
-   <Slider Margin="12,0,15,0" Minimum="0" Maximum="2" Value="0.25" Width="155" Name="Volume" VerticalAlignment="Center"/>
+   <StackPanel Name="TuningControls" Orientation="Horizontal" VerticalAlignment="Center">
+    <ComboBox Name="Detector" Width="94" Margin="10,0,0,0" SelectedIndex="0" ToolTip="Audio only. Select before connecting. Recording and trace stay raw. NFM means narrowband FM.">
+     <ComboBoxItem>Direct</ComboBoxItem><ComboBoxItem>AM</ComboBoxItem><ComboBoxItem>NFM</ComboBoxItem>
+    </ComboBox>
+    <StackPanel Name="CarrierGroup" Orientation="Horizontal" Visibility="Collapsed" VerticalAlignment="Center">
+     <TextBox Name="Carrier" Text="100" Width="74" Padding="4,3" Margin="8,0,4,0" MaxLength="14" ToolTip="Carrier frequency in kHz. Leave at least 12 kHz from zero and half the sample rate."/>
+     <TextBlock Text="kHz" VerticalAlignment="Center"/>
+    </StackPanel>
+   </StackPanel>
+   <Slider Margin="12,0,8,0" Minimum="0" Maximum="2" Value="0.25" Width="110" Name="Volume" VerticalAlignment="Center"/>
    <TextBlock Name="Level" VerticalAlignment="Center"/>
   </DockPanel>
   <TextBlock Grid.Row="6" Name="Footer" TextTrimming="CharacterEllipsis" Margin="0,12,0,0" Foreground="#9BB2C7" Text="Select FPGA pattern for qualification. Benchmarks exercise the audio endpoint at zero gain."/>

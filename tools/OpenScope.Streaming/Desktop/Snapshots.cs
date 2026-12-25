@@ -13,6 +13,7 @@ public partial class MainWindow
     void SelectSource()
     {
         bool scope = SnapshotMode;
+        TuningControls.Visibility = Source.SelectedIndex is 0 or 1 ? Visibility.Visible : Visibility.Collapsed;
         StreamingOptions.Visibility = StreamingControls.Visibility =
             RangeGroup.Visibility = CouplingGroup.Visibility =
                 scope ? Visibility.Collapsed : Visibility.Visible;

@@ -31,6 +31,8 @@ public partial class MainWindow : Window
         Ranges.SelectionChanged += (_, _) => Draw([]);
         Coupling.SelectionChanged += (_, _) => Draw([]);
         Source.SelectionChanged += (_, _) => SelectSource();
+        Detector.SelectionChanged += (_, _) => CarrierGroup.Visibility =
+            Detector.SelectedIndex==0 ? Visibility.Collapsed : Visibility.Visible;
         Loaded += Refresh;
         timer.Tick += (_, _) => Tick();
         timer.Start();
@@ -71,9 +73,10 @@ public partial class MainWindow : Window
         if (cancel != null) { cancel.Cancel(); Connect.IsEnabled = false; return; }
         if (Devices.SelectedItem is not Port port) { Status.Text = "Select a scope first"; return; }
         if (SnapshotMode) { await ConnectSnapshots(port); return; }
+        if (!CheckTuning()) return;
         cancel = new();
         link = NewLink(port, false);
-        Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = false;
+        TuningControls.IsEnabled = Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = false;
         Scan.IsEnabled = Devices.IsEnabled = Ranges.IsEnabled = Coupling.IsEnabled = Source.IsEnabled = false;
         Connect.Content = "Disconnect";
         var token = cancel.Token;
@@ -83,7 +86,7 @@ public partial class MainWindow : Window
         finally
         {
             Footer.Text = link.FileStatus;
-            Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = true;
+            TuningControls.IsEnabled = Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = true;
             cancel.Dispose();
             cancel = null;
             link = null;

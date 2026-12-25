@@ -16,14 +16,23 @@ public sealed class AudioMonitor
     readonly float[][] Kernel;
     readonly float[] ring;
 
-    public AudioMonitor(double rate = Wire.Rate)
+    readonly RadioReceiver? radio;
+    readonly float[]? quadrature;
+
+    public AudioMonitor(double rate = Wire.Rate, RadioTuning tuning = default)
     {
+        if (tuning.Mode!=AudioMode.Direct)
+        {
+            radio=new RadioReceiver(tuning,rate);
+            rate=radio.Rate;
+        }
         this.rate = rate;
         Radius = (int)Math.Ceiling(96 * rate / Wire.Rate);
         Capacity = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Ceiling(rate / 2));
         Target = (int)(rate * 0.115);
         pole = Math.Pow(0.9995, Wire.Rate / rate);
         ring = new float[Capacity];
+        if (radio!=null) quadrature=new float[Capacity];
         pos = Radius;
         Kernel = BuildKernel();
     }
@@ -38,7 +47,7 @@ public sealed class AudioMonitor
 
     float[][] BuildKernel()
     {
-        double cut = 21000.0 / rate;
+        double cut = (radio==null ? 21000.0 : 8000.0) / rate;
         var result = new float[Phases][];
         for (int p = 0; p < Phases; p++)
         {
@@ -62,32 +71,49 @@ public sealed class AudioMonitor
     {
         lock (gate)
         {
-            if (block.Gap != 0)
+            if (radio!=null)
             {
-                // After a starvation event the endpoint has already played
-                // silence. Do not schedule the same outage a second time.
-                if (primed && block.Gap < (ulong)Target)
-                    for (int i = 0; i < (int)block.Gap; i++) ring[head++ & (Capacity - 1)] = 0;
-                else
+                if (block.Gap!=0)
                 {
-                    head = 0;
-                    pos = Radius;
-                    primed = false;
+                    head=0;
+                    pos=Radius;
+                    primed=false;
+                    radio.Reset();
                 }
-                previous = dc = 0;
+                radio.Add(block.Samples,ring,quadrature!,ref head);
             }
-            foreach (var b in block.Samples)
-            {
-                double x = (b - 128) / 128.0;
-                dc = x - previous + pole * dc;
-                previous = x;
-                ring[head++ & (Capacity - 1)] = (float)dc;
-            }
+            else AddDirect(block);
             if (head - pos > Capacity - Radius)
             {
                 pos = head - Target;
+                radio?.ResetDetector();
                 Overruns++;
             }
+        }
+    }
+
+    void AddDirect(Block block)
+    {
+        if (block.Gap != 0)
+        {
+            // After a starvation event the endpoint has already played
+            // silence. Do not schedule the same outage a second time.
+            if (primed && block.Gap < (ulong)Target)
+                for (int i = 0; i < (int)block.Gap; i++) ring[head++ & (Capacity - 1)] = 0;
+            else
+            {
+                head = 0;
+                pos = Radius;
+                primed = false;
+            }
+            previous = dc = 0;
+        }
+        foreach (var b in block.Samples)
+        {
+            double x = (b - 128) / 128.0;
+            dc = x - previous + pole * dc;
+            previous = x;
+            ring[head++ & (Capacity - 1)] = (float)dc;
         }
     }
 
@@ -128,6 +154,7 @@ public sealed class AudioMonitor
                 if (n + Radius >= head)
                 {
                     Underruns++;
+                    radio?.ResetDetector();
                     primed = false;
                     break;
                 }
@@ -136,6 +163,12 @@ public sealed class AudioMonitor
                 int first = Math.Min(Capacity - start, k.Length);
                 float y = Dot(k.AsSpan(0,first),ring.AsSpan(start,first));
                 if (first < k.Length) y += Dot(k.AsSpan(first),ring);
+                if (radio!=null)
+                {
+                    float q=Dot(k.AsSpan(0,first),quadrature.AsSpan(start,first));
+                    if (first<k.Length) q+=Dot(k.AsSpan(first),quadrature);
+                    y=radio.Detect(y,q);
+                }
                 output[i] = Math.Clamp(y * gain, -1, 1);
                 Played++;
                 pos += step;
