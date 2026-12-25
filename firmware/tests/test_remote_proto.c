@@ -506,6 +506,46 @@ static bool only_nak(uint8_t code)
     return take(&off, wp, &pl) == ESP_RSP_NAK && pl == 1 && wp[0] == code && off == tx_len;
 }
 
+static void test_ch1_lanes(void)
+{
+    uint8_t buf[16];
+    for (unsigned i=0; i<=9; i++) {
+        reset();
+        esp_comm_set_waveform_provider(wave_provider);
+        fake_wave.paired_ch1 = true;
+        fake_wave.timebase_idx = 4;
+        fake_wave.sample_rate_hz = 125000000;
+        fake_wave.head_skip = 1;
+        switch (i) {
+        case 1: fake_wave.paired_ch1=false; break;
+        case 2: fake_wave.time_ordered=false; break;
+        case 3: fake_wave.timebase_disagrees=true; break;
+        case 4: fake_wave.timebase_idx=5; break;
+        case 5: fake_wave.timebase_tier=ESP_TIER_PROVISIONAL; break;
+        case 6: fake_wave.sample_rate_hz=25000000; break;
+        case 7: fake_wave.head_skip=0; break;
+        case 8: fake_wave.ch[1].count--; break;
+        case 9: fake_wave.ch[0].count--; break;
+        }
+        route(buf, frame(buf, ESP_CMD_CH1_LANES, NULL, 0), 0);
+        if (i) {
+            CHECK(only_nak(ESP_ERR_NOT_READY), "unsafe lane pair refused");
+            continue;
+        }
+        CHECK(wave_calls==1 && wave_mask_seen==3, "one coherent pair requested");
+        size_t off=0;
+        uint16_t len=0;
+        for (unsigned ch=0; ch<2; ch++) {
+            CHECK(take(&off,wp,&len)==ESP_RSP_CH1_LANE && wp[4]==ch,
+                  "explicit lane reply in hardware order");
+            CHECK(len==ESP_WAVE_HDR_LEN+1024 && u32le(wp)==fake_wave.frame_id &&
+                  !memcmp(wp+ESP_WAVE_HDR_LEN,fake_wave.ch[ch].samples,1024),
+                  "same generation, raw lane bytes unchanged");
+        }
+        CHECK(off==tx_len,"two replies only");
+    }
+}
+
 static void test_waveform_layout(void)
 {
     size_t off = 0; uint16_t pl = 0;
@@ -713,6 +753,7 @@ int main(void)
     test_long_version_is_capped();
     test_oversize_then_silence_does_not_deafen_shell();
     test_touch_refreshes_open_frame_only();
+    test_ch1_lanes();
     test_waveform_layout();
     test_waveform_both_channels_one_capture();
     test_waveform_refusals();

@@ -74,10 +74,9 @@
  * gives coherent, reproducible records. The ladder is the one in stock's own
  * per-index table at 0x080465E0, times 0.4 (EXP-74 sec. 2.2).
  *
- * 0x00-0x03: stock treats these as 250 MS/s (single channel, the two ADC
- * halves interleaved). On our configuration they measure 125 MS/s on CH1, the
- * same as 0x04: the op-0x05 record carries CH2, not a second phase of CH1. The
- * rate entered is what the hardware delivers to us, not stock's figure.
+ * 0x00-0x04: each lane runs at 125 MS/s. On the streaming build a
+ * committed paired CH1 capture can also be reconstructed at 250 MS/s
+ * for display. Keep the table in raw lane units for either route.
  */
 static const float sample_rate[SCOPE_TIMEBASE_CODE_COUNT] = {
     /* 0x00 */  125000000.0f,   /* EXP-74, same as 0x04 here (stock: 250M)    */

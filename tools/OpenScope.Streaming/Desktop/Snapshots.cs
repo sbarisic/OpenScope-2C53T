@@ -24,7 +24,13 @@ public partial class MainWindow
         Footer.Text = "";
         if (scope)
         {
-            Advice.Text = "Choose Oscilloscope on the device. Enable the selected channels and use Normal acquisition. Set the range, timebase and trigger there.";
+            bool fast=Source.SelectedIndex-FirstSnapshot==SnapshotReader.FastCh1;
+            for (int i=1;i<=5;i++)
+                ((System.Windows.Controls.ComboBoxItem)SnapshotZoom.Items[i]).Content =
+                    $"{1<<i}x  /  {(fast ? 2048 : 1024)>>i} samples";
+            Advice.Text = fast
+                ? "Choose Oscilloscope, CH1 only, Normal acquisition and a fast timebase (256 ns/div or faster). Saved captures contain both raw ADC lanes."
+                : "Choose Oscilloscope on the device. Enable the selected channels and use Normal acquisition. Set the range, timebase and trigger there.";
             DrawSnapshot();
         }
         else
@@ -91,8 +97,12 @@ public partial class MainWindow
         {
             if (drawn!=null) Draw([]);
             drawn=null;
-            Readings.Text=Source.SelectedIndex-FirstSnapshot==SnapshotReader.Pair
-                ? "CH1 + CH2    Paired snapshots" : $"CH{Source.SelectedIndex-FirstSnapshot+1}    Scope snapshots";
+            Readings.Text=(Source.SelectedIndex-FirstSnapshot) switch
+            {
+                SnapshotReader.Pair => "CH1 + CH2    Paired snapshots",
+                SnapshotReader.FastCh1 => "CH1    Interleaved snapshots",
+                var channel => $"CH{channel+1}    Scope snapshots"
+            };
             Rate.Text=""; Reference.Text=""; Frequency.Text=""; Stats.Text="";
             Footer.Text="For continuous recording and playback, select Analog input in USB Streaming mode.";
             Hint.Text="Waiting for an instrument capture";
@@ -114,7 +124,7 @@ public partial class MainWindow
         bool folding=zoom==6;
         double? hz=TraceFrequency.Estimate(history,frame.Rate);
         CycleFold? cycle=folding ? CycleFold.Fit(frame,hz) : null;
-        int span=folding ? n : Math.Min(n,1024>>zoom);
+        int span=folding ? n : Math.Min(n,(frame.RawLanes==null ? 1024 : 2048)>>zoom);
         if (cycle is { } fit) hz=fit.Step*frame.Rate;
         Footer.Text=folding ? cycle.HasValue
             ? $"One cycle folded on CH{frame.Channel+1} · Measured points from one capture. Empty spaces have no samples. Aliases can look stable."
@@ -142,7 +152,7 @@ public partial class MainWindow
         DrawAxis(scale,volts,w,h);
         int min=frame.Samples.Min(), max=frame.Samples.Max();
         string label=frame.Provisional ? "Approx. Vpp" : "Vpp";
-        Readings.Text=$"CH{frame.Channel+1}    Scope snapshots";
+        Readings.Text=frame.RawLanes!=null ? "CH1    Interleaved snapshots" : $"CH{frame.Channel+1}    Scope snapshots";
         if (volts) Readings.Text+=$"     {label}  {Ch1Scale.Format(scale.Span(max-min))}";
         if (min==0 || max==255) Readings.Text+="    At rail";
         Reference.Text=volts ? "Relative to record mean at BNC (1\u00d7)" : "Relative scale";

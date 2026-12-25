@@ -39,7 +39,7 @@ all aliases. The 48 kHz resampler cannot undo aliases in the input.
 For faster signals select **Oscilloscope** on the device, enable the channel
 and use Normal acquisition. Choose **Scope CH1**, **Scope CH2** or **CH1 + CH2** on the PC
 before connecting. The timebase, range and trigger stay under device control.
-The monitor requests individual records at up to 125 MS/s and skips the first
+These three sources request individual records at up to 125 MS/s and skips the first
 unreliable code. Zoom from 1× (1,023 usable codes) to 32× (32 centered codes).
 The paired view displays CH1 above CH2. It issues a single mask-3 request
 and requires matching capture IDs, ordered samples, timebase and length.
@@ -106,6 +106,17 @@ bandwidth. With CH2 on, ordinary independent sampling resumes. Peak
 and average records never use interleaving. The instrument still uses
 the original per-channel calibration for voltage readings.
 
+For the same reconstruction on Windows choose **CH1 250 MS/s** as
+the source before connecting. Leave only CH1 enabled in Oscilloscope
+mode at 256 ns/div (timebase 04) with Normal acquisition. The app waits
+for a suitable record. Each snapshot shows 2,046 points over 8.184 µs
+or 64 points at 32× zoom. Use **Fold one cycle** for a steady tone.
+On the bench the monitor received 1,071 distinct 10 MHz captures during
+a 4.5 s session including connection time. The archive had no queue drops
+and skipped 151 device commits. On replay the PC correctly identified
+all 45 saved 40 MHz captures across ranges 3–5. It declined 17 of 45
+at 32 MHz. The FPGA counter is useful when the trace has multiple tones.
+
 The reconstruction retains A and matches the B mean to A on each record.
 A nine-tap FIR advances B by 0.045 of a lane interval with gain 1/1.02245.
 That fit is from one V1.4 instrument. On a separate set of twenty 40 MHz
@@ -138,6 +149,10 @@ The first line identifies the format and UTC start time. Each subsequent
 unverified), ordering flag and one or two channel objects. The current guest records the timebase and both ranges at capture
 commit. Earlier firmware reports them at request time. Resume acquisition
 after a setting change before analyzing a new record.
+For **CH1 250 MS/s**, `pairedCh1` is true. The two objects contain raw
+ADC lanes A and B at 125 MS/s. Use the first object's gain for the
+reconstructed CH1 signal. A false or absent flag means the source did
+not request verified CH1 lanes. Do not infer the route from the traces.
 The sample array in each channel is Base64-encoded unsigned bytes with
 the unreliable head already removed. The gain applies to differences
 at the BNC. Voltage offset is unknown. To read a pair in Python, use

@@ -77,11 +77,96 @@ public class SnapshotTests
             }
             public override void Write(byte[] buffer,int offset,int count)
             {
-                Assert.Equal(Wire.Wrap(0x22,[monitor.Mask]),buffer.AsSpan(offset,count).ToArray());
+                Assert.Equal(monitor.Mask==0 ? Wire.Wrap(0x2a,[]) : Wire.Wrap(0x22,[monitor.Mask]),buffer.AsSpan(offset,count).ToArray());
                 monitor.Sent++;
                 monitor.OnRequest?.Invoke(monitor.Sent);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(0)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(12)]
+    [InlineData(22)]
+    [InlineData(91)]
+    public void FastCh1RequiresHardwareRouteAndAlignedLanes(int changed)
+    {
+        byte[] left=Payload(), right=Payload();
+        left[4]=0;
+        Array.Fill(right,(byte)137,25,1023);
+        if (changed is >=0 and <91) right[changed]^=(byte)(changed==5 ? 64 : 1);
+        byte kind=changed==91 ? (byte)0x91 : (byte)0x94;
+        using var cancel=new CancellationTokenSource(2000);
+        var monitor=new FakeMonitor([..Wire.Wrap(kind,left),..Wire.Wrap(kind,right)],cancel,0);
+        if (changed==91) monitor.OnRequest=_=>cancel.Cancel();
+        var reader=new SnapshotReader(monitor,SnapshotReader.FastCh1);
+        reader.Run(cancel.Token);
+        Assert.Equal(1,monitor.Sent);
+        if (changed<0)
+        {
+            var capture=Assert.IsType<ScopeSnapshot>(reader.Latest);
+            Assert.Equal(250000000u,capture.Rate);
+            Assert.Null(capture.Second);
+            Assert.Equal(2046,capture.Samples.Length);
+            Assert.All(capture.Samples,x=>Assert.Equal(101,x));
+            Assert.Equal(137,capture.RawLanes!.Second!.Samples[0]);
+        }
+        else
+        {
+            Assert.Null(reader.Latest);
+            Assert.Equal(1,reader.Invalid);
+        }
+    }
+
+    [Fact]
+    public void FastCh1MatchesFirmware()
+    {
+        byte[] left=Payload(), right=Payload();
+        left[4]=0;
+        for (int i=0;i<1023;i++)
+        {
+            left[i+25]=(byte)((i*37+13)%224);
+            right[i+25]=(byte)((i*73+19)%228);
+        }
+        using var cancel=new CancellationTokenSource(2000);
+        var monitor=new FakeMonitor([..Wire.Wrap(0x94,left),..Wire.Wrap(0x94,right)],cancel,0);
+        var reader=new SnapshotReader(monitor,SnapshotReader.FastCh1);
+        reader.Run(cancel.Token);
+        var snap=Assert.IsType<ScopeSnapshot>(reader.Latest);
+        uint hash=2166136261u;
+        foreach (byte value in snap.Samples) hash=unchecked((hash^value)*16777619u);
+        Assert.Equal(0x768c4e09u,hash);
+    }
+
+    [Fact]
+    public void FastCh1RetainsBothOriginalLanesInArchive()
+    {
+        byte[] left=Payload(), right=Payload();
+        left[4]=0;
+        right[25]=140;
+        using var cancel=new CancellationTokenSource(2000);
+        byte[] first=[..Wire.Wrap(0x94,left),..Wire.Wrap(0x94,right)];
+        left[0]+=2;
+        right[0]+=2;
+        var monitor=new FakeMonitor([..first,..Wire.Wrap(0x94,left),..Wire.Wrap(0x94,right)],cancel,0);
+        var reader=new SnapshotReader(monitor,SnapshotReader.FastCh1);
+        var dir=Directory.CreateTempSubdirectory();
+        string path=Path.Combine(dir.FullName,"fast.jsonl");
+        try
+        {
+            monitor.OnRequest=n=>{ if (n==2) Assert.True(reader.Record(path,reader.Connection)); };
+            reader.Run(cancel.Token);
+            var row=System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(File.ReadAllLines(path)[1]);
+            Assert.True(row.GetProperty("pairedCh1").GetBoolean());
+            Assert.Equal(125000000,row.GetProperty("rate").GetInt32());
+            Assert.Equal(left[25..],row.GetProperty("first").GetProperty("samples").GetBytesFromBase64());
+            Assert.Equal(right[25..],row.GetProperty("second").GetProperty("samples").GetBytesFromBase64());
+        }
+        finally { dir.Delete(true); }
     }
 
     [Theory]

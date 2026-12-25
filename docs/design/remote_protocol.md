@@ -4,6 +4,16 @@ The experimental [continuous CH1 extension](ch1_streaming.md#usb-wire-contract)
 uses commands 0x30–0x33 and 0x35 with replies 0xA0–0xA2 and 0xA4–0xA6.
 The [USB updater](ch1_streaming.md#subsequent-usb-updates) uses 0x34/0xA3
 to request the shell when streaming is idle.
+The streaming build also accepts `CH1_LANES` (0x2A, empty request).
+It returns two `CH1_LANE` frames (0x94) in A then B order. Both use the
+`WAVEFORM_FRAME` layout, with byte 4 identifying the ADC lane (0 or 1).
+Each contains 1,024 samples at 125 MS/s with one unusable leading byte.
+The device checks the routing in the committed record and sends a single
+`NOT_READY` NAK when no compatible pair is available. The host checks both
+replies, including matching generation and timebase, before reconstructing
+CH1. Ordinary `GET_WAVEFORM` replies never authorize interleaving.
+See [fast CH1](ch1_streaming.md#fast-ch1-and-the-frequency-counter).
+
 The following describes the existing snapshot protocol.
 
 **Status:** §6 first task implemented, plus `BUTTON` (M4), `GET_METER` (M3 one-shot) and

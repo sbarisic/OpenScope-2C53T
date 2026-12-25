@@ -3720,7 +3720,7 @@ static void cmd_fpga_scope_freq(const char *args)
         scope_freq_t r;
         const bool ok = scope_freq_estimate((const uint8_t *)ch1,
                                             FPGA_ADC_BUF_SIZE, fs, &r);
-        const uint32_t mhz = (uint32_t)(r.hz * 1000.0f + 0.5f);
+        const scope_freq_parts_t f = scope_freq_parts(r.hz);
         usb_debug_printf("  %2lu  %-8s  %6lu.%03lu Hz  bin %4lu.%02lu  "
                          "sharp %lu.%02lu  win %u\r\n",
                          (unsigned long)i,
@@ -3728,7 +3728,7 @@ static void cmd_fpga_scope_freq(const char *args)
                          r.why == SCOPE_FREQ_WHY_FS_LOW  ? "fs-low" :
                          r.why == SCOPE_FREQ_WHY_TORN    ? "torn" :
                          r.why == SCOPE_FREQ_WHY_LOW_BIN ? "low-bin" : "refuse",
-                         (unsigned long)(mhz / 1000u), (unsigned long)(mhz % 1000u),
+                         (unsigned long)f.hz, (unsigned long)f.milli,
                          (unsigned long)r.bin,
                          (unsigned long)((r.bin - (float)(uint32_t)r.bin) * 100.0f),
                          (unsigned long)r.sharpness,
@@ -3824,9 +3824,14 @@ static void cmd_fpga_scope_measure(const char *args)
         if (tb_ok && !pk) {
             scope_freq_t fr;
             if (scope_freq_estimate((const uint8_t *)ch1, FPGA_ADC_BUF_SIZE,
-                                    fs, &fr))
-                snprintf(f, sizeof f, "%lu",
-                         (unsigned long)(fr.hz * 1000.0f + 0.5f));
+                                    fs, &fr)) {
+                const scope_freq_parts_t parts = scope_freq_parts(fr.hz);
+                if (parts.hz)
+                    snprintf(f, sizeof f, "%lu%03lu", (unsigned long)parts.hz,
+                             (unsigned long)parts.milli);
+                else
+                    snprintf(f, sizeof f, "%lu", (unsigned long)parts.milli);
+            }
         }
         if (m2.valid && k2 > 0.0f && !m2.clipped)
             snprintf(vpp2, sizeof vpp2, "%lu",
@@ -9273,6 +9278,7 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
 #ifdef FPGA_FAST_SNAPSHOTS
 #ifdef FPGA_WATERFALL
         rolling=fpga_acq_waterfall();
+        w->paired_ch1=fpga_acq_paired();
 #endif
         captured_rate=fpga_acq_frame_rate();
         captured_range[0]=fpga_acq_frame_range(0);

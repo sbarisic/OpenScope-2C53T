@@ -57,7 +57,7 @@
      <ComboBoxItem>Fold one cycle</ComboBoxItem>
     </ComboBox>
    </StackPanel>
-   <StackPanel Grid.Column="4" Margin="0,0,12,0"><TextBlock Text="Source"/><ComboBox Name="Source" SelectedIndex="0"><ComboBoxItem>Analog input</ComboBoxItem><ComboBoxItem>FPGA test</ComboBoxItem><ComboBoxItem>MCU test</ComboBoxItem><ComboBoxItem>MCU +20%</ComboBoxItem><ComboBoxItem>FPGA runs</ComboBoxItem><ComboBoxItem>FPGA triangle</ComboBoxItem><ComboBoxItem>Packed ramp</ComboBoxItem><ComboBoxItem>Scope CH1</ComboBoxItem><ComboBoxItem>Scope CH2</ComboBoxItem><ComboBoxItem>CH1 + CH2</ComboBoxItem></ComboBox></StackPanel>
+   <StackPanel Grid.Column="4" Margin="0,0,12,0"><TextBlock Text="Source"/><ComboBox Name="Source" SelectedIndex="0"><ComboBoxItem>Analog input</ComboBoxItem><ComboBoxItem>FPGA test</ComboBoxItem><ComboBoxItem>MCU test</ComboBoxItem><ComboBoxItem>MCU +20%</ComboBoxItem><ComboBoxItem>FPGA runs</ComboBoxItem><ComboBoxItem>FPGA triangle</ComboBoxItem><ComboBoxItem>Packed ramp</ComboBoxItem><ComboBoxItem>Scope CH1</ComboBoxItem><ComboBoxItem>Scope CH2</ComboBoxItem><ComboBoxItem>CH1 + CH2</ComboBoxItem><ComboBoxItem>CH1 250 MS/s</ComboBoxItem></ComboBox></StackPanel>
    <Button Grid.Column="5" Name="Connect" Content="Connect" VerticalAlignment="Bottom" Foreground="#072721" Background="#70E1C5" Click="ToggleLink"/>
   </Grid>
   <StackPanel Grid.Row="2" Margin="0,0,0,14">

@@ -45,5 +45,14 @@ int main(void)
     assert(!ch1_pair_fast(a));
     for (unsigned i=0;i<sizeof out;i++) assert(out[i]==110);
     tone(1e6); tone(5e6); tone(20e6); tone(32e6); tone(40e6);
+    /* Same vector as FastCh1MatchesFirmware in the Windows reader. */
+    for (unsigned i=0;i<1023;i++) {
+        a[i+1]=(i*37+13)%224;
+        b[i+1]=(i*73+19)%228;
+    }
+    ch1_pair_build(out,a,b);
+    uint32_t hash=2166136261u;
+    for (unsigned i=2;i<2048;i++) hash=(hash^out[i])*16777619u;
+    assert(hash==0x768c4e09u);
     puts("PASS paired CH1 timing and correction");
 }

@@ -11,9 +11,10 @@ python scripts/ch1_response.py paired.scope.jsonl 40000000 --lanes
 ```
 
 Only add `--lanes` if both physical ADCs sampled CH1. Select CH1 alone
-on the instrument, disable CH2, then record a **paired** snapshot on
-the PC at 125 MS/s per ADC. The archive cannot verify analog routing.
-A pair from independent channels describes two different signals.
+on the instrument, disable CH2, then select **CH1 250 MS/s** on
+the PC. This mode verifies the route at capture time and saves both
+raw lanes at 125 MS/s per ADC with `pairedCh1` set. Older archives and
+ordinary two-channel snapshots require independent routing evidence.
 
 The script analyzes up to 500 distinct captures. It skips consecutive
 duplicate frame IDs (STOP), rejects clipped pairs and never joins samples

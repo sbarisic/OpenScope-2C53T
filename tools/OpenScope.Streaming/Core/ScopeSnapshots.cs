@@ -14,6 +14,7 @@ public sealed record ScopeSnapshot(uint Id, int Channel, uint Rate, double Milli
     public int HeadSkip { get; init; }
     public bool Ordered { get; init; }
     public ScopeSnapshot? Second { get; init; }
+    public ScopeSnapshot? RawLanes { get; internal init; }
 
     public static ScopeSnapshot Parse(ReadOnlySpan<byte> payload, int channel)
     {
@@ -57,7 +58,7 @@ public sealed class SnapshotReader(IMonitor device, int channel)
     // Read one reply with a fixed memory bound. Skip the startup banner.
     // Timeouts and malformed frames invalidate this connection, so a late
     // answer can never be appended to the next record.
-    internal static ScopeSnapshot? ReadFrame(Stream port, int channel, byte[] buffer)
+    internal static ScopeSnapshot? ReadFrame(Stream port, int channel, byte[] buffer, bool lanes=false)
     {
         int start=0, used=0, end=4;
         while (used < end)
@@ -77,7 +78,7 @@ public sealed class SnapshotReader(IMonitor device, int channel)
                 continue;
             }
             end=5+ReadUInt16BigEndian(buffer.AsSpan(2));
-            if (end>buffer.Length || (buffer[1]!=0x91 && !(buffer[1]==0x82 && end==6)))
+            if (end>buffer.Length || (buffer[1]!=(lanes ? 0x94 : 0x91) && !(buffer[1]==0x82 && end==6)))
                 throw new InvalidDataException("Unexpected USB reply");
         }
         byte check=0;
@@ -86,6 +87,7 @@ public sealed class SnapshotReader(IMonitor device, int channel)
         if (buffer[1]==0x82)
             return buffer[4] switch
             {
+                1 or 9 when lanes => throw new IOException("CH1 250 MS/s needs updated firmware"),
                 7 or 11 => null,
                 12 => throw new IOException("Select Oscilloscope on the device"),
                 _ => throw new IOException($"Scope rejected capture ({buffer[4]})")
@@ -94,15 +96,18 @@ public sealed class SnapshotReader(IMonitor device, int channel)
     }
 
     public const int Pair = 2;
+    public const int FastCh1 = 3;
 
     static ScopeSnapshot? ReadCapture(Stream port, int selection, byte[] buffer)
     {
-        if (selection!=Pair) return ReadFrame(port,selection,buffer);
+        if (selection<Pair) return ReadFrame(port,selection,buffer);
         // The MCU latches both channels on the same request. Publish only
         // the complete pair, even when one reply crosses a USB read.
-        var first=ReadFrame(port,0,buffer);
+        bool lanes=selection==FastCh1;
+        var first=ReadFrame(port,0,buffer,lanes);
         if (first==null) return null;
-        var second=ReadFrame(port,1,buffer);
+        var second=ReadFrame(port,1,buffer,lanes);
+        if (lanes && second!=null) return Ch1Lanes.Combine(first,second);
         if (second==null || first.Id!=second.Id || first.Rate!=second.Rate ||
             first.Timebase!=second.Timebase || first.Samples.Length!=second.Samples.Length ||
             !first.Ordered || !second.Ordered)
@@ -169,8 +174,8 @@ public sealed class SnapshotReader(IMonitor device, int channel)
 
     void Receive(CancellationToken cancel)
     {
-        if (channel is <0 or >Pair) throw new ArgumentOutOfRangeException(nameof(channel));
-        byte[] request=Wire.Wrap(0x22,[(byte)(channel==Pair ? 3 : 1<<channel)]);
+        if (channel is <0 or >FastCh1) throw new ArgumentOutOfRangeException(nameof(channel));
+        byte[] request=channel==FastCh1 ? Wire.Wrap(0x2a,[]) : Wire.Wrap(0x22,[(byte)(channel==Pair ? 3 : 1<<channel)]);
         byte[] buffer=new byte[1100];
         while (!cancel.IsCancellationRequested)
         {
@@ -194,7 +199,7 @@ public sealed class SnapshotReader(IMonitor device, int channel)
                     long now=Environment.TickCount64;
                     if (frame==null)
                     {
-                        Status="Waiting for capture";
+                        Status=channel==FastCh1 ? "Waiting for CH1 alone at 125 MS/s per ADC" : "Waiting for capture";
                         Latest=null;
                     }
                     else

@@ -62,10 +62,13 @@ sealed class SnapshotArchive
                 output.WriteByte(10);
             }
             Line(new { type = "scope", version = 1, utc, continuous = false, format = "base64-u8" });
-            await foreach (var (frame, timeUs, lost, missed) in queue.Reader.ReadAllAsync())
+            await foreach (var (record, timeUs, lost, missed) in queue.Reader.ReadAllAsync())
             {
+                // Keep both uncorrected 125 MS/s lanes for reproducible replay.
+                var frame=record.RawLanes ?? record;
                 Line(new
                 {
+                    pairedCh1 = record.RawLanes!=null,
                     type = "capture", id = frame.Id, arrivalUs = timeUs, queueDrops = lost, skippedCommits = missed,
                     rate = frame.Rate, timebase = frame.Timebase, ordered = frame.Ordered,
                     first = ChannelData(frame),

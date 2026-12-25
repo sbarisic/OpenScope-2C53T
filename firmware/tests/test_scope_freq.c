@@ -442,6 +442,15 @@ int main(int argc, char **argv)
 {
     const char *path = (argc > 1) ? argv[1]
                                   : "tests/fixtures/scope_records.txt";
+    const struct { float value; uint32_t hz, milli; } cases[] = {
+        {0,0,0}, {0.125f,0,125}, {12.9999f,13,0}, {999.125f,999,125},
+        {4294967.5f,4294967,500}, {5000091.0f,5000091,0}, {40000820.0f,40000820,0}
+    };
+    for (unsigned i=0; i<sizeof cases/sizeof cases[0]; i++) {
+        scope_freq_parts_t f=scope_freq_parts(cases[i].value);
+        CHECK(f.hz==cases[i].hz && f.milli==cases[i].milli,
+              "bad frequency split at case %u",i);
+    }
     test_synthetic();
     test_issue120_fs_low();
     test_bin1_record_does_not_hang();

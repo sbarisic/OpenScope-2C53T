@@ -156,4 +156,20 @@ typedef struct {
 bool scope_freq_estimate(const uint8_t *samples, uint16_t n,
                          float sample_rate_hz, scope_freq_t *out);
 
+/* The shell exposes millihertz, which exceed uint32_t above 4.295 MHz.
+ * Split before scaling to retain the estimator's single-precision value
+ * and keep the formatter compatible with newlib-nano (no %llu). */
+typedef struct { uint32_t hz, milli; } scope_freq_parts_t;
+
+static inline scope_freq_parts_t scope_freq_parts(float value)
+{
+    uint32_t hz=(uint32_t)value;
+    uint32_t milli=(uint32_t)((value-(float)hz)*1000.0f+0.5f);
+    if (milli==1000u) {
+        ++hz;
+        milli=0;
+    }
+    return (scope_freq_parts_t){hz,milli};
+}
+
 #endif /* SCOPE_FREQ_H */
