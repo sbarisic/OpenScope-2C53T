@@ -47,9 +47,13 @@ class TestBoundedDrain(unittest.TestCase):
             link(FakeSer(drains_after=None)).write(b"abc")
 
     def test_termios_style_error_becomes_possibly_delivered(self):
-        import termios
+        try:
+            from termios import error as drain_error
+        except ImportError:
+            # Exercise the non-OSError drain exception path on Windows too.
+            drain_error = RuntimeError
         with self.assertRaises(FlushFailed) as cm:
-            link(FakeSer(raise_on_poll=termios.error(6, "Device not configured"))).write(b"x")
+            link(FakeSer(raise_on_poll=drain_error(6, "Device not configured"))).write(b"x")
         self.assertIsInstance(cm.exception, OSError)
 
 

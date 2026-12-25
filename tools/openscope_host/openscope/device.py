@@ -42,7 +42,7 @@ class _WriteFailed(DeviceError):
 
 # Queries: re-sending after a lost reply cannot change the instrument.
 IDEMPOTENT = frozenset({proto.CMD_PING, proto.CMD_STATUS, proto.CMD_GET_METER,
-                        proto.CMD_GET_WAVEFORM})
+                        proto.CMD_GET_WAVEFORM, proto.CMD_CH1_LANES})
 
 # Shell commands that only read. The shell also has commands that reset the
 # device (fwapply, fwswap, reboot bootloader) or write flash, so a shell line
@@ -80,7 +80,7 @@ BENCH_SHELL = (
     # one FPGA read window, limited to the channel-read opcodes (BENCH_ARG_RULES)
     "spi3 opread",
     # measurements and reads
-    "fpga scope measure", "fpga scope freq", "fpga scope cal", "fpga scope coupling",
+    "fpga scope measure", "fpga scope freq", "fpga counter", "fpga scope cal", "fpga scope coupling",
     "spi3 read", "spi3 frame", "gpio read", "gpio scan",
     "meter dump", "meter trace", "meter frontend", "meter adc-snapshot",
     "cal status", "settings", "ui dump", "flash jedec", "flash read", "flash dump",
@@ -438,6 +438,23 @@ class Device:
             raise proto.ProtocolError("channels of one request carry different frame ids "
                                       f"{[w.frame_id for w in waves]}: not one capture")
         return waves
+
+    def ch1_lanes(self) -> Tuple[proto.Waveform, proto.Waveform]:
+        """Read both ADCs of one verified interleaved CH1 capture.
+
+        Here channel 1 means the second ADC on CH1. An ordinary two-channel
+        waveform request cannot establish this routing.
+        """
+        frames = self.request_many(proto.CMD_CH1_LANES, b"", expect=(proto.RSP_CH1_LANE,), count=2)
+        a, b = (proto.parse_waveform(f.payload) for f in frames)
+        if ((a.channel, b.channel) != (0, 1) or a.frame_id != b.frame_id or a.frame_id & 1
+                or a.timebase_idx != b.timebase_idx or a.timebase_idx > 4
+                or not all(w.sample_count == 1024 and w.head_skip == 1 and w.time_ordered
+                           and w.timebase_measured and not w.timebase_provisional
+                           and not w.timebase_disagrees and w.sample_rate_hz == 125_000_000
+                           for w in (a, b))):
+            raise proto.ProtocolError("invalid CH1 lane pair")
+        return a, b
 
     def press(self, button) -> None:
         self.request(proto.CMD_BUTTON, bytes([proto.button_id(button)]))

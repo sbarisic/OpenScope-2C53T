@@ -232,6 +232,64 @@ def _scope(dev: Device, a) -> int:
     return status
 
 
+def _ch1_lanes(dev: Device, a) -> int:
+    import base64
+    import json
+    import time
+    from datetime import datetime, timezone
+
+    if a.frames < 1 or not a.out.lower().endswith(".scope.jsonl"):
+        raise ValueError("use --frames >= 1 and --out FILE.scope.jsonl")
+
+    def read_pair():
+        try:
+            return dev.ch1_lanes()
+        except Nak as exc:
+            if exc.code == 7:
+                raise DeviceError("CH1 lanes unavailable. Use CH1 alone, Normal acquisition "
+                                  "and a fast timebase (e.g. 256 ns/div).") from exc
+            raise
+
+    def channel(w):
+        return dict(channel=w.channel + 1, range=w.vdiv_idx, flags=w.flags, headSkip=w.head_skip,
+                    millivoltsPerCode=(w.volts_per_count or 0) * 1000,
+                    samples=base64.b64encode(w.body).decode("ascii"))
+
+    start = time.monotonic_ns()
+    utc = datetime.now(timezone.utc).isoformat()
+    first, second = read_pair()
+    saved = previous = skipped = last_us = 0
+    with open(a.out, "x", encoding="utf-8") as file:
+        def line(**record):
+            file.write(json.dumps(record, separators=(",", ":")) + "\n")
+
+        line(type="scope", version=1, utc=utc, continuous=False, format="base64-u8")
+        try:
+            while saved < a.frames:
+                if saved:
+                    first, second = read_pair()
+                us = (time.monotonic_ns() - start) // 1000
+                fid = first.frame_id
+                if fid == previous:
+                    if us - last_us >= 3_000_000:
+                        raise DeviceError(f"capture stopped or held after {saved} records")
+                    time.sleep(0.01)
+                    continue
+                delta = (fid - previous) & 0xFFFFFFFF
+                if previous and 2 < delta < 0x80000000:
+                    skipped += delta // 2 - 1
+                line(type="capture", pairedCh1=True, id=fid, arrivalUs=us, queueDrops=0,
+                     skippedCommits=skipped, rate=first.sample_rate_hz, timebase=first.timebase_idx,
+                     ordered=True, first=channel(first), second=channel(second))
+                previous, last_us = fid, us
+                saved += 1
+        finally:
+            line(type="end", records=saved, queueDrops=0, skippedCommits=skipped,
+                 reason="Stopped" if saved == a.frames else "Interrupted")
+    print(f"Saved {saved} paired CH1 captures to {a.out} ({skipped} skipped commits)")
+    return EXIT_OK
+
+
 def _shell(dev: Device, a) -> int:
     print(dev.shell(" ".join(a.line), timeout=a.timeout))
     return EXIT_OK
@@ -264,6 +322,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--channels", default="1", help="1, 2 or 1,2 (default 1)")
     p.add_argument("--interval", type=float, default=0.05, help="poll period, s")
     p.add_argument("--out", metavar="FILE", help="save to .csv (always) or .npz (needs numpy)")
+    p = sub.add_parser("ch1-lanes", help="save paired ADC snapshots from CH1 alone")
+    p.add_argument("--frames", type=int, default=1, help="distinct pairs to capture")
+    p.add_argument("--out", required=True, metavar="FILE.scope.jsonl")
     p = sub.add_parser("shell", help="run one ASCII debug-shell command")
     p.add_argument("line", nargs="+")
     p.add_argument("--timeout", type=float, default=3.0)
@@ -285,7 +346,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return EXIT_OK
 
     handlers = {"info": _info, "press": _press, "meter": _meter, "shell": _shell,
-                "screenshot": _screenshot, "scope": _scope}
+                "screenshot": _screenshot, "scope": _scope, "ch1-lanes": _ch1_lanes}
     dev = None
     try:
         dev = Device.open(a.port)           # also checks the protocol major (§3.7)

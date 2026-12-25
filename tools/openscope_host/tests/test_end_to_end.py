@@ -261,7 +261,8 @@ class TestMeter(unittest.TestCase):
         log = os.path.join(tempfile.mkdtemp(), "m.csv")
         with mock.patch.object(cli.Device, "open", return_value=dev), redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["meter", "--count", "1", "--log", log]), 0)
-        rows = list(csv.DictReader(open(log)))
+        with open(log, newline="") as file:
+            rows = list(csv.DictReader(file))
         self.assertEqual(rows[0]["display"], "3.300")
         self.assertEqual(rows[0]["raw_bcd"], "3300")
 

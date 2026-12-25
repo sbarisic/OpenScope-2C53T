@@ -10,6 +10,7 @@ python3 -m openscope info               # firmware, protocol, mode, battery, USB
 python3 -m openscope press MENU OK      # inject button presses
 python3 -m openscope meter --count 0 --log m.csv   # log the multimeter (~4 Hz) until Ctrl-C
 python3 -m openscope scope --frames 10 --channels 1,2 --out cap.csv   # captures (raw counts); .npz needs numpy
+python3 -m openscope ch1-lanes --frames 30 --out paired.scope.jsonl
 python3 -m openscope shell usbstat      # run one ASCII debug-shell command
 python3 -m openscope screenshot s.png   # device framebuffer, CRC-checked
 ```
@@ -22,6 +23,20 @@ saying how far to trust them; there is no per-unit calibration and no measured z
 counts give amplitudes (Vpp), not absolute volts. `NO_CAPTURE_DATA` means the scope has no real
 capture — it never sends its demo trace. `scope --frames N` counts only new captures (new
 `frame_id`) and gives up, keeping what it got, when acquisition is stopped or held.
+
+## Paired CH1 snapshots
+
+Use the streaming build in **Scope** mode with CH1 alone, Normal acquisition
+and 256 ns/div. Close other serial clients. `ch1-lanes` reads both physical
+ADCs on CH1 and saves a new file in the Windows monitor's **Record captures**
+format. Each pair has 1,023 usable samples per ADC at 125 MS/s. There can
+be gaps between pairs. A held capture is written once. After three seconds
+without a new capture, the command closes the partial archive and reports
+an error. Ordinary `scope --channels 1,2` cannot verify this routing.
+
+For a 1 MHz test signal, run
+`python3 ../../scripts/ch1_response.py paired.scope.jsonl 1000000 --lanes`
+with NumPy installed. See [the measurement guide](../../docs/design/ch1_response.md).
 
 ## Layers
 | module | job |

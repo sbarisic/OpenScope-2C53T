@@ -240,7 +240,7 @@ BENCH_LINES = (
     "fpga scope edge falling", "fpga scope hpos 160", "fpga scope softtrig on",
     "trig 3 40", "trig raw 2048", "trig2 raw 100", "mode meter 1", "mode 0", "mode",
     "fpga postedge 0", "fpga acqbr off", "fpga pairgap 0", "fpga rearm off",
-    "fpga scope measure 3", "fpga scope freq", "spi3 read 1024", "spi3 opread 04 1026 dump",
+    "fpga scope measure 3", "fpga scope freq", "fpga counter", "spi3 read 1024", "spi3 opread 04 1026 dump",
     "spi3 opread 05", "spi3 opread 4 16", "spi3 opread 0x05 0x400 dump",
     "spi3 frame", "gpio read B11", "gpio scan", "meter trace", "cal status", "flash jedec",
     "mask", "mask teach 8 both", "mask tol 8 2", "mask stop on", "mask dump", "fpga scope coupling",
@@ -425,6 +425,9 @@ class TestDenyListAgainstFirmwareTable(unittest.TestCase):
     # without scope_press's Settings guard, so it is no lower than unsafe,
     # where scope_press filters nothing but POWER either (and btn refuses POWER).
     REVIEWED_UNSAFE_ONLY = {
+        # Streaming build diagnostics. Keep the SPI benchmark and display
+        # overrides out of the default and measurement-only command sets.
+        "flash readbench", "ui present",
         "?", "usbstat heal", "btn", "usart raw", "usart tx", "bench snapshot", "buzzer test", "beep",
         "mem read", "flash diag", "screen dump", "screen dumpbin", "screen shadow",
         "fpga cmd", "fpga frame", "fpga selftest", "fpga stock diag", "fpga stock clear",
@@ -445,7 +448,7 @@ class TestDenyListAgainstFirmwareTable(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        with open(os.path.join(DRIVERS, "usb_debug.c")) as f:
+        with open(os.path.join(DRIVERS, "usb_debug.c"), encoding="utf-8") as f:
             cls.text = f.read()
         cls.rows = [m.group(1) for m in re.finditer(r'CMD_[AV]\(\s*"([^"]+)",\s*(\w+),', cls.text)
                     if m.group(2) != "fn"]

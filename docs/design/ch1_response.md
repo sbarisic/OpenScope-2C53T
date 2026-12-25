@@ -1,7 +1,8 @@
 # Characterizing CH1 with a known source
 
-Use [ch1_response.py](../../scripts/ch1_response.py) on a Windows
-`.scope.jsonl` file from **Record captures**. Install NumPy first.
+Use [ch1_response.py](../../scripts/ch1_response.py) on a
+`.scope.jsonl` file from **Record captures** in the Windows monitor or
+[`openscope ch1-lanes`](../../tools/openscope_host/README.md#paired-ch1-snapshots). Install NumPy first.
 Use one input frequency and one range per file, with normal acquisition,
 a 50% square wave and at least four complete cycles per record.
 
@@ -12,7 +13,7 @@ python scripts/ch1_response.py paired.scope.jsonl 40000000 --lanes
 
 Only add `--lanes` if both physical ADCs sampled CH1. Select CH1 alone
 on the instrument, disable CH2, then select **CH1 250 MS/s** on
-the PC. This mode verifies the route at capture time and saves both
+the PC or use `ch1-lanes` from Python. This mode verifies the route at capture time and saves both
 raw lanes at 125 MS/s per ADC with `pairedCh1` set. The analyzer rejects
 an explicit `pairedCh1: false` for lane comparisons. For legacy archives
 without this flag, verify routing independently before using `--lanes`.
