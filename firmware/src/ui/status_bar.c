@@ -5,6 +5,7 @@
 #include "scope_geom.h"
 #include "scope_layout.h"
 #include "ui.h"
+#include "presenter.h"
 #include "lcd.h"
 #include "font.h"
 #include "theme.h"
@@ -93,7 +94,11 @@ static void scope_status_draw(void)
     }
 
     char tb[12];
+#ifdef DISPLAY_PIPELINE
+    scope_timebase_label(display_timebase(), tb, sizeof(tb));
+#else
     scope_timebase_label(ss->timebase_idx, tb, sizeof(tb));
+#endif
     snprintf(buf, sizeof(buf), "H:%s", tb);
     font_draw_string_box(SB_H_X, SB_Y, SB_H_W, buf, th->text_primary, bg,
                          &font_small, FONT_ALIGN_LEFT);

@@ -590,34 +590,59 @@ class Scope:
         """
         return self.cmd(f"fpga scope level {int(level)}")
 
-    # -- softkey UI P2 (2026-12-15) -------------------------------------
-    # The scope's MOVE/SELECT/TRIGGER/PRM are softkeys and CH1/CH2 open a
-    # channel menu, so a script that drives the real buttons has to know
-    # which bar is up: CHn pressed while its own menu is open turns the
-    # channel OFF.
-
     def scope_menu(self) -> str:
-        """Which scope bar is up: main, trigger, measure or channel."""
         m = re.search(r"scope_menu=(\w+)", self.cmd("ui dump"))
         return m.group(1) if m else "?"
 
-    def scope_main_bar(self) -> bool:
-        """Back out to the main bar. PRM is '< Back' in every menu but View
-        on the main bar, so it is pressed only while a menu is open."""
-        for _ in range(3):
-            if self.scope_menu() == "main":
-                return True
-            self.cmd("btn prm")
-            time.sleep(0.3)
-        return self.scope_menu() == "main"
+    def picker(self):
+        """Read one coherent snapshot. Fail closed on older firmware."""
+        m = re.search(r"picker=(\d+) child=(\d+) row=(\d+) checked=(-?\d+)", self.cmd("ui dump"))
+        if not m:
+            raise BenchError("Firmware does not report picker state")
+        return tuple(map(int, m.groups()))
 
-    def scope_channel_menu(self, ch: int) -> bool:
-        """Open CHn's menu (Coupling / Probe) from the main bar, turning the
-        channel on if it was off. Never toggles it off."""
+    def menu_tap(self, key):
+        self.cmd("btn " + key)
+        time.sleep(0.15)
+        return self.picker()
+
+    def scope_main_bar(self) -> bool:
+        for _ in range(3):
+            root, *_ = self.picker()
+            if not root:
+                return True
+            if root == 2:
+                raise BenchError("Choose an instrument after leaving the tool")
+            self.menu_tap("menu")
+        raise BenchError("Could not dismiss picker")
+
+    def pick_scope(self, opener, row, child=None):
+        """Confirm an absolute row. Use 'toggle' only on two-choice children."""
         self.scope_main_bar()
-        self.cmd(f"btn ch{ch}")
-        time.sleep(0.3)
-        return self.scope_menu() == "channel"
+        expected = {"move": 3, "select": 4, "trigger": 5, "prm": 6, "ch1": 7, "ch2": 8}
+        root, sub, pos, checked = self.menu_tap(opener)
+        if root != expected[opener] or sub:
+            raise BenchError(f"Unexpected {opener} picker {root}/{sub}")
+        targets = [row] if child is None else [row, child]
+        for depth, target in enumerate(targets):
+            if depth:
+                current, sub, pos, checked = self.menu_tap("right")
+                if current != root or not sub:
+                    raise BenchError("Missing submenu")
+            if target == "toggle":
+                if checked not in (0, 1):
+                    raise BenchError("No current choice to toggle")
+                target = 1 - checked
+            for _ in range(6):
+                if pos == target:
+                    break
+                current, page, pos, _ = self.menu_tap("down")
+                if (current, page) != (root, sub):
+                    raise BenchError("Picker changed during navigation")
+            else:
+                raise BenchError(f"Unavailable picker row {target}")
+        if self.menu_tap("ok")[0]:
+            raise BenchError("Picker did not close on confirmation")
 
     def trigger_level_raw(self, code: int) -> str:
         """Write reg 0x08 directly, leaving the UI's idea of the level stale.
@@ -1669,6 +1694,27 @@ def selftest() -> int:
     `bench: VOID result ...` warnings on stderr. That is the library working."""
     t = _T()
     rng = np.random.default_rng(20260817)
+
+    # Step through a channel menu with Select channel disabled, then
+    # toggle coupling. No hardware commands should be sent on stale firmware.
+    from unittest.mock import patch
+    states = iter([(0, 0, 0, -1), (8, 0, 0, -1), (8, 0, 2, -1),
+                   (8, 17, 1, 1), (8, 17, 0, 1), (0, 0, 0, -1)])
+
+    def picker_reply(line):
+        if line == "ui dump":
+            return "picker=%d child=%d row=%d checked=%d" % next(states)
+        return "ok"
+
+    transport = ScriptedTransport(picker_reply)
+    with patch("time.sleep"):
+        Scope(transport=transport).pick_scope("ch2", 2, "toggle")
+    t.ok([k for k in transport.log if k.startswith("btn ")] ==
+         ["btn ch2", "btn down", "btn right", "btn down", "btn ok"],
+         "absolute picker selection with skipped row and toggle")
+    stale = ScriptedTransport({"ui dump": "scope_menu=main"})
+    t.raises(lambda: Scope(transport=stale).pick_scope("move", 0), "old picker protocol rejected")
+    t.ok(stale.log == ["ui dump"], "no key injection on unrecognized firmware")
 
     print("\n1. hex-dump parsing")
     vals = [(i * 7 + 3) & 0xFF for i in range(1026)]

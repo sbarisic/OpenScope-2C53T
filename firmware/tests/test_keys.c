@@ -92,6 +92,30 @@ static void gestures(void)
     assert(!keys_step(&s,p,0,0,510,false).press);
 }
 
+static void meter_gestures(void)
+{
+    key_policy_t meter = {1, METER_KEYS, ONCE, NAV};
+    key_policy_t menu = {2, PLAIN, NAV, NAV};
+    unsigned prm = KEY(BTN_PRM);
+    for (unsigned i = BTN_UP; i <= BTN_RIGHT; ++i) {
+        key_state_t s = {0};
+        unsigned arrow = KEY(i);
+        key_actions_t a = keys_step(&s,meter,prm|arrow,0,0,false);
+        assert(a.press == prm && !a.chord && !a.modifier && !s.repeat);
+        a = keys_step(&s,menu,prm|arrow,0,400,true);
+        assert(!a.press && !a.chord && !s.guide);
+        keys_step(&s,menu,prm,0,410,false);
+        a = keys_step(&s,menu,prm|arrow,0,420,false);
+        assert(a.press == arrow && !a.chord);
+        assert(keys_step(&s,menu,prm|arrow,0,720,true).repeated == arrow);
+        assert(!keys_step(&s,menu,0,0,730,false).press);
+        assert(keys_step(&s,meter,prm,0,800,false).press == prm);
+        assert(!keys_step(&s,meter,prm,0,1200,true).press && !s.guide);
+        assert(!keys_step(&s,meter,0,0,1210,false).press);
+        assert(keys_step(&s,meter,prm|KEY(BTN_POWER),0,1300,false).press == KEY(BTN_POWER));
+    }
+}
+
 static void apps(void)
 {
     assert(shared_mem_acquire(SHMEM_OWNER_CAN));
@@ -137,10 +161,34 @@ static void apps(void)
     assert(pan_start(300,-120,1024,320)==180);
 }
 
+static void menu_gestures(void)
+{
+    key_state_t s={0};
+    key_policy_t p={KEY_MENU_BACK,PLAIN,NAV,NAV};
+    uint16_t menu=KEY(BTN_MENU);
+    assert(!keys_step(&s,p,menu,0,0,false).press);
+    key_actions_t a=keys_step(&s,p,0,0,499,false);
+    assert(a.press==menu && !a.long_menu);
+    assert(!keys_step(&s,p,menu,0,600,false).press);
+    assert(!keys_step(&s,p,menu,0,1099,true).press);
+    a=keys_step(&s,p,menu,0,1100,true);
+    assert(a.press==menu && a.long_menu);
+    assert(!keys_step(&s,p,0,0,1300,false).press);
+    keys_step(&s,p,menu,0,1400,false);
+    a=keys_step(&s,p,POWER_PAIR,0,1500,false);
+    assert(a.recovery && a.press==KEY(BTN_POWER));
+    assert(!keys_step(&s,p,0,0,2100,false).press);
+    keys_step(&s,p,menu,0,UINT32_MAX-249,false);
+    assert(!keys_step(&s,p,menu,0,249,true).press);
+    assert(keys_step(&s,p,menu,0,250,true).long_menu);
+}
+
 int main(void)
 {
     matrix();
     gestures();
+    menu_gestures();
+    meter_gestures();
     apps();
     puts("4096 matrices, 105 pairs both orders, gestures, repeats, apps, pool and pan passed");
 }

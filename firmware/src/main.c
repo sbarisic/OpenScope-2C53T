@@ -32,6 +32,7 @@ extern void system_clock_config(void);
 #include "scope_state.h"
 #include "scope_cal.h"
 #include "input_handler.h"
+#include "instrument_menu.h"
 #include "settings_apps.h"
 #include "theme.h"
 #include "math_channel.h"
@@ -374,6 +375,9 @@ static uint32_t info_bar_epoch(void)
         h = redraw_epoch_mix(h, (uint32_t)s->trigger.edge | ((uint32_t)active_channel << 4)
                                 | ((uint32_t)s->running << 8));
         h = redraw_epoch_mix(h, scope_softkeys_epoch());
+#ifdef DISPLAY_PIPELINE
+        h = redraw_epoch_mix(h, display_timebase());
+#endif
         /* The top bar's trigger state (F05) moves without a key press. */
         h = redraw_epoch_mix(h, (uint32_t)fpga_acq_trigger_state()
                                 | ((uint32_t)s->trigger.source << 4));
@@ -494,7 +498,7 @@ static bool scope_incremental_available(const scope_state_t *s)
 static bool scope_layout_service(void)
 {
     if (current_mode != MODE_OSCILLOSCOPE) return false;
-    if (scope_bars_expired((uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS)))
+    if (!menu_current().root && scope_bars_expired((uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS)))
         scope_softkeys_timeout();
     const int h_was = SCOPE_PLOT_H;
     scope_layout_kind_t kind = SCOPE_LAYOUT_OVERLAY;
@@ -719,6 +723,12 @@ static void vDisplayTask(void *pvParameters)
 #ifndef DISPLAY_PIPELINE
         bool got_cmd = xQueueReceive(xDisplayQueue, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
 #endif
+        /* Apply the protected LCD rectangle before any renderer can
+         * write into it. Also retry if a queue notification was lost. */
+        if (!ui_modal_active && menu_draw()) {
+            got_cmd=true;
+            cmd=DCMD_REDRAW_ALL;
+        }
         if (settings_app_active()) {
             health_checkin(health_slot_display);
             if (ui_modal_active) continue;
@@ -734,23 +744,11 @@ static void vDisplayTask(void *pvParameters)
             cmd = DCMD_REDRAW_ALL;
         }
 #ifdef CAN_LISTEN
-        static bool was_can;
         if (cl_active()) {
             health_checkin(health_slot_display);
             if (ui_modal_active || (got_cmd && cmd==DCMD_REDRAW_ALL)) cl_ui_invalidate();
             if (!ui_modal_active) cl_draw();
-            was_can=true;
             continue;
-        }
-        if (was_can) {
-            was_can=false;
-#ifdef DISPLAY_PIPELINE
-            settings_display_invalidate();
-#endif
-            lcd_clear(COLOR_BLACK);
-            draw_status_bar();
-            draw_info_bar();
-            draw_settings_screen();
         }
 #endif
         const bool layout_changed = scope_layout_service();
@@ -1100,13 +1098,14 @@ static void vDisplayTask(void *pvParameters)
             /* The dedicated BUZ line can change between resistance frames. */
             bool tone_changed = meter_submode == 7 && meter_continuity_fast() &&
                                 continuity_buzzer_pc3_active() != (meter_screen_last_continuity_flash != 0);
-            if (!auto_select_running && !meter_picker_active() &&
-                (tone_changed || submode_changed ||
+            bool needs_draw = meter_picker_needs_refresh() ||
+                (!meter_picker_active() && (tone_changed || submode_changed ||
 #ifdef DISPLAY_PIPELINE
                  (meter_fresh && enough_time) ||
 #endif
                  ((uc != last_meter_update) && enough_time) ||
-                 periodic_due)) {
+                 periodic_due));
+            if (!auto_select_running && needs_draw) {
                 draw_meter_screen();
                 last_meter_update = meter_screen_last_reading_display_update;
                 last_meter_frame  = frame;

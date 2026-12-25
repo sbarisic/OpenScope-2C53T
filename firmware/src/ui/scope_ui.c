@@ -69,6 +69,11 @@ static struct {
 } screen;
 
 uint32_t display_capture_id(void) { return screen.id; }
+/* A stopped or waiting trace retains the period of the published frame. */
+uint8_t display_timebase(void)
+{
+    return screen.id ? screen.rate : scope_state_get()->timebase_idx;
+}
 bool display_snapshot(void)
 {
     if (!fpga_data_ready()) { screen.id=0; display_invalidate(); return true; }
@@ -724,7 +729,7 @@ static void strip_gather(const scope_state_t *ss, uint8_t ch, scope_strip_input_
 #ifdef DISPLAY_PIPELINE
     if (!view_ready() || !buf) return;
     uint8_t preset = scope_strip_preset_get();
-    in->fs = scope_timebase_sample_rate(ss->timebase_idx);
+    in->fs = scope_timebase_sample_rate(display_timebase());
     if (timing_task || preset == SCOPE_STRIP_LEVELS) {
         timing_row_t *r = &timing[ch];
         if (preset == SCOPE_STRIP_TIMING && !in->peak) {
@@ -751,8 +756,9 @@ static void strip_gather(const scope_state_t *ss, uint8_t ch, scope_strip_input_
     in->have = measure_live_channel(buf, &in->m);
 #endif
     in->peak = in->peak || view_peak();   /* either side of the pass */
-    /* timebase_idx IS the reg-0x01 code; status_bar.c reads it the same way. */
+#ifndef DISPLAY_PIPELINE
     in->fs = scope_timebase_sample_rate(ss->timebase_idx);
+#endif
     if (scope_strip_preset_get() != SCOPE_STRIP_LEVELS)
         in->hz = strip_freq(ch, in->have && !in->peak, buf, in->fs, &in->fs_low);
 }
@@ -1588,14 +1594,18 @@ static void draw_cursors(void)
         /* ss->timebase_idx IS the reg-0x01 code — the same field the status
          * bar labels and the Freq badge derive from, so the three cannot
          * disagree about what rate is in force. */
-        scope_cursor_reading_t dt = scope_cursor_delta_t(ss->timebase_idx, dx);
+        uint8_t rate=ss->timebase_idx;
+#ifdef DISPLAY_PIPELINE
+        rate=display_timebase();
+#endif
+        scope_cursor_reading_t dt = scope_cursor_delta_t(rate, dx);
         scope_cursor_format(&dt, buf, sizeof(buf));
         snprintf(label, sizeof(label), "dt=%s", buf);
         lcd_fill_rect(badge_x, badge_y, 100, 13, th->background);
         font_draw_string(badge_x, badge_y, label,
                          th->highlight, th->highlight, &font_small);
 
-        scope_cursor_reading_t f = scope_cursor_one_over_dt(ss->timebase_idx, dx);
+        scope_cursor_reading_t f = scope_cursor_one_over_dt(rate, dx);
         scope_cursor_format(&f, buf, sizeof(buf));
         snprintf(label, sizeof(label), "1/dt=%s", buf);
         lcd_fill_rect(badge_x, badge_y + 14, 100, 13, th->background);

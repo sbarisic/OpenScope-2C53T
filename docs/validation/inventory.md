@@ -6,6 +6,11 @@ the validation checklists are written from. Where it disagrees with
 [`button_manual.md`](../button_manual.md), the code is what's described here. The
 disagreements are listed in [findings.md](findings.md).*
 
+**Streaming branch update.** For current instrument selection, scope
+controls and tool exits use the [menu checklist](screens/instrument-menu.md)
+and [button guide](../button_manual.md). The original control paths in
+sections 1 and 2 below document the 2026-10-05 baseline.
+
 ## How to read this
 
 **Builds.** Two release images, and the difference matters:
@@ -154,15 +159,19 @@ and the screen shows `---`.
 
 ### 3.2 Controls
 
-| Button | Does | Status |
-|---|---|---|
-| LEFT / RIGHT | Function (see above); clears min/max/chart | LIVE |
-| OK | Layout: **Full → Chart → Stats → Fuse** → Full | LIVE (manual lists 3) |
-| TRIGGER | Auto-hold: grey `hold` → `HOLD` after 5 readings within 0.5 % | LIVE |
-| SELECT | Reset min/max/avg, chart, histogram, hold | LIVE |
-| AUTO | Automatic function pick between DC V and AC V (≥2.5 s per try). Manual says REL. | LIVE. REL is unreachable. |
-| SAVE | Raw-frame debug overlay on/off | LIVE (debug) |
-| UP / DOWN / PRM / CH1 / CH2 / MOVE | Nothing | — |
+On the streaming branch, **MOVE** opens Function outside Fuse and **PRM**
+opens View on every meter page. Arrows navigate. OK confirms and MENU
+or the opening key cancels. See the [meter controls](../button_manual.md#choosing-a-meter-view).
+
+| Button | With both pickers closed |
+|---|---|
+| LEFT / RIGHT | Change function, or fuse type in Fuse |
+| UP / DOWN | Adjust the selected limit, fuse rating or Scan threshold |
+| OK | Toggle HOLD |
+| TRIGGER | Relative, Beep in Continuity, High in Limits or Show in Fuse |
+| SELECT | Reset statistics, Low in Limits or Rating / Draw if > in Fuse |
+| AUTO | Automatic selection between DC V and AC V |
+| SAVE | Raw-frame debug overlay |
 
 ### 3.3 What's on screen
 
@@ -172,7 +181,7 @@ and the screen shows `---`.
 - **Stats layout:** MIN/MAX/AVG/P-P, sample count, a 20-bin histogram after 5 samples.
 - **With HOLD or REL,** the reading shows 2 decimals only.
 
-### 3.4 Fuse current tester (meter layout 4)
+### 3.4 Fuse current tester (USB layout 3)
 
 | Button | Does |
 |---|---|
@@ -180,11 +189,11 @@ and the screen shows `---`.
 | LEFT / RIGHT | Fuse type: ATO/ATC, Mini, Micro2, Maxi, J-Case |
 | SELECT (Rating) / UP / DOWN | Rating; in Scan the Draw-if threshold (UP = larger) |
 | TRIGGER (Show) | Detail → Table → Scan → Types |
-| PRM (View) | Next meter view |
+| PRM (View) | Open the view picker on Fuse |
 
-Redesigned 2026-10-07 (softkey spec): converts the reading's own unit, switches the
-meter to DC V on entry, draws in place. LIVE; seen on unit #1 by screenshot, current
-not yet measured against a known load. Cal leads bench-checked 2026-10-07 (F47 fixed:
+Fuse is selectable only in DC voltage. The tester converts the reading's own unit
+and draws in place. A screenshot confirmed the earlier Fuse screen on unit #1.
+Current accuracy still needs a known load. Cal leads bench-checked 2026-10-07 (F47 fixed:
 −1.00 mV offset removed, drop then −0.1 mV). Open: F48 (resolution).
 
 ## 4. Signal generator

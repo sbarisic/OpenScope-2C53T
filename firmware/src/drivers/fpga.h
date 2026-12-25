@@ -1166,6 +1166,7 @@ bool    fpga_acq_peak_set(bool on);
 /* The acquire mode: plain, peak detect, or averaging (M69, reg 0x0A bit 2: a
  * sample is the mean of 64 to 4096 ADC samples). Averaging runs in every view. */
 typedef enum { FPGA_ACQ_PLAIN = 0, FPGA_ACQ_PEAK, FPGA_ACQ_AVERAGE, FPGA_ACQ_MODES } fpga_acquire_t;
+bool fpga_apply_acquire(fpga_acquire_t mode, uint8_t code);
 bool            fpga_acq_mode_set(fpga_acquire_t m);   /* false: not with this bitstream */
 fpga_acquire_t fpga_acq_mode_requested(void);
 bool            fpga_acq_mode_possible(fpga_acquire_t m);   /* at the timebase in force */

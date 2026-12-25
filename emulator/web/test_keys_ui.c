@@ -75,20 +75,40 @@ int main(void)
     hold(0,100);
     assert(fpga_acq_trig_q4_get() != level+9*16);
     press(BTN_MENU);
+    press(BTN_DOWN);
+    press(BTN_OK);
     sim_step(500);
     assert(current_mode == MODE_MULTIMETER);
     hold(KEY(BTN_RIGHT),800);
     hold(0,150);
     assert(meter_submode == 1);
     meter_layout = METER_LAYOUT_BIG;
+    /* The opening chord never steps the function or the cursor, even
+     * after the repeat deadline. A fresh arrow works with PRM held. */
     hold(KEY(BTN_PRM)|KEY(BTN_LEFT),25);
-    hold(0,150);
-    assert(meter_layout == METER_LAYOUT_LIMITS && meter_submode == 1);
-    hold(KEY(BTN_PRM),350);
+    assert(meter_picker_active() && meter_layout == METER_LAYOUT_BIG);
+    hold(KEY(BTN_PRM)|KEY(BTN_LEFT),450);
+    assert(meter_submode == 1 && meter_layout == METER_LAYOUT_BIG);
+    assert(sim_panel[45][7] != sim_panel[45][165]);
+    hold(KEY(BTN_PRM),50);
+    hold(KEY(BTN_PRM)|KEY(BTN_DOWN),100);
     hold(0,100);
-    assert(meter_layout == METER_LAYOUT_LIMITS);
+    assert(meter_picker_active() && meter_layout == METER_LAYOUT_BIG);
+    shot("build/view.rgba");
+    press(BTN_OK);
+    assert(!meter_picker_active() && meter_layout == METER_LAYOUT_CHART);
+    hold(KEY(BTN_PRM),25);
+    assert(meter_picker_active());
+    hold(KEY(BTN_PRM),450);
+    hold(0,100);
+    assert(meter_picker_active() && meter_layout == METER_LAYOUT_CHART);
+    press(BTN_RIGHT);
+    press(BTN_OK);
+    assert(meter_layout == METER_LAYOUT_LIMITS && meter_submode == 1);
     press(BTN_MENU);
-    press(BTN_MENU);
+    press(BTN_DOWN);
+    press(BTN_RIGHT);
+    press(BTN_OK);
     assert(current_mode == MODE_SETTINGS);
     for (int i=0; i<SET_FLIGHT; ++i) press(BTN_DOWN);
     assert(settings_selected == SET_FLIGHT);
@@ -134,6 +154,9 @@ int main(void)
     }
     fft_deinit();
     press(BTN_MENU);
+    press(BTN_LEFT);
+    press(BTN_DOWN);
+    press(BTN_OK);
     assert(current_mode == MODE_OSCILLOSCOPE);
     puts("PASS held states, pan, trigger, meter, both applications and return");
 }

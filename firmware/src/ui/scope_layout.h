@@ -4,8 +4,7 @@
  * screen-space item opened by #146.)
  *
  *   Always     bar and strip always on; plot 168 px. The default.
- *   Auto-hide  plot 216 px. A softkey press with the bar hidden only brings
- *              the bar up; with it up, the keys do what it says.
+ *   Auto-hide  plot 216 px. The first press shows the menu and labels.
  *   Off        plot 216 px. The softkeys act at once. The main bar never
  *              shows; a menu shows its labels while it is open.
  *
@@ -50,15 +49,13 @@ scope_bars_mode_t scope_bars_mode_get(void);
 const char       *scope_bars_mode_name(void);
 
 /* ── input task ── */
-/* A softkey is about to act. False: it only brought the bar up (Auto-hide). */
-bool scope_bars_softkey(uint32_t now_ms);
 /* A key has acted. menu_was / menu_is: a submenu open before / after. */
 void scope_bars_after_key(bool menu_was, bool menu_is, uint32_t now_ms);
 /* Leaving the scope: hide at once. */
 void scope_bars_hide(void);
 
 /* ── display task ── */
-/* True once when the hold time runs out; the caller closes the menu. */
+/* True once when the hold time runs out; the caller pauses expiry while browsing. */
 bool scope_bars_expired(uint32_t now_ms);
 /* Take over the live state for this frame. True if the layout changed. */
 bool scope_layout_latch(scope_layout_kind_t kind);

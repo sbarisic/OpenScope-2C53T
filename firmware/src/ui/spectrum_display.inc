@@ -47,14 +47,15 @@ static volatile uint8_t request_in,request_out;
 static uint8_t requests[16];
 uint8_t waterfall_seconds=2;
 
-void spectrum_request(unsigned op)
+bool spectrum_request(unsigned op)
 {
     /* Serialized key dispatch. The display task consumes a bounded batch. */
     unsigned next=(request_in+1)%sizeof requests;
-    if (next==request_out) return;
+    if (next==request_out) return false;
     requests[request_in]=op;
     __DMB();
     request_in=next;
+    return true;
 }
 
 static bool spectral_view(void)
@@ -113,20 +114,34 @@ void spectrum_service(void)
         unsigned op=requests[request_out];
         request_out=(request_out+1)%sizeof requests;
         if (current_mode!=MODE_OSCILLOSCOPE) continue;
-        if (op==SPEC_VIEW) {
-            scope_view=(scope_view+1)%SCOPE_VIEW_COUNT;
+        scope_view_t target=scope_view;
+        bool select=op==SPEC_VIEW || (op>=SPEC_SET_VIEW && op<SPEC_SET_VIEW+SCOPE_VIEW_COUNT);
+        if (select) {
+            target=op==SPEC_VIEW ? ((unsigned)scope_view+1u)%SCOPE_VIEW_COUNT : op-SPEC_SET_VIEW;
             auto_requested=false;
             display_history_reset();
-            /* Reuse the transform across spectral views. The next bind
-             * clears only mapping-dependent history and retained pixels. */
         }
-        if (!spectral_view()) continue;
+        if (target<SCOPE_VIEW_FFT || target>SCOPE_VIEW_WATERFALL) {
+            if (select) scope_view=target;
+            continue;
+        }
         if (!fft_is_initialized() || !shared_mem_get(SHMEM_OWNER_FFT)) {
             fft_config_t cfg={.window=FFT_WINDOW_HANNING,.db_range=80,
                 .peak_count=4,.zoom_start_bin=1,.zoom_end_bin=FFT_BINS-1};
             fft_init(&cfg);
         }
-        if (!fft_get_sample_buf()) continue;
+        if (!fft_get_sample_buf()) {
+            scope_show_popup("FFT memory busy");
+            continue;
+        }
+        /* Publish the target only after FFT storage is available. */
+        if (select && current_mode==MODE_OSCILLOSCOPE) scope_view=target;
+        if (op>=SPEC_SET_WINDOW && op<SPEC_SET_WINDOW+FFT_WINDOW_COUNT)
+            fft_set_window(op-SPEC_SET_WINDOW);
+        if (op>=SPEC_SET_SPAN && op<SPEC_SET_SPAN+4 && scope_view==SCOPE_VIEW_WATERFALL) {
+            static const uint8_t spans[]={1,2,5,10};
+            waterfall_seconds=spans[op-SPEC_SET_SPAN];
+        }
         switch(op) {
         case SPEC_WINDOW: fft_cycle_window(); break;
         case SPEC_AUTO: auto_requested=true; break;

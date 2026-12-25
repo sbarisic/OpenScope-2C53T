@@ -1,5 +1,5 @@
-/* Run the real input task against simulated converters. A channel key must
- * change routing without leaving scope mode or waiting for the menu timeout. */
+/* Run the real input task against simulated converters. Routing changes
+ * only after confirming Enabled in the channel menu. */
 #include "fpga.h"
 #include "ui.h"
 #include <assert.h>
@@ -37,15 +37,20 @@ int main(void)
     sim_boot();
     sim_step(2500);
     check(BTN_NONE, 3, 0);
-    check(BTN_CH2, 3, 0);   /* select */
-    check(BTN_CH2, 1, 0);   /* hide */
-    check(BTN_CH2, 3, 0);   /* restore */
-    check(BTN_CH1, 3, 0);
-    check(BTN_CH1, 2, 1);   /* trigger follows CH2 */
-    check(BTN_CH1, 3, 1);
-    check(BTN_CH2, 3, 1);
-    check(BTN_CH2, 1, 0);   /* trigger follows CH1 */
     check(BTN_CH2, 3, 0);
+    check(BTN_CH2, 3, 0);   /* dismiss without changing either input */
+    check(BTN_CH2, 3, 0);
+    check(BTN_OK, 1, 0);
+    check(BTN_CH2, 1, 0);
+    check(BTN_OK, 3, 0);
+    check(BTN_CH1, 3, 0);
+    check(BTN_OK, 2, 1);   /* trigger follows CH2 */
+    check(BTN_CH1, 2, 1);
+    check(BTN_OK, 3, 1);
+    check(BTN_CH2, 3, 1);
+    check(BTN_OK, 1, 0);   /* trigger follows CH1 */
+    check(BTN_CH2, 1, 0);
+    check(BTN_OK, 3, 0);
     puts("PASS channel routing and trigger selection");
     return 0;
 }

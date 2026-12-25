@@ -222,14 +222,24 @@ int fpga_acq_trig_anchor(const volatile uint8_t *rec, bool rising)
 
 /* Our own FPGA design's extras: not in the release build. */
 const volatile int8_t *fpga_acq_frac(const volatile uint8_t *p) { (void)p; return NULL; }
-bool fpga_acq_peak_supported(void) { return false; }
+#include "acquire_rate.h"
+static fpga_acquire_t sim_acquire;
+bool sim_reject_rate;
+bool fpga_acq_peak_supported(void) { return true; }
+bool fpga_apply_acquire(fpga_acquire_t m, uint8_t code)
+{
+    if (sim_reject_rate || !acquire_allowed(m,code)) return false;
+    if (!fpga_apply_timebase(code)) return false;
+    sim_acquire = m;
+    return true;
+}
 bool fpga_acq_pos_supported(void)  { return false; }
 bool fpga_acq_record_peak(void)    { return false; }
 bool fpga_acq_fine_level(void)     { return false; }
-bool fpga_acq_mode_set(fpga_acquire_t m)      { return m == FPGA_ACQ_PLAIN; }
-bool fpga_acq_mode_possible(fpga_acquire_t m) { return m == FPGA_ACQ_PLAIN; }
-fpga_acquire_t fpga_acq_mode_active(void)     { return FPGA_ACQ_PLAIN; }
-fpga_acquire_t fpga_acq_mode_requested(void)  { return FPGA_ACQ_PLAIN; }
+bool fpga_acq_mode_set(fpga_acquire_t m)      { return fpga_apply_acquire(m,rate_idx); }
+bool fpga_acq_mode_possible(fpga_acquire_t m) { return acquire_allowed(m,rate_idx); }
+fpga_acquire_t fpga_acq_mode_active(void)     { return sim_acquire; }
+fpga_acquire_t fpga_acq_mode_requested(void)  { return sim_acquire; }
 
 bool fpga_wrong_design(void)     { return false; }
 bool fpga_service_requests(void) { return false; }

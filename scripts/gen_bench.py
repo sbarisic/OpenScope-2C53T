@@ -104,13 +104,19 @@ def main():
 
     def keys(*names):
         """Press keys on the generator screen, then go back to the scope."""
-        t = time.time()
-        while mode() != 2:
-            was = mode()
-            sc.cmd("btn menu")
-            while mode() == was:
-                if time.time() - t > 20:
-                    raise BenchError("MENU doesn't reach the generator screen")
+        if mode() != 2:
+            sc.scope_main_bar()
+            root, _, row, _ = sc.menu_tap("menu")
+            if root != 1:
+                raise BenchError("Mode picker unavailable")
+            if row >= 3:
+                row = sc.menu_tap("left")[2]
+            for _ in range(2):
+                if row == 2:
+                    break
+                row = sc.menu_tap("down")[2]
+            if row != 2 or sc.menu_tap("ok")[0] or mode() != 2:
+                raise BenchError("Could not select generator")
         for n in names:
             sc.cmd("btn " + n)
             time.sleep(0.15)                             # one key per input-task pass

@@ -1,4 +1,4 @@
-# Screen pass: Meter (all four layouts)
+# Screen pass: Meter (all five views)
 
 | | |
 |---|---|
@@ -13,7 +13,7 @@ predicted defects ([findings.md](../findings.md)).
 
 | ID | Do | Expect | Result | Note |
 |---|---|---|---|---|
-| MT-01 | From Scope, MENU | Meter screen, Full layout, DC V. Status bar says `METER`. | | |
+| MT-01 | From Scope, MENU, DOWN, OK | Meter screen, Big view, DC V on a fresh setup. Status bar says `METER`. | | |
 | MT-02 | Leads open | A clear "no reading" state (`---` or `OL`); nothing that looks like a measurement | | |
 
 ## 2. Functions
@@ -29,12 +29,14 @@ predicted defects ([findings.md](../findings.md)).
 
 | ID | Do | Expect | Result | Note |
 |---|---|---|---|---|
-| MT-20 | OK ×4 | Full → Chart → Stats → Fuse → Full | | |
-| MT-21 | TRIGGER with a steady reading | Grey `hold`, then `HOLD` within ~5 s; the reading freezes. The same number of decimals as live (**F42**). | | |
+| MT-20 | From Big, hold PRM for 500 ms, press DOWN and release both | View opens immediately on Big. Graph is highlighted. No shortcut guide appears. OK opens Graph. | | |
+| MT-21 | With a steady reading, press OK, open View, select Stats and press OK | HOLD and the held reading survive the view change. OK resumes live readings. | | |
 | MT-22 | SELECT | Min/max/avg and chart reset | | |
 | MT-23 | AUTO | A message that auto-select started; it ends on a function and says so (**F15**: popups predicted invisible here) | | |
 | MT-24 | SAVE | Toggles a raw-data debug overlay (expected for now), or says what it does | | |
-| MT-25 | UP, DOWN, PRM, CH1, CH2, MOVE | Nothing happens. Should anything? Note ideas. | | |
+| MT-25 | In Resistance, press PRM and RIGHT together, release both, then press RIGHT | The initial press opens View on the current layout. RIGHT selects Limits. Fuse is dimmed and skipped. PRM cancels without changing function. | | |
+| MT-26 | Open View, move the highlight, press MENU. Repeat with MOVE for Function. | Both menus close without applying the pending choice or leaving the meter. | | |
+| MT-27 | With View open, send USB command `mode meter 6 1` | Picker closes on Resistance in Graph. Function and View both work afterward. | | |
 
 ## 4. Reading the screen (an AA cell on DC V, tier 1)
 
@@ -52,7 +54,7 @@ predicted defects ([findings.md](../findings.md)).
 
 | ID | Do | Expect | Result | Note |
 |---|---|---|---|---|
-| MT-40 | View to Fuse; LEFT/RIGHT; Rating; Show ×4 | Type, rating and view (Detail → Table → Scan → Types) change and are labelled; the meter switches to DC V with a popup; the Types page has Fuse type on MOVE | | |
+| MT-40 | In DC voltage, select Fuse in View. Try LEFT/RIGHT, Rating and Show on each page. Open and cancel View on each page. | Detail, Table, Scan and Types retain their controls and return to the same page. Types has Fuse type on MOVE. | | |
 | MT-41 | Detail view | Current shown once with one unit (**F11**, fixed 2026-10-07) | | |
 | MT-42 | Scan view | "NO DRAW" / "DRAW" readable as words (**F21**, fixed) | | |
 | MT-43 | Table view, ATO | Every rating reachable, including 1, 2, 40 A (**F40**, fixed); UP moves the highlight up | | |

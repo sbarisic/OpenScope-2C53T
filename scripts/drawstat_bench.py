@@ -153,25 +153,20 @@ def main():
     sc.cmd("mode scope", 4)
     sc.scope_main_bar()
     sc.trigger_mode("auto")
-    for _ in range(6):                       # back to the Time view
-        if view_now(sc) == 0:
-            break
-        sc.cmd("btn prm", 3); time.sleep(0.8)
     results = {}
     for i, name in enumerate(VIEWS):
-        if i:
-            sc.cmd("btn prm", 3)             # View: next
+        sc.pick_scope("prm", i)
         time.sleep(1.0)
         sc.cmd("ui drawstat reset", 3)
         time.sleep(a.seconds)
         results[name] = read_stats(sc)
-    sc.cmd("btn prm", 3); time.sleep(1.0)    # X-Y -> Time
+    sc.pick_scope("prm", 0); time.sleep(1.0)    # X-Y -> Time
 
     # Key presses: Trigger > then < Back, five times, in the Time view.
     sc.cmd("ui drawstat reset", 3)
     for _ in range(5):
         sc.cmd("btn trigger", 3); time.sleep(0.4)
-        sc.cmd("btn prm", 3); time.sleep(0.4)
+        sc.cmd("btn menu", 3); time.sleep(0.4)
     results["keys"] = read_stats(sc)
 
     # Meter screen, steady state (whatever it redraws on its own).

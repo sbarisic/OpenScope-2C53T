@@ -2,7 +2,7 @@
  * Scope layout (scope_layout.c): the Softkeys setting Always / Auto-hide / Off.
  *
  *   1. Always is exactly the layout before the setting existed.
- *   2. Auto-hide: a press with the bar hidden acts on nothing; the next acts.
+ *   2. Auto-hide: the first menu press also brings up the bar.
  *   3. Off: a press always acts; only a menu brings the bar up.
  *   4. The bar goes away after the hold time, and any key restarts it.
  *   5. Leaving a menu hides the bar at once.
@@ -39,7 +39,6 @@ int main(void)
     /* 1 */
     CHECK(scope_bars_mode_get() == SCOPE_BARS_ALWAYS);
     for (int k = 0; k < 3; k++) expect((scope_layout_kind_t)k, true, 168, 186);
-    CHECK(scope_bars_softkey(100));
     scope_bars_after_key(true, false, 100);
     expect(OV, true, 168, 186);
     CHECK(!scope_bars_expired(100000));     /* never closes a menu by itself */
@@ -48,9 +47,8 @@ int main(void)
     scope_bars_mode_set(SCOPE_BARS_AUTO);
     CHECK(scope_layout_latch(OV));
     expect(OV, false, 216, 234);
-    CHECK(!scope_bars_softkey(1000));       /* brings the bar up, does not act */
+    scope_bars_after_key(false, true, 1000);
     expect(OV, true, 216, 186);
-    CHECK(scope_bars_softkey(2000));        /* acts */
     scope_bars_after_key(false, false, 2000);
     expect(OV, true, 216, 186);
     CHECK(!scope_bars_expired(2000 + SCOPE_BARS_HOLD_MS - 1));
@@ -63,13 +61,12 @@ int main(void)
     /* 5: CH1 opens a menu from hidden; Back hides */
     scope_bars_after_key(false, true, 20000);
     expect(OV, true, 216, 186);
-    CHECK(scope_bars_softkey(20100));
     scope_bars_after_key(true, false, 20100);
     expect(OV, false, 216, 234);
 
     /* the other views resize; the waterfall keeps its bar */
     expect(SCOPE_LAYOUT_RESIZE, false, 216, 234);
-    CHECK(!scope_bars_softkey(21000));
+    scope_bars_after_key(false, true, 21000);
     expect(SCOPE_LAYOUT_RESIZE, true, 168, 186);
     scope_bars_hide();
     expect(SCOPE_LAYOUT_FIXED, true, 168, 186);
@@ -77,11 +74,9 @@ int main(void)
     /* 3 */
     scope_bars_mode_set(SCOPE_BARS_OFF);
     expect(OV, false, 216, 234);
-    CHECK(scope_bars_softkey(30000));       /* Arrows: acts, no bar */
     scope_bars_after_key(false, false, 30000);
     expect(OV, false, 216, 234);
     CHECK(scope_bars_expired(30000 + SCOPE_BARS_HOLD_MS));  /* the arrows still go home */
-    CHECK(scope_bars_softkey(40000));       /* Trigger: acts, its menu shows */
     scope_bars_after_key(false, true, 40000);
     expect(OV, true, 216, 186);
     CHECK(scope_bars_expired(40000 + SCOPE_BARS_HOLD_MS));
@@ -89,7 +84,7 @@ int main(void)
 
     /* 8 */
     scope_bars_mode_set(SCOPE_BARS_AUTO);
-    CHECK(!scope_bars_softkey(0xFFFFFF00u));
+    scope_bars_after_key(false, true, 0xFFFFFF00u);
     CHECK(!scope_bars_expired(0x10u));
     CHECK(scope_bars_expired(0xFFFFFF00u + SCOPE_BARS_HOLD_MS));
 

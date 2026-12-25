@@ -32,15 +32,6 @@ static void key_at(uint32_t now_ms)
     g_timing = true;
 }
 
-bool scope_bars_softkey(uint32_t now_ms)
-{
-    if (g_mode != SCOPE_BARS_AUTO || g_up)
-        return true;
-    key_at(now_ms);
-    g_up = true;
-    return false;
-}
-
 void scope_bars_after_key(bool menu_was, bool menu_is, uint32_t now_ms)
 {
     if (g_mode == SCOPE_BARS_ALWAYS)

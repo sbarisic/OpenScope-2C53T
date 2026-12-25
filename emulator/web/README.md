@@ -46,7 +46,7 @@ compares its pixels with the PC build's.
 ```bash
 make native
 build/shots out.ppm trigger             # press TRIGGER, save the screen
-build/shots out.ppm signal=3 menu 2000  # nothing connected, MENU, wait 2 s
+build/shots out.ppm signal=3 menu down ok 2000  # select Meter, wait 2 s
 ```
 
 ## Languages

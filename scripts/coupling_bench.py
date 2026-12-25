@@ -4,9 +4,8 @@
 Until 2026-10-03 the CH1/CH2 coupling control was INERT: it cycled a DC/AC/GND
 label while the PD12/PD13 relays stayed DC from init. This drives coupling only
 through the real button handler (`btn ...`, injected below the key scan) and
-measures what the input actually does. Since the softkey UI (P2, 2026-12-15)
-that is CHn -> its menu -> MOVE ("Coupling") -> PRM ("< Back"); before it,
-CHn cycled the coupling directly.
+measures what the input actually does. Open the channel menu, enter Coupling and
+confirm the other setting with OK.
 
 Method: JDS sine 201.2 Hz, 0.5 Vpp on both channels, range 5. Step the DC
 offset 0 V -> +1.0 V and take the change in the committed record's mean
@@ -22,10 +21,10 @@ PASS CRITERIA, FIXED BEFORE THE RUN:
   isolation with CH1 in AC, CH2 (DC) still moves >= 30, and vice versa --
             each relay drives its own channel only
   label     the popup path never shows GND (GND left the cycle)
-  probe     CH1 menu -> SELECT ("Probe"): `probe1=x10` reported; CH1 Vpp
+  probe     CH1 menu -> Probe -> 10X: `probe1=x10` reported; CH1 Vpp
             reads 10x (+/-2%: Vpp is quantised to 1 count in ~100, seen as
             2.008 vs 2.028 V on consecutive frames) the 1X reading of the same input; the cal table
-            (`fpga scope cal`) is byte-identical; a second SELECT restores 1x
+            (`fpga scope cal`) is byte-identical; selecting 1X restores the earlier scale
             (until 2026-10-03 the 1X/10X setting scaled nothing)
 
 Sign: scope CH2 read -50 for the same +1 V command in runs 1-2. RESOLVED by a
@@ -60,19 +59,11 @@ def coupling(sc):
 
 
 def press_coupling(sc, ch):
-    """One press of CHn's Coupling softkey: open its menu, MOVE, back out."""
-    sc.scope_channel_menu(ch)
-    sc.cmd("btn move")
-    time.sleep(0.3)
-    sc.scope_main_bar()
+    sc.pick_scope(f"ch{ch}", 2, "toggle")
 
 
 def press_probe(sc, ch):
-    """One press of CHn's Probe softkey: open its menu, SELECT, back out."""
-    sc.scope_channel_menu(ch)
-    sc.cmd("btn select")
-    time.sleep(0.5)
-    sc.scope_main_bar()
+    sc.pick_scope(f"ch{ch}", 3, "toggle")
 
 
 def set_coupling(sc, ch, want):

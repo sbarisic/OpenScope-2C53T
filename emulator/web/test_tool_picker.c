@@ -1,0 +1,108 @@
+/* Link the streaming input/menu objects with delayed stand-ins for the two
+ * exclusive FPGA services. The ordinary web simulator has neither service. */
+#include "instrument_menu.h"
+#include "can_listen.h"
+#include "stream.h"
+#include "keys.h"
+#include "sim.h"
+#include <assert.h>
+#include <stdio.h>
+
+void sim_boot(void);
+void sim_step(int ms);
+int sim_key(int id);
+int sim_held(unsigned bits);
+volatile uint8_t cl_state, cl_error;
+static bool streaming, leaving, reject;
+static unsigned starts;
+void cl_enter(void)
+{
+    assert(!streaming && !cl_active());
+    if (!reject) { cl_state=CL_RUN; starts++; }
+}
+void cl_request(bool run, bool leave)
+{
+    (void)run;
+    leaving=leave;
+}
+void cl_key(unsigned k) { if (k==BTN_MENU || k==CL_KEY_EXIT) cl_request(false,true); }
+bool stream_active(void) { return streaming; }
+void stream_enter(void)
+{
+    assert(!cl_active() && !streaming);
+    streaming=true;
+    starts++;
+}
+void stream_exit(void) { leaving=true; }
+
+static void tap(button_id_t b)
+{
+    assert(sim_key(b));
+    sim_step(150);
+}
+
+static void choose(unsigned target)
+{
+    if (!menu_current().root) tap(BTN_MENU);
+    if (menu_current().row/3!=target/3) tap(BTN_RIGHT);
+    for (int i=0;i<2 && menu_current().row!=target;i++) tap(BTN_DOWN);
+    assert(menu_current().row==target);
+    tap(BTN_OK);
+}
+
+static void save_panel(const char *file)
+{
+    FILE *f=fopen(file,"wb");
+    assert(f);
+    fprintf(f,"P6\n320 240\n255\n");
+    for (int y=0;y<240;y++) for (int x=0;x<320;x++) {
+        unsigned c=sim_panel[y][x];
+        fputc((c>>11)*255/31,f);
+        fputc(((c>>5)&63)*255/63,f);
+        fputc((c&31)*255/31,f);
+    }
+    fclose(f);
+}
+
+int main(void)
+{
+    sim_boot();
+    sim_step(2500);
+    tap(BTN_MENU);
+    save_panel("build/modes.ppm");
+    tap(BTN_MENU);
+    tap(BTN_SELECT); tap(BTN_UP); tap(BTN_RIGHT); tap(BTN_UP);
+    save_panel("build/readout.ppm");
+    tap(BTN_SELECT);
+    const unsigned source[]={DEST_SCOPE,DEST_METER,DEST_GENERATOR,DEST_SETTINGS};
+    for (unsigned i=0;i<4;i++) {
+        for (unsigned d=DEST_CAN;d<=DEST_STREAM;d++) {
+            choose(source[i]);
+            for (int pass=0;pass<2;pass++) {
+                unsigned tool=pass ? DEST_STREAM+DEST_CAN-d : d;
+                unsigned before=starts;
+                choose(tool);
+                assert(!menu_current().root && starts==before+1);
+                assert(cl_active()==(tool==DEST_CAN) && streaming==(tool==DEST_STREAM));
+                if (pass) {
+                    assert(sim_held(KEY(BTN_MENU))); sim_step(560);
+                    assert(sim_held(0)); sim_step(120);
+                } else tap(tool==DEST_CAN ? BTN_MENU : BTN_OK);
+                sim_step(350);
+                assert(leaving && !menu_current().root);
+                cl_state=CL_OFF;
+                streaming=leaving=false;
+                sim_step(250);
+                assert(menu_current().root==IM_RETURN && menu_current().row==tool);
+                tap(BTN_MENU);
+                assert(menu_current().root==IM_RETURN && starts==before+1);
+            }
+        }
+    }
+    reject=true;
+    choose(DEST_CAN);
+    assert(menu_current().root && !cl_active());
+    choose(DEST_SCOPE);
+    assert(current_mode==MODE_OSCILLOSCOPE && !menu_current().root);
+    puts("PASS simulated tool entry, deferred exits, selection on return, rejected CAN");
+}

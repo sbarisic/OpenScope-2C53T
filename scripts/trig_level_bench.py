@@ -55,7 +55,7 @@ def main():
 
         # 1. What one press does
         for mode, want in (("normal", 16), ("average", 2)):
-            sc.cmd("fpga scope acquire " + mode); sc.scope_main_bar(); sc.cmd("btn trigger"); time.sleep(0.6)
+            sc.cmd("fpga scope acquire " + mode); sc.pick_scope("move", 1); time.sleep(0.6)
             q = [read()[0]]
             for k in ("up", "up", "down"):
                 sc.cmd("btn " + k); time.sleep(0.7); q.append(read()[0])
@@ -65,7 +65,7 @@ def main():
 
         # 2. A slow 100 mV sine, under 1/16 code per sample: 12 levels 3/16 apart, both edges
         j.waveform("sine", 1); j.offset(0, 1); j.freq(17, 1); j.amp(0.1, 1); j.output(True, False); time.sleep(0.8)
-        sc.scope_main_bar(); sc.cmd("btn trigger"); time.sleep(0.5); sc.cmd("btn trigger"); time.sleep(0.5)     # 50%
+        sc.pick_scope("trigger", 2, 1); time.sleep(0.5)     # 50%
         mid = read()[0]; sc.scope_main_bar()
         sc.trigger_mode("normal")
         levels = [mid - 17 + 3 * i for i in range(12)]
@@ -82,7 +82,7 @@ def main():
 
         # 3. A sine about one code high: 50% finds it and NORMAL runs on it
         j.freq(50, 1); j.amp(0.03, 1); time.sleep(0.8); sc.trigger_mode("auto"); time.sleep(1.0)
-        sc.scope_main_bar(); sc.cmd("btn trigger"); time.sleep(0.5); sc.cmd("btn trigger"); time.sleep(0.5)
+        sc.pick_scope("trigger", 2, 1); time.sleep(0.5)
         q = read()[0]; sc.scope_main_bar(); sc.trigger_mode("normal")
         p = pairs(q, 10)
         rec("30 mV sine: 50%, then NORMAL", len(p) == 10 and all(between(x, q, True) for x in p), "%d records at %.2f" % (len(p), q / 16))
@@ -93,7 +93,7 @@ def main():
         rec("no signal: no captures 1.5 codes away", read()[1] == g)
     finally:
         sc.cmd("fpga scope acquire normal"); sc.cmd("fpga scope edge rising"); sc.trigger_mode("auto"); sc.trigger_level(0)
-        sc.vdiv(1, 5); sc.timebase(0x10); sc.scope_main_bar()
+        sc.vdiv(1, 5); sc.timebase(0x10); sc.pick_scope("move", 0)
         sc.cmd("ui softkeys " + ("auto" if softkeys.startswith("auto") else softkeys)); j.output(False, False)
     print("%d/%d" % (sum(res), len(res)))
     return 0 if all(res) else 1

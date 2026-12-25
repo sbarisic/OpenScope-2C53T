@@ -4,6 +4,23 @@
 **Stage now:** **S1** (2026-10-06): P0 + P1 (meter) built and shown on unit #1. Scope (P2) slice 1 built 2026-12-15: bar, Trigger / Measure / channel menus, channel on/off. Slice 2 built 2026-12-16: measurement strip with presets, trigger source + live trigger state, Single re-arm. The S3 host guard exists for the scope tables (`make test-scope-softkey`).
 **Champion:** David (design), Claude (implementation)
 
+## Streaming branch navigation
+
+The [button guide](../../button_manual.md) describes the current controls.
+The dated P2 notes below describe the earlier cycling interface.
+
+The scope bar maps a visible slot to one menu opener. The input task
+publishes the root, child and both highlights as a single word. The display
+task protects the panel rectangle in LCD RAM, updates the changed rows and
+invalidates the underlying view when the panel shrinks or closes. Opening a
+menu leaves the active setting and channel routing alone. The mode picker
+shares the same input path and waits for either exclusive tool to release
+its hardware before offering another destination.
+
+The native tests in [emulator/web](../../../emulator/web) cover the ordinary
+modes, simulated tool transitions and rate selection. See the [instrument
+menu checklist](../../validation/screens/instrument-menu.md) for device checks.
+
 ## What it is
 
 The four buttons directly under the screen (MOVE, SELECT, TRIGGER, PRM, left to right) become
@@ -68,6 +85,7 @@ None new. Constraints:
 **Meter:**
 - **Big view** replaces "Full"; **Limits** (pass/fail) is new; Graph, Stats and Fuse stay, re-labelled.
 - **MOVE** opens the function picker except in Fuse view. The arrows move the highlight, OK applies a function and MOVE or MENU cancels. Outside the picker LEFT and RIGHT still cycle functions.
+- **PRM** opens View on press from every meter layout. Big, Graph and Stats occupy the left column. Limits and Fuse occupy the right. Fuse is dimmed and skipped outside DC voltage. Arrows navigate even while PRM is held. OK applies the choice. PRM or MENU cancels.
 - **OK = instant Hold**; **Relative** is reachable (F45).
 - **Function changes run in the meter poll task:** a press is handled in 0.21 s, where it took 1.4–4.5 s (F35).
 - **Continuity** defaults to Fast. The beep and green indicator follow the meter chip's BUZ signal. The Beep key cycles through 10/30/50/100 Ω and back to Fast. Numeric settings retain the resistance fallback and delayed mute (F12).

@@ -468,7 +468,18 @@ static void stats(cm_session *s)
 
 void cl_draw(void)
 {
-    if (u.exiting) return;
+    if (u.exiting) {
+#ifndef CAN_UI_TEST
+        static TickType_t deadline;
+        if (u.exiting && !u.valid[0]) {
+            deadline=xTaskGetTickCount()+pdMS_TO_TICKS(1500);
+            line(0,2,0,"Stopping CAN...");
+        }
+        if ((int32_t)(xTaskGetTickCount()-deadline)>=0)
+            line(0,3,0,"Still stopping CAN - waiting for FPGA");
+#endif
+        return;
+    }
     cm_session *s=cl_session;
     if (cl_state==CL_ENTER || !s) {
         if (cl_state==CL_FAULT) cl_request(false,true);
@@ -482,8 +493,11 @@ void cl_draw(void)
     while (take!=put) {
         unsigned key=keys[take];
         take=(take+1)&15;
-        if (!u.restart) control(s,key);
-        if (u.exiting) return;
+        if (key==CL_KEY_EXIT) {
+            u.exiting=true;
+            cl_request(false,true);
+        } else if (!u.restart) control(s,key);
+        if (u.exiting) { u.valid[0]=0; return; }
     }
     if (cl_state==CL_FAULT)
         line(0,3,0,"CAN fault: %s    PRM setup",faults[cl_error]);

@@ -47,8 +47,14 @@ void stream_enter(void)
     }
     taskEXIT_CRITICAL();
 }
+static volatile TickType_t leave_started;
+bool stream_exit_delayed(void)
+{
+    return selected && leave && xTaskGetTickCount()-leave_started >= 1500u;
+}
 void stream_exit(void)
 {
+    if (!leave) leave_started=xTaskGetTickCount();
     leave = true;
 }
 stream_view_t stream_view(void)

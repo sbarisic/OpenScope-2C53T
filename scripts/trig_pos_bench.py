@@ -177,18 +177,14 @@ def main():
         sc.cmd("fpga scope hpos -99999"); rec("refuses past the end", hpos()[0] == 160, str(hpos()[0]))
 
         # Keys: five presses left from the centre and five back
-        for _ in range(4):
-            if "move-focus position" in sc.cmd("mask"):
-                break
-            sc.cmd("btn move"); time.sleep(0.3)
+        sc.pick_scope("move", 2)
         for b, want in (("left", list(range(144, 79, -16))), ("right", list(range(96, 161, 16)))):
             got = []
             for _ in want:
                 sc.cmd("btn " + b); time.sleep(0.15); got.append(hpos()[0])
             rec("keys: " + b, got == want, str(got))
 
-        while "move-focus vdiv" not in sc.cmd("mask"):
-            sc.cmd("btn move"); time.sleep(0.3)
+        sc.pick_scope("move", 0)
 
         # No trigger: AUTO keeps moving, without an anchor; NORMAL holds
         hpos(-1120); fresh_frame(sc, 2); j.output(False, False)

@@ -39,6 +39,7 @@ typedef enum {
     DCMD_DRAW_SETTINGS,
     DCMD_DRAW_STATUS_BAR,
     DCMD_REDRAW_ALL,
+    DCMD_MENU_CHANGED, /* wake the display to read the menu snapshot */
 #ifdef FEATURE_FFT
     DCMD_DRAW_FFT,
 #endif
@@ -123,7 +124,6 @@ extern volatile bool          math_enabled;
 extern volatile uint8_t       math_op;        /* math_op_t cast */
 extern volatile bool          persist_enabled;
 
-void meter_layout_step(int dir);
 void scope_pan(int dx, int dy, bool reset);
 bool scope_pan_pending(void);
 enum {
@@ -144,8 +144,7 @@ enum { DEPTH_FLIGHT = 7, DEPTH_TEAPOT };
 #define SETTINGS_OSC_ITEM_COUNT 9
 #define SETTINGS_ABOUT_LINES    5
 #define METER_SUBMODE_COUNT     11
-/* Meter views (softkey UI, 2026-10-06), cycled by the View softkey (PRM):
- * Big -> Graph -> Stats -> Limits -> Fuse. Numbering keeps saved settings
+/* PRM opens the meter view picker. Numbering keeps saved settings
  * meaningful: 0 was "Full", now the big reading that replaced it. */
 #define METER_LAYOUT_COUNT      5
 #define METER_LAYOUT_BIG        0
@@ -155,7 +154,7 @@ enum { DEPTH_FLIGHT = 7, DEPTH_TEAPOT };
 #define METER_LAYOUT_FUSE       3
 #define METER_LAYOUT_LIMITS     4   /* pass/fail against Low/High */
 
-/* Fuse tester sub-views (cycled with SELECT in fuse layout) */
+/* Fuse tester sub-views (cycled with TRIGGER in fuse layout) */
 #define FUSE_VIEW_DETAIL        0   /* Single fuse: picture, current, bar, drop, R */
 #define FUSE_VIEW_MULTI         1   /* "Table": all ratings of the type */
 #define FUSE_VIEW_SCAN          2   /* DRAW / NO DRAW for walking a fuse box */
@@ -276,6 +275,7 @@ void     meter_hold_release(void);
 bool     meter_hold_is_on(void);
 void     meter_function_step(int8_t dir); /* next/previous function (LEFT/RIGHT) */
 bool     meter_picker_active(void);
+bool     meter_picker_needs_refresh(void);
 void     meter_picker_cancel(void);
 void     meter_picker_key(button_id_t button);
 void     meter_limits_nudge(int8_t dir);  /* UP/DOWN in the Limits view */

@@ -17,6 +17,7 @@ typedef struct {
 bool stream_active(void);
 void stream_enter(void);
 void stream_exit(void);
+bool stream_exit_delayed(void);
 stream_view_t stream_view(void);
 void stream_request(uint8_t cmd, const uint8_t *p, uint16_t n);
 void stream_poll(void);    /* FPGA task only */

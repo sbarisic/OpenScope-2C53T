@@ -742,6 +742,22 @@ void lcd_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
 
 uint16_t lcd_clip_bottom = LCD_HEIGHT;
 
+/* Keep LCD RAM under an opaque popup untouched, including when a live
+ * strip crosses it. Display caches are invalidated when it is uncovered. */
+static struct { uint16_t left,top,right,bottom; } cover;
+void lcd_protect(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
+{
+#ifdef DISPLAY_PIPELINE
+    lcd_dma_drain();
+#endif
+    cover.left=x; cover.top=y; cover.right=x+w; cover.bottom=y+h;
+}
+
+static inline bool covered(unsigned x,unsigned y,unsigned w,unsigned h)
+{
+    return x<cover.right && x+w>cover.left && y<cover.bottom && y+h>cover.top;
+}
+
 #ifdef DISPLAY_PIPELINE
 /* Every waterfall scan line is an indexed full-width row repeated h
  * times. Quantize the palette once, then write packed shadow bytes from
@@ -756,6 +772,21 @@ void lcd_index_rows(uint16_t y,uint16_t h,const uint8_t *row,
 {
     if (!h || y>=lcd_clip_bottom) return;
     if (h>lcd_clip_bottom-y) h=lcd_clip_bottom-y;
+    if (covered(0,y,LCD_WIDTH,h)) {
+        for (unsigned r=y; r<y+h; ++r) {
+            unsigned start=0;
+            while (start<LCD_WIDTH) {
+                unsigned end=LCD_WIDTH;
+                if (r>=cover.top && r<cover.bottom && start<cover.right) {
+                    if (start>=cover.left) { start=cover.right; continue; }
+                    end=cover.left;
+                }
+                lcd_set_window(start,r,end-start,1);
+                for (;start<end;start++) lcd_write_data(colors[row[start]]);
+            }
+        }
+        return;
+    }
     lcd_set_window(0,y,LCD_WIDTH,h);
     for (unsigned r=0;r<h;r++) {
         uint8_t *dst=lcd_shadow[y+r];
@@ -773,9 +804,27 @@ void lcd_index_rows(uint16_t y,uint16_t h,const uint8_t *row,
 
 void lcd_set_pixel(uint16_t x, uint16_t y, uint16_t color)
 {
-    if (x >= LCD_WIDTH || y >= lcd_clip_bottom) return;
+    if (x >= LCD_WIDTH || y >= lcd_clip_bottom || covered(x,y,1,1)) return;
     lcd_set_window(x, y, 1, 1);
     lcd_write_data(color);
+}
+
+static void draw_piece(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
+                       const uint16_t *pixels,uint16_t stride,uint16_t color);
+
+/* The original stride is needed for either side of a clipped blit. */
+static void draw_around(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
+                        const uint16_t *p,uint16_t stride,uint16_t color)
+{
+    unsigned top=cover.top>y ? cover.top : y;
+    unsigned bottom=cover.bottom<y+h ? cover.bottom : y+h;
+    if (y<top) draw_piece(x,y,w,top-y,p,stride,color);
+    if (bottom<y+h)
+        draw_piece(x,bottom,w,y+h-bottom,p?p+(bottom-y)*stride:NULL,stride,color);
+    if (p) p+=(top-y)*stride;
+    if (x<cover.left) draw_piece(x,top,cover.left-x,bottom-top,p,stride,color);
+    if (cover.right<x+w)
+        draw_piece(cover.right,top,x+w-cover.right,bottom-top,p?p+(cover.right-x):NULL,stride,color);
 }
 
 void lcd_blit_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels)
@@ -787,7 +836,21 @@ void lcd_blit_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_
     if (w > LCD_WIDTH - x) w = LCD_WIDTH - x;
     if (h > lcd_clip_bottom - y) h = lcd_clip_bottom - y;
     if (w == 0 || h == 0) return;
+    if (covered(x,y,w,h)) draw_around(x,y,w,h,pixels,src_w,0);
+    else draw_piece(x,y,w,h,pixels,src_w,0);
+}
 
+static void draw_piece(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
+                       const uint16_t *pixels,uint16_t src_w,uint16_t color)
+{
+    if (!pixels) {
+        lcd_set_window(x,y,w,h);
+        uint32_t total=(uint32_t)w*h;
+        lcd_stat_px+=total;
+        while (total--) LCD_BUS_DAT(color);
+        lcd_shadow_fill(x,y,w,h,color);
+        return;
+    }
 #ifdef DISPLAY_PIPELINE
     if (w==src_w && lcd_submit((present_rect_t){x,y,w,h},pixels)) return;
 #endif
@@ -856,12 +919,8 @@ void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t colo
 
     if (w == 0 || h == 0) return;
 
-    lcd_set_window(x, y, w, h);
-
-    uint32_t total = (uint32_t)w * h;
-    lcd_stat_px += total;
-    while (total--) LCD_BUS_DAT(color);
-    lcd_shadow_fill(x, y, w, h, color);
+    if (covered(x,y,w,h)) draw_around(x,y,w,h,NULL,0,color);
+    else draw_piece(x,y,w,h,NULL,0,color);
 }
 
 void lcd_write_pixels(const uint16_t *pixels, uint32_t count)

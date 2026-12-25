@@ -54,6 +54,7 @@
 #include "meter_data.h"
 #include "ui.h"
 #include "scope_softkey.h"
+#include "instrument_menu.h"
 #include "scope_strip.h"
 #include "drawstat.h"
 #include "scope_geom.h"
@@ -4295,6 +4296,7 @@ static void cmd_fpga_meter_reinit(const char *args)
         }
     }
 
+    menu_cancel(); meter_picker_cancel();
     meter_submode = (uint8_t)submode;
     fpga_meter_reinit((uint8_t)submode);
     usb_debug_printf("Meter reinit complete: submode %lu (%s)\r\n",
@@ -4645,6 +4647,7 @@ static void cmd_mode(const char *args)
     }
 
     if (strcmp(args, "scope") == 0) {
+        menu_cancel(); meter_picker_cancel();
         current_mode = MODE_OSCILLOSCOPE;
         fpga_enter_scope_mode();
         ui_request_redraw_all();
@@ -4700,7 +4703,7 @@ static void cmd_mode(const char *args)
             return;
         }
 
-        meter_picker_cancel();
+        menu_cancel(); meter_picker_cancel();
         current_mode = MODE_MULTIMETER;
         meter_submode = (uint8_t)submode;
         meter_layout = (uint8_t)layout;
@@ -4887,6 +4890,7 @@ static void cmd_meter_autoscan(const char *args)
     }
     wait_budget_ms = (settle_ms < 2500U) ? 2500U : settle_ms;
 
+    menu_cancel(); meter_picker_cancel();
     current_mode = MODE_MULTIMETER;
     meter_layout = METER_LAYOUT_FULL;
     usb_debug_printf("autoscan settle_ms=%lu wait_budget_ms=%lu candidates=%u\r\n",
@@ -6328,18 +6332,20 @@ static void cmd_ui_dump(void)
                      (int)settings_depth,
                      (int)settings_selected,
                      (int)settings_sub_selected);
-    /* Softkey UI P2: which scope bar is up and which channel the arrows and
-     * the CH menu act on. Bench scripts need it: CHn pressed with its own
-     * menu open turns the channel OFF, so they back out to main first. */
     {
-        static const char *const menu_names[SCOPE_MENU_COUNT] = { "main", "trigger", "measure", "channel" };
-        scope_menu_t m = scope_menu_get();
+        menu_state_t nav=menu_current();
+        unsigned id=nav.child?nav.child:nav.root;
+        usb_debug_printf("picker=%u child=%u row=%u checked=%d depth=%u acq_requested=%u acq_active=%u\r\n",
+            nav.root,nav.child,nav.child?nav.sub:nav.row,menu_checked(id,nav.root==IM_CH2),
+            nav.child?2:!!nav.root,(unsigned)fpga_acq_mode_requested(),(unsigned)fpga_acq_mode_active());
+        const char *menu=nav.root==IM_TRIGGER?"trigger":nav.root==IM_MEASURE?"measure":
+            nav.root==IM_CH1 || nav.root==IM_CH2?"channel":nav.root?"picker":"main";
         static const char *const ts_names[] = { "auto", "trigd", "wait", "ready", "done" };
         const fpga_trig_state_t ts = fpga_acq_trigger_state();
         const scope_state_t *ssd = scope_state_get();
         usb_debug_printf("scope_menu=%s active_channel=%u scope_view=%u readout=%s "
                          "trig_state=%s trig_src=%u trig_src_reg=%u running=%u\r\n",
-                         (m < SCOPE_MENU_COUNT) ? menu_names[m] : "?",
+                         menu,
                          (unsigned)active_channel + 1u, (unsigned)scope_view,
                          scope_strip_preset_name(scope_strip_preset_get()),
                          ((unsigned)ts < 5u) ? ts_names[ts] : "?",

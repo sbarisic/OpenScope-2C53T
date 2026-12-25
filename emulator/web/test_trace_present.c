@@ -180,6 +180,25 @@ static void check_spectra(void)
     spectrum_request(SPEC_VIEW);
     spectrum_service();
     assert(scope_view==SCOPE_VIEW_TIME);
+    assert(shared_mem_acquire(SHMEM_OWNER_CAN));
+    assert(spectrum_request(SPEC_SET_VIEW+SCOPE_VIEW_FFT));
+    spectrum_service();
+    assert(scope_view==SCOPE_VIEW_TIME && shared_mem_owner()==SHMEM_OWNER_CAN);
+    shared_mem_release_can();
+    assert(spectrum_request(SPEC_SET_VIEW+SCOPE_VIEW_WATERFALL));
+    assert(spectrum_request(SPEC_SET_WINDOW+FFT_WINDOW_HAMMING));
+    assert(spectrum_request(SPEC_SET_SPAN+3));
+    spectrum_service();
+    assert(scope_view==SCOPE_VIEW_WATERFALL && waterfall_seconds==10);
+    assert(fft_get_config()->window==FFT_WINDOW_HAMMING);
+    assert(spectrum_request(SPEC_SET_VIEW+SCOPE_VIEW_SPLIT));
+    current_mode=MODE_MULTIMETER;
+    spectrum_service();
+    assert(scope_view==SCOPE_VIEW_WATERFALL);
+    current_mode=MODE_OSCILLOSCOPE;
+    assert(spectrum_request(SPEC_SET_VIEW+SCOPE_VIEW_TIME));
+    spectrum_service();
+    assert(scope_view==SCOPE_VIEW_TIME);
 }
 int main(void)
 {
@@ -209,6 +228,10 @@ int main(void)
      * must return to the same pixel without another acquisition. */
     ss->running=false;
     uint32_t frozen=display_capture_id();
+    uint8_t captured=display_timebase(), configured=ss->timebase_idx;
+    ss->timebase_idx=(captured+1)%TIMEBASE_COUNT;
+    assert(display_timebase()==captured);
+    ss->timebase_idx=configured;
     memcpy(reference,sim_panel,sizeof reference);
     scope_pan(100,-12,false);
     present();

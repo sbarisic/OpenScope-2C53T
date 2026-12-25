@@ -2,6 +2,7 @@
 #define OPEN_CAN_LISTEN_H
 #include "can_monitor.h"
 #ifdef CAN_LISTEN
+enum { CL_KEY_EXIT = 0xff }; /* Hold MENU, consumed on the display task. */
 enum { CL_OFF, CL_ENTER, CL_RUN, CL_STOPPED, CL_FAULT, CL_LEAVE };
 enum { CL_READY, CL_IMAGE, CL_INPUT, CL_DMA, CL_TIMEOUT, CL_MEMORY };
 extern volatile uint8_t cl_state, cl_error;

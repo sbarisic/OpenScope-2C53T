@@ -8,12 +8,26 @@ Emulator (`emulator/run_emulator.sh`, see `emulator/README.md`): click the key p
 
 ## Mode Switching
 
-The device has 4 modes, cycled by pressing **MENU**:
+Press **MENU** to open **Select mode**. The highlight starts on the running
+instrument. UP and DOWN wrap within a column. LEFT and RIGHT switch columns.
+Press **OK** to enter the highlighted mode or **MENU** to cancel.
 
-```
-Oscilloscope  -->  Multimeter  -->  Signal Generator  -->  Settings
-      ^                                                       |
-      +-------------------------------------------------------+
+| Left column | Right column |
+|---|---|
+| Oscilloscope | CAN Monitor |
+| Multimeter | USB Streaming |
+| Signal Generator | Settings |
+
+Grey entries are unavailable in that build. In a submenu, tap **MENU** to
+go back one level or hold it for **500 ms** to open Select mode directly.
+The meter Function and View pickers follow the same rule.
+
+In CAN Monitor, back out to the list and press **MENU** to exit. In USB
+Streaming press **OK** to stop and exit. After either tool stops, choose
+the next destination with **OK**. MENU cannot restart a stopped tool.
+Settings also retains shortcuts to both tools.
+
+-------------------------------------------------------+
 ```
 
 If you're inside a Settings sub-menu, **MENU** goes back to the top-level Settings list first, then cycles to Oscilloscope on the next press.
@@ -22,7 +36,7 @@ If you're inside a Settings sub-menu, **MENU** goes back to the top-level Settin
 
 ## Shortcuts and held keys
 
-Hold **PRM** for 300 ms to show the guide in Scope Time, Split or Meter.
+In Scope Time or Split, hold **PRM** for 300 ms to show the guide.
 Press the modifier first or together with the other key. Shortcuts work
 before the guide appears. Releasing either key stops movement. A short
 solo tap still operates the normal softkey on release. Viewing the guide
@@ -37,7 +51,6 @@ alone leaves settings unchanged.
 | Scope | TRIGGER | UP or DOWN | Adjust the trigger level |
 | Scope | TRIGGER | CH1 or CH2 | Select an enabled trigger source |
 | Scope | TRIGGER | SELECT | Set the level halfway between the source minimum and maximum |
-| Meter | PRM | LEFT or RIGHT | Previous or next view, skipping Fuse outside DC voltage |
 
 Panning works in RUN and STOP and survives the change between them.
 A horizontal tap moves one sample. Holding the key moves four samples
@@ -50,7 +63,7 @@ Offsets reset at boot.
 | --- | --- | --- |
 | Pan the waveform | 300 ms | 20 ms |
 | Adjust the trigger | 300 ms | 50 ms |
-| Navigate a list or cycle Meter views | 300 ms | 80 ms |
+| Navigate a list or picker | 300 ms | 80 ms |
 | Change timebase | 300 ms | 100 ms |
 | Change voltage range | 400 ms | 200 ms |
 | Switch Meter function or fly | Fresh press | None |
@@ -63,11 +76,13 @@ to compare scan and tick counts, maximum scan cycles and queue losses.
 
 ## Oscilloscope Mode
 
-The four buttons directly under the screen are **softkeys**, as in the meter:
-the bar along the bottom edge says what each one does, right above it, and its
-current value. Inside a menu the rightmost key is always **< Back**. Softkeys
-reached the scope on 2026-12-15 (softkey UI P2, spec
-`docs/specs/platform/softkey-ui.md`). The top bar shows CH1 and CH2 volts/div
+The labels along the bottom correspond to MOVE, SELECT, TRIGGER and PRM.
+Tap one to open its menu. UP and DOWN move the highlight. RIGHT or OK opens
+a submenu. LEFT or MENU goes back one level. A check mark shows the applied
+value. **OK** on a choice applies it and closes the menu. Tap the original
+button again to cancel, or another labelled button to switch menus.
+
+The top bar shows CH1 and CH2 volts/div
 and coupling (the selected channel is highlighted), the timebase (`H:`), and
 what the trigger is doing: **Auto** (free-running, no trigger lately),
 **Trig'd** (a triggered capture just now), **Wait** (NORMAL, nothing has
@@ -84,25 +99,30 @@ Measure -> **Readout** picks what it shows:
 | **Basic** | Freq, Vpp, Vrms, Duty |
 | **Levels** | +Pk, -Pk (the peaks measured from the signal's mean), Vpp, Vrms |
 | **Timing** | Freq, Per (period), Rise, Fall (10-90 %) |
+| **DC Levels** (streaming build) | Max, Min, Avg, Vpp and RMS. Peak Detect omits Avg and RMS. |
 
 `--` means "no reading" (a flat signal, no full cycle, no timebase
 measurement). `clip` means the signal is outside the ADC's range: change V/div.
 A value in counts (`cnt`) or samples (`smp`) means the range or timebase has
-not been calibrated, so there is no volt or second to show. There is no
-absolute 0 V reference yet, so the strip has no Max/Min/Mean in volts.
-(Added 2026-12-16, softkey UI P2 slice 2.)
+not been calibrated, so there is no volt or second to show. DC Levels requires DC coupling and a valid zero reference.
 
 ### Softkeys
 
-| Button | Time view | Trigger menu | Measure menu | CH1 / CH2 menu |
-|--------|-----------|--------------|--------------|----------------|
-| **MOVE** | **Arrows**: what the arrow keys adjust (table below) | **Mode**: Auto -> Normal -> Single | **Cursors**: Off -> Time -> Volt -> Both | **Coupling**: DC <-> AC (the relay, read back) |
-| **SELECT** | **Measure >**: open the Measure menu | **Slope**: CH1 ^ -> CH1 v -> CH2 ^ -> CH2 v (source and edge; a channel that is off is skipped) | **Mask**: Off -> Teach -> Stop (hold on a fail) -> On (keep testing) -> Off; pressed while teaching, cancels | **Probe**: 1X <-> 10X |
-| **TRIGGER** | **Trigger >**: open the Trigger menu | **Level**: the arrows set it while this menu is open, one converter step per press or repeat (1/8 step in Average); press = 50% (the middle of the trigger source's signal) | **Readout**: Basic -> Levels -> Timing | — |
-| **PRM** | **View**: Time -> FFT -> Split -> Waterfall -> X-Y | **< Back** | **< Back** | **< Back** |
+| Button | Time view | Other views |
+|---|---|---|
+| **MOVE** | Arrows selects what the arrow keys adjust | Waterfall span of 1, 2, 5 or 10 seconds on display pipeline builds |
+| **SELECT** | Measure opens Cursors, Mask or Readout | FFT, Split and Waterfall offer the FFT window |
+| **TRIGGER** | Mode, Source / edge and Level | Same options except manual level adjustment |
+| **PRM** | View offers Time, FFT, Split, Waterfall or X-Y | Same list |
 
-FFT, Split and Waterfall views show **Window** (FFT window function) on SELECT,
-**Trigger >** and **View**. X-Y shows **Trigger >** and **View**.
+For example, press **SELECT**, highlight **Readout**, press **RIGHT**,
+highlight **DC Levels** and press **OK**. The previous preset stays active
+while you browse. Cursors offers Off, Time, Voltage and Both.
+
+Trigger mode offers Auto, Normal and Single. Choose rising or falling
+on an enabled channel under Source / edge. Level offers **Adjust level**
+and **Set midpoint**. The latter uses the current trigger source.
+The FFT windows are Rectangular, Hann, Hamming, Blackman-Harris and Flat Top.
 
 #### Hiding the softkeys
 
@@ -112,11 +132,12 @@ Oscilloscope Settings -> **Softkeys** (experimental, 2026-12-18):
 | Setting | What happens |
 |---------|--------------|
 | **Always** (default) | Bar and strip stay on screen |
-| **Auto-hide** | The plot uses the full height. The first softkey press only brings up the bar; with it up, the keys do what it says |
-| **Off** | The plot uses the full height. Softkeys act at the first press, and labels appear only while a menu is open |
+| **Auto-hide** | The first tap opens the requested menu and reveals the labels |
+| **Off** | The labels appear only while a menu is open |
 
-In Auto-hide and Off, the bar and strip go away about 5 seconds after the last
-key press, or when you leave a menu. The arrow keys then go back to V/div.
+The labels stay visible while you browse. Leaving the menu hides them in
+Auto-hide and Off. The arrow focus returns to V/div after five seconds of
+inactivity outside a menu. Active cursors retain their arrow controls.
 In the time view they cover the bottom of the trace, which doesn't move or
 change size. FFT, Split and X-Y shrink to make room. Waterfall always keeps the
 bar. The setting survives a power cycle.
@@ -125,18 +146,25 @@ bar. The setting survives a power cycle.
 
 ### Channels
 
-| Button | Action |
-|--------|--------|
-| **CH1 / CH2** | Channel off: turn it on, select it and open its menu. Channel on: select it and open its menu. Pressed again with its menu open: turn it off (if it was the trigger source, the trigger moves to the other channel) |
+Press **CH1** or **CH2** to inspect that input, even when it is off.
+Opening and closing a menu leaves the input and trigger source alone.
 
-The selected channel is the one the arrows' V/div and its menu act on.
-(Until 2026-12-15 CH1/CH2 cycled the coupling directly and there was no way to
-turn a channel off.)
+- **Enabled** toggles the input. If you disable the trigger source while
+  the other input is on, the trigger follows the remaining input.
+- **Select channel** gives the arrows control of that enabled input.
+- **Coupling** offers DC and AC. **Probe** offers 1X and 10X.
+- **Acquire** applies to **both channels** in Time view on supported builds.
+
+Highlight an acquisition mode to preview its timebase. **OK** keeps a
+compatible rate or changes to the fastest compatible rate. At 6.40 us/div,
+Peak Detect switches to 2.56 us/div and Averaging switches to 64 us/div.
+Peak Detect skips 6.40 us/div in either direction between 2.56 and 12.8 us/div.
+Averaging stops at 64 us/div in the faster direction. Normal restores every
+step. A held trace retains its captured time scale until a new record arrives.
 
 ### Arrows
 
-**Arrows** (MOVE) cycles what the arrow keys adjust; the softkey's value names
-the stage and a popup confirms it:
+Open **MOVE** and confirm the control you want.
 
 | Stage | UP/DOWN | LEFT/RIGHT |
 |-------|---------|------------|
@@ -145,9 +173,8 @@ the stage and a popup confirms it:
 | Position | V/div | Trigger point across the screen. With our own FPGA design it keeps going off the screen: LEFT to look later than the trigger, RIGHT to look before it. The popup gives the time from the trigger to mid-screen |
 | Mask tol (only while a mask exists) | Mask vertical tolerance ±2 counts | Mask horizontal tolerance ±1 sample |
 
-While cursors are on they own the arrow keys (UP/DOWN move the active cursor,
-LEFT/RIGHT switch cursor), the value reads **Cursors**, and pressing **Arrows**
-turns them off and gives the arrows back to V/div.
+While cursors are on, UP/DOWN moves the active cursor and LEFT/RIGHT switches
+cursor. Choosing a different arrow action turns cursors off.
 
 ### Other buttons
 
@@ -164,15 +191,11 @@ provisional one carries `~`.
 
 ### Mask pass/fail (time view)
 
-Teach a mask with **Measure -> Mask**: the next 8 good captures
-become the mask. Press it again while teaching to cancel, or once a mask exists
-to turn it off. A mask taught from the buttons starts at **Stop** (hold the
-capture on a failure); one press on **Measure -> Mask** changes it to **On**
-(keep testing through failures) and the next turns the mask off (until
-2026-12-16 stop-on-fail had its own key). **AUTO** still goes straight from a
-mask to off.
-Tolerances are on **Arrows -> Mask tol**, and **OK** resumes after a held
-failure.
+Choose **SELECT > Mask > Teach** to learn the next eight good captures.
+Choose **Cancel teaching** to abort. A new mask starts in **Stop on fail**.
+Choose **Continue** to test through failures or **Clear** to remove the mask.
+Adjust tolerances under **MOVE > Mask tolerance**. Press **OK** to resume
+after a held failure.
 
 Every capture is then judged PASS / FAIL, or skipped with a reason (for example,
 a setting changed since teaching). Dotted lines show the mask. Columns that
@@ -200,7 +223,7 @@ current value. Softkeys arrived with the softkey UI (2026-10-06; spec
 | **MOVE** | **Function**: open picker | Function | **Cal leads**: hold the tips together and press, to take the lead offset off every reading. On the Types page: **Fuse type** |
 | **SELECT** | **Reset**: min/max/avg, chart, histogram | **Low**: arrows move it; press again = set to the reading | **Rating** (next, wrapping; arrows step). In Scan: **Draw if >** presets 0.1 / 0.2 / 0.5 / 1 / 2 mV |
 | **TRIGGER** | **Relative** on/off (zeros at the current reading). In Continuity: **Beep** Fast / 10 / 30 / 50 / 100 Ohm | **High**, likewise | **Show**: Detail -> Table -> Scan -> Types |
-| **PRM** | **View**: Big -> Graph -> Stats -> Limits -> Fuse | View | View |
+| **PRM** | **View** opens the view picker | View | View |
 
 ### Choosing a meter function
 
@@ -209,6 +232,25 @@ function. **UP / DOWN** move within a column and **LEFT / RIGHT** switch
 columns. The meter stays on the active function until you press **OK**.
 Press **MOVE** again or **MENU** to cancel. With the picker closed,
 **LEFT / RIGHT** still cycle directly. Fuse view keeps its own controls.
+
+### Choosing a meter view
+
+Press **PRM** to open **View** immediately. The highlight starts on the
+current view. **UP / DOWN** wrap within a column and **LEFT / RIGHT**
+switch columns. Press **OK** to apply, or **PRM** or **MENU** to cancel.
+You can release PRM or keep it held while navigating. If you press PRM
+and an arrow together, release and press the arrow again to move.
+
+| Left column | Right column |
+| --- | --- |
+| Big | Limits |
+| Graph | Fuse (DC V only) |
+| Stats | |
+
+Outside DC voltage the picker dims and skips Fuse. To use it, choose
+**DC Voltage** in **Function** first. The meter keeps measuring while
+you browse. Changing the view preserves HOLD, the relative reference,
+history and any limits set for the current function.
 
 ### Other buttons
 
@@ -264,10 +306,10 @@ press **TRIGGER** once from Fast to try the 10 Ohm setting.
 - **Big** — the reading in 70 px digits, unit underneath, one line of min/max (or the relative reference, or SHORT/OPEN). Readable across the bench.
 - **Graph** — compact reading, scrolling strip chart with an auto-scaled Y axis.
 - **Stats** — min/max/avg/peak-to-peak and a histogram of the readings.
-- **Limits** — pass/fail: a big PASS / FAIL box, the reading's position on a Low–High bar, pass and fail counts, and the last failing value. Entering it with a live reading sets Low/High to the reading ±5 %.
+- **Limits** — pass/fail: a big PASS / FAIL box, the reading's position on a Low–High bar, pass and fail counts, and the last failing value. If limits are missing, confirming Limits with a live reading sets Low/High to the reading ±5 %.
 - **Fuse** — fuse current tester: probe the two metal tips on top of a fuse
   left in place, and it estimates the current from the voltage drop and the
-  fuse's typical resistance (about ±10 %). Entering it switches to DC V.
+  fuse's typical resistance (about ±10 %). Available in DC voltage only.
   **Calibrate the leads first:** touch the probe tips together and press
   **Cal leads**. The meter reads about −1 mV with nothing connected, which
   would otherwise show as a ~120 mA draw on a 10 A fuse. The value is kept
@@ -364,7 +406,7 @@ repository root to reproduce the checked-in table and license notice.
 | **DOWN** | Move selection down |
 | **OK** | Enter sub-menu or toggle selected option |
 | **LEFT / RIGHT** | Change the value (Auto Shutdown, Display Mode, Startup on Boot) |
-| **MENU** | Back to top-level (from sub-menu) or cycle to Oscilloscope mode |
+| **MENU** | Back one level or open Select mode at the top level |
 
 ### Auto Shutdown (OK/LEFT/RIGHT to cycle)
 
@@ -458,18 +500,18 @@ Shows device info, pool status, heap free, license. **MENU** or **OK** to go bac
 +--------+------------------+------------------+------------------+------------------+
 |  Key   |   Oscilloscope   |    Multimeter    |    Signal Gen    |     Settings     |
 +--------+------------------+------------------+------------------+------------------+
-| MENU   | -> Multimeter    | -> Signal Gen    | -> Settings      | Back / -> Scope  |
-| CH1    | Coupling DC/AC   |        -         |        -         |        -         |
-| CH2    | Coupling DC/AC   |        -         |        -         |        -         |
+| MENU   | Select mode      | Select mode      | Select mode      | Back / Select    |
+| CH1    | Channel menu     |        -         |        -         |        -         |
+| CH2    | Channel menu     |        -         |        -         |        -         |
 | UP     | V/div up         |        -         | Amplitude up     | Selection up     |
 | DOWN   | V/div down       |        -         | Amplitude down   | Selection down   |
 | LEFT   | Timebase down    | Prev function    | Duty cycle down  |        -         |
 | RIGHT  | Timebase up      | Next function    | Duty cycle up    |        -         |
 | OK     | Run/Stop         | Hold             | Output on/off    | Enter / Toggle   |
-| PRM    | Cycle FFT views  | Softkey: View    | Freq presets     |        -         |
-| SELECT | Probe 1X/10X     | Softkey (Reset)  | Cycle waveform   | Cycle comp type  |
-| MOVE   | Trigger edge     | Softkey (Func.)  |        -         |        -         |
-| TRIGGER| Cursor mode      | Softkey (Rel.)   |        -         |        -         |
+| PRM    | View menu        | Softkey: View    | Freq presets     |        -         |
+| SELECT | Measure / Window | Softkey (Reset)  | Cycle waveform   | Cycle comp type  |
+| MOVE   | Arrows / Span    | Softkey (Func.)  |        -         |        -         |
+| TRIGGER| Trigger menu     | Softkey (Rel.)   |        -         |        -         |
 | AUTO   | FFT auto-config  | Auto function    |        -         |        -         |
 | SAVE   | Screenshot       | Debug overlay    | Screenshot       | Screenshot       |
 +--------+------------------+------------------+------------------+------------------+

@@ -14,6 +14,8 @@
 
 #include "../ui/scope_mask.h"
 #include "input_handler.h"
+#include "instrument_menu.h"
+#include "acquire_rate.h"
 #include "settings_apps.h"
 #include "stream.h"
 #ifdef CAN_LISTEN
@@ -376,18 +378,10 @@ static void mask_adjust_tol(int dv, int dh, char *pb, size_t n)
     snprintf(pb, n, "Mask V%u H%u", (unsigned)m.tol_v, (unsigned)m.tol_h);
 }
 
-/* Teach when there is no mask, cancel a teach in progress, clear a finished
- * mask. From 2026-10-03 to 2026-12-21 this was AUTO in the scope time view;
- * now only the Mask softkey (scope_key_mask) uses it, and AUTO is left for
- * Autoset (#68). */
-static void mask_auto_key(char *pb, size_t n)
+/* Only the explicit Teach action starts a new mask. */
+static void mask_teach_message(char *pb, size_t n)
 {
-    mask_pf_state_t st = scope_mask_state();
-    if (st == MASK_PF_EMPTY) {
-        /* A taught mask starts at the default, stop on a fail, whatever an
-         * earlier mask was left at (b = 1, applied with the teach itself):
-         * the Mask key's cycle (scope_key_mask) then always runs
-         * Teach -> Stop -> On -> Off (2026-12-16). */
+    if (scope_mask_state()==MASK_PF_EMPTY) {
         if (!mask_req(SCOPE_MASK_REQ_TEACH, 0, 1u, 0)) {
             snprintf(pb, n, "MASK: NOT SET");
         } else if (scope_mask_teach_refusal() != NULL) {
@@ -402,107 +396,12 @@ static void mask_auto_key(char *pb, size_t n)
             scope_mask_summary(&m);
             snprintf(pb, n, "MASK: teach %u", (unsigned)m.teach_target);
         }
-    } else {
-        bool ok = mask_req(SCOPE_MASK_REQ_CLEAR, 0, 0, 0);
-        scope_mask_focus = false;
-        snprintf(pb, n, "%s", !ok ? "MASK: NOT SET" :
-                              st == MASK_PF_TEACHING ? "MASK: cancelled" : "MASK: off");
-    }
+    } else snprintf(pb,n,"Mask busy");
 }
 
-/* ═══════════════════════════════════════════════════════════════════
- * Scope softkey actions (scope_softkey.c labels them; softkey UI P2)
- *
- * Each one shows its own popup; the dispatcher sends the redraw. They are
- * what MOVE/SELECT/TRIGGER/PRM did directly before 2026-12-15, moved behind
- * the bar so the label above a key and the key cannot disagree.
- * ═══════════════════════════════════════════════════════════════════ */
-
-/* "Arrows": what UP/DOWN/LEFT/RIGHT adjust. The old MOVE cycle, plus one
- * rule it never had: while cursors are on they own the arrows (the arrow
- * handlers test them first), so cycling the focus underneath them changed a
- * label and nothing the user could see. The press hands the arrows back. */
-void scope_key_arrows(void)
-{
-    scope_state_t *ss = scope_state_get();
-    if (ss->cursor.mode != CURSOR_OFF) {
-        ss->cursor.mode = CURSOR_OFF;
-        scope_trig_level_focus = false;
-        scope_hpos_focus = false;
-        scope_mask_focus = false;
-        scope_show_popup("Cursors off: V/div");
-        return;
-    }
-    /* V/div -> Trig level (UP/DN) -> Position (LT/RT) -> Mask tolerance
-     * (only while a mask exists). The level has had a control since
-     * 2026-09-22; before that reg 0x08 had none. */
-    if (mask_focus_active()) {
-        scope_mask_focus = false;
-        scope_show_popup("UP/DN: V/div  LT/RT: Time");
-    } else if (!scope_trig_level_focus && !scope_hpos_focus) {
-        scope_trig_level_focus = true;
-        scope_show_popup("UP/DN: Trig level");
-    } else if (scope_trig_level_focus) {
-        scope_trig_level_focus = false;
-        scope_hpos_focus = true;
-        scope_show_popup("LT/RT: Position");
-    } else if (scope_mask_state() != MASK_PF_EMPTY) {
-        scope_hpos_focus = false;
-        scope_mask_focus = true;
-        scope_show_popup("UD/LR: Mask tolerance");
-    } else {
-        scope_hpos_focus = false;
-        scope_show_popup("UP/DN: V/div  LT/RT: Time");
-    }
-}
-
-void scope_key_coupling(void)
-{
-    scope_state_t *ss = scope_state_get();
-    char pb[24];
-    if (active_channel == 0) channel_cycle_coupling(0, &ss->ch1, "CH1", pb, sizeof(pb));
-    else                     channel_cycle_coupling(1, &ss->ch2, "CH2", pb, sizeof(pb));
-    scope_show_popup(pb);
-}
-
-/* Probe 1X/10X: scales every volts readout (scope_cal applies it). Silent
- * until 2026-10-03, when it also scaled nothing. */
-void scope_key_probe(void)
-{
-    scope_state_t *ss = scope_state_get();
-    channel_state_t *ch = (active_channel == 0) ? &ss->ch1 : &ss->ch2;
-    char pb[24];
-    scope_cycle_probe(ch);
-    snprintf(pb, sizeof(pb), "CH%d probe %s", active_channel + 1, probe_labels[ch->probe]);
-    scope_show_popup(pb);
-}
-
-bool    scope_key_acq_supported(void) { return fpga_acq_peak_supported(); }
-uint8_t scope_key_acq_mode(void)      { return (uint8_t)fpga_acq_mode_requested(); }
-uint8_t scope_key_acq_active(void)    { return (uint8_t)fpga_acq_mode_active(); }
-
-/* Normal -> peak detect -> average, both channels (the FPGA has one setting). Present only
- * where the bitstream supports it (scope_softkey.c). */
-void scope_key_acquire(void)
-{
-    static const char *const name[FPGA_ACQ_MODES] = { "Normal acquire", "Peak detect", "Averaging" };
-    const fpga_acquire_t m = (fpga_acquire_t)(((unsigned)fpga_acq_mode_requested() + 1u) % FPGA_ACQ_MODES);
-    scope_show_popup(!fpga_acq_mode_set(m) ? "Acquire: n/a" :
-                     fpga_acq_mode_possible(m) ? name[m] :
-                     m == FPGA_ACQ_PEAK ? "Peak: slower time/div" : "Average: slower time/div");
-}
-
-/* The acquisition task reads trigger.mode on every poll (fpga.c), so the
- * state IS the control; there is no register to push. */
-void scope_key_trig_mode(void)
-{
-    scope_state_t *ss = scope_state_get();
-    char pb[24];
-    scope_cycle_trigger_mode(ss);
-    snprintf(pb, sizeof(pb), "Trigger: %s", trigger_mode_labels[ss->trigger.mode]);
-    scope_show_popup(pb);
-}
-
+/*
+ * Direct scope actions
+ */
 /* Move the trigger source to `src` (0 CH1, 1 CH2): reg 0x06 first, the
  * setting only if the register took it, so the label never claims a source
  * the hardware is not using (the inert-controls lesson). */
@@ -518,50 +417,21 @@ static bool trig_source_to(uint8_t src)
     return true;
 }
 
-/* "Slope": source and edge on one key -- CH1 ^ -> CH1 v -> CH2 ^ -> CH2 v.
- * A channel that is off is skipped (it has nothing to trigger on). The
- * FPGA fires on either edge of the source (EXP-55); the edge is the MCU-side
- * filter in src/dsp/trig_edge.c; the source is reg 0x06 (since 2026-12-16). */
-void scope_key_trig_slope(void)
-{
-    scope_state_t *ss = scope_state_get();
-    char pb[24];
-    uint8_t src = (ss->trigger.source == TRIG_SRC_CH2) ? 1u : 0u;
-    trigger_edge_t edge = ss->trigger.edge;
-    const bool on[2] = { ss->ch1.enabled, ss->ch2.enabled };
-
-    if (edge == TRIG_RISING) {
-        edge = TRIG_FALLING;
-    } else {
-        edge = TRIG_RISING;
-        if (on[1u - src] || !on[src])
-            src = (uint8_t)(1u - src);
-        if (!on[src] && on[1u - src])
-            src = (uint8_t)(1u - src);
-    }
-    ss->trigger.edge = edge;
-    if (!trig_source_to(src)) {
-        scope_show_popup("Trig source NOT SET");
-        return;
-    }
-    snprintf(pb, sizeof(pb), "Trigger CH%u %s", (unsigned)src + 1u,
-             edge == TRIG_RISING ? "rising" : "falling");
-    scope_show_popup(pb);
-}
-
 /* Stock 0x0802E202 selects the analog paths on PC2:PC1. With CH1 alone
  * (11) both ADCs see CH1 until we drive 10 for dual input. Apply the
- * pins before following the trigger source, without rearming the FPGA
- * or touching the range relays. See fpga_set_channel_mask for bench data. */
-void scope_key_apply_channels(uint8_t mask)
+ * pins only once a surviving trigger source is available. */
+static bool set_channel_enabled(scope_state_t *ss, unsigned channel)
 {
+    channel_state_t *c=channel ? &ss->ch2 : &ss->ch1;
+    c->enabled=!c->enabled;
+    uint8_t mask=scope_channel_mask(ss);
+    if (ss->ch1.enabled!=ss->ch2.enabled && !trig_source_to(mask==2)) {
+        c->enabled=!c->enabled;
+        scope_show_popup("Source NOT SET");
+        return false;
+    }
     fpga_set_channel_mask(mask);
-
-    /* A disabled channel cannot stay the trigger source if the other is on. */
-    scope_state_t *ss = scope_state_get();
-    const bool src2 = (ss->trigger.source == TRIG_SRC_CH2);
-    if (src2 && !ss->ch2.enabled && ss->ch1.enabled)      (void)trig_source_to(0);
-    else if (!src2 && !ss->ch1.enabled && ss->ch2.enabled) (void)trig_source_to(1);
+    return true;
 }
 
 /* The level the firmware recorded as written, not a recomputation: report the
@@ -587,7 +457,7 @@ static void trig_level_key(int dir, char *pb, size_t n)
 /* Level -> 50%: the middle of the trigger SOURCE's record span (reg 0x06,
  * the channel the comparator watches). The comparator fires at (reg 0x08 -
  * 28) in record units (EXP-53/56), so the level asked for is mid + 28. */
-void scope_key_trig_50(void)
+static void scope_key_trig_50(void)
 {
     const volatile uint8_t *b = fpga_acq_trig_source_get() ? fpga_get_ch2_buf()
                                                            : fpga_get_ch1_buf();
@@ -615,59 +485,24 @@ void scope_key_trig_50(void)
     scope_show_popup(pb);
 }
 
-int32_t scope_key_trig_q4(void) { return fpga_acq_trig_q4_get(); }
-
-void scope_key_cursors(void)
-{
-    static const char *const names[CURSOR_MODE_COUNT] = { "off", "Time", "Volt", "Time+Volt" };
-    scope_state_t *ss = scope_state_get();
-    char pb[24];
-    scope_cursor_cycle_mode();
-    snprintf(pb, sizeof(pb), "Cursors %s", names[ss->cursor.mode % CURSOR_MODE_COUNT]);
-    scope_show_popup(pb);
-}
-
-/* Mask: Off -> Teach -> Stop (stop on a fail, the default a teach starts
- * at) -> On (keep testing) -> Off. Teaching, a press cancels. The Stop -> On
- * step is what the "Stop fail" key did until 2026-12-16. */
-void scope_key_mask(void)
+static void teach_mask(void)
 {
     char pb[24];
-    mask_pf_state_t st = scope_mask_state();
-    if (st != MASK_PF_EMPTY && st != MASK_PF_TEACHING) {
-        scope_mask_summary_t m;
-        scope_mask_summary(&m);
-        if (m.stop_on_fail) {
-            bool ok = mask_req(SCOPE_MASK_REQ_STOPFAIL, 0u, 0, 0);
-            scope_mask_summary(&m);
-            scope_show_popup(ok && !m.stop_on_fail ? "MASK: no stop on fail" : "Mask stop NOT SET");
-            return;
-        }
-    }
-    mask_auto_key(pb, sizeof(pb));
-    scope_show_popup(pb);
-}
-
-/* Readout: the measurement strip's preset (scope_strip.h). */
-void scope_key_readout(void)
-{
-    char pb[24];
-    snprintf(pb, sizeof(pb), "Readout: %s", scope_strip_preset_name(scope_strip_preset_cycle()));
+    mask_teach_message(pb, sizeof pb);
     scope_show_popup(pb);
 }
 
 #ifdef FEATURE_FFT
-void scope_key_view(void)
+static void choose_view(scope_view_t target)
 {
 #ifdef DISPLAY_PIPELINE
-    spectrum_request(SPEC_VIEW);
+    if (!spectrum_request(SPEC_SET_VIEW+target)) scope_show_popup("Display busy");
 #else
     scope_view_t prev_view = scope_view;
-    scope_view = (scope_view_t)((scope_view + 1) % SCOPE_VIEW_COUNT);
 
     /* Pool lifecycle: claim FFT pool when entering FFT views,
      * release when returning to time-domain */
-    if (prev_view == SCOPE_VIEW_TIME && scope_view != SCOPE_VIEW_TIME) {
+    if (prev_view == SCOPE_VIEW_TIME && target != SCOPE_VIEW_TIME) {
         /* Entering FFT view — claim pool */
         fft_config_t fft_cfg;
         fft_cfg.window         = FFT_WINDOW_HANNING;
@@ -680,28 +515,15 @@ void scope_key_view(void)
         fft_cfg.zoom_start_bin = 1;
         fft_cfg.zoom_end_bin   = FFT_BINS - 1;
         fft_init(&fft_cfg);
-    } else if (prev_view != SCOPE_VIEW_TIME && scope_view == SCOPE_VIEW_TIME) {
+        if (!fft_get_sample_buf()) { scope_show_popup("FFT memory busy"); return; }
+    } else if (prev_view != SCOPE_VIEW_TIME && target == SCOPE_VIEW_TIME) {
         /* Returning to time-domain — release pool */
         fft_deinit();
     }
+    scope_view=target;
 #endif
 }
 
-void scope_key_fft_window(void)
-{
-#ifdef DISPLAY_PIPELINE
-    spectrum_request(SPEC_WINDOW);
-#else
-    static const char *const names[] = { "Rect", "Hann", "Hamming", "Blackman-Harris", "Flat top" };
-    char pb[24];
-    unsigned w = (unsigned)fft_cycle_window();
-    snprintf(pb, sizeof(pb), "Window: %s", (w < 5u) ? names[w] : "?");
-    scope_show_popup(pb);
-#endif
-}
-#else
-void scope_key_view(void) { }
-void scope_key_fft_window(void) { }
 #endif
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -715,6 +537,8 @@ static void claim_overlay(void)
 #else
     ui_modal_active = true;
 #endif
+    menu_cancel();
+    menu_uncover();
 }
 
 static void input_power_off(void) __attribute__((noreturn));
@@ -818,6 +642,161 @@ void input_auto_off_service(QueueHandle_t dq)
  * Main button dispatcher
  * ═══════════════════════════════════════════════════════════════════ */
 
+/* A picker destination is not a device_mode_t. CAN and streaming run
+ * their existing exclusive services with the Settings screen underneath. */
+static void enter_destination(unsigned dest)
+{
+    bool tool=dest==DEST_CAN || dest==DEST_STREAM;
+    device_mode_t mode=dest>=DEST_CAN ? MODE_SETTINGS : (device_mode_t)dest;
+    if (mode==current_mode && !tool) return;
+    meter_autoselect_cancel();
+    meter_picker_cancel();
+    scope_bars_hide();
+    settings_depth=settings_sub_selected=0;
+    (void)settings_store_flush(settings_now_ms());
+    current_mode=mode;
+    if (mode==MODE_MULTIMETER) fpga_request_meter_mode(meter_submode);
+    else if (mode==MODE_SIGNAL_GEN) fpga_enter_siggen_mode();
+    else if (mode==MODE_OSCILLOSCOPE) fpga_enter_scope_mode();
+    else {
+        GPIOC->clr=1U<<11;
+        settings_selected=0;
+#ifdef CH1_STREAM
+#ifdef CAN_LISTEN
+        if (dest==DEST_CAN) {
+            cl_enter();
+            if (!cl_active()) {
+                menu_modes(DEST_CAN);
+                scope_show_popup("CAN unavailable");
+            }
+        }
+#endif
+        if (dest==DEST_STREAM) stream_enter();
+#endif
+    }
+}
+
+static void set_rate(fpga_acquire_t mode,uint8_t target)
+{
+    scope_state_t *ss=scope_state_get();
+    if (!fpga_apply_acquire(mode,target)) {
+        scope_show_popup("Acquire NOT SET");
+        return;
+    }
+    ss->timebase_idx=target;
+    char label[12],msg[26];
+    scope_timebase_label(target,label,sizeof label);
+    snprintf(msg,sizeof msg,"H=%s/div",label);
+    scope_show_popup(msg);
+}
+
+static void step_rate(int dir)
+{
+    fpga_acquire_t mode=fpga_acq_mode_requested();
+    uint8_t old=fpga_acq_rate_idx_get(), next=acquire_step(mode,old,dir);
+    if (old!=next) set_rate(mode,next);
+    else if (mode!=FPGA_ACQ_PLAIN) scope_show_popup("Acquire limit");
+}
+
+static void arrow_target(unsigned i)
+{
+    scope_state_get()->cursor.mode=CURSOR_OFF;
+    scope_trig_level_focus=i==1;
+    scope_hpos_focus=i==2;
+    scope_mask_focus=i==3;
+}
+
+void menu_apply(menu_id_t id,unsigned item,unsigned channel)
+{
+    scope_state_t *ss=scope_state_get();
+    channel_state_t *c=channel?&ss->ch2:&ss->ch1;
+    if (id!=IM_CH1 && id!=IM_CH2 && id!=IM_ACQUIRE && id!=IM_LEVEL &&
+        menu_checked(id,channel)==(int)item) return;
+    switch (id) {
+    case IM_MODES: case IM_RETURN: enter_destination(item); break;
+    case IM_ARROWS: arrow_target(item); break;
+    case IM_CH1: case IM_CH2:
+        if (!item) {
+            if (!set_channel_enabled(ss,channel)) break;
+            if (c->enabled) active_channel=channel;
+            else if (active_channel==channel) active_channel=1-channel;
+        } else {
+            active_channel=channel;
+            arrow_target(0);
+        }
+        break;
+    case IM_COUPLING:
+        if (fpga_apply_coupling(channel,item)) c->coupling=item;
+        else scope_show_popup("Coupling NOT SET");
+        break;
+    case IM_PROBE: c->probe=item; break;
+    case IM_ACQUIRE:
+        set_rate(item,acquire_target(item,fpga_acq_rate_idx_get()));
+        break;
+    case IM_READOUT: scope_strip_preset_set(item); break;
+    case IM_CURSOR:
+        ss->cursor.mode=item;
+        ss->cursor.active=item==CURSOR_HORIZONTAL?CURSOR_SEL_H1:CURSOR_SEL_V1;
+        break;
+    case IM_MASK:
+        if (item==0) {
+            if (scope_mask_state()==MASK_PF_EMPTY) teach_mask();
+        } else if (item==1 || item==4) {
+            if (!mask_req(SCOPE_MASK_REQ_CLEAR,0,0,0)) scope_show_popup("Mask busy");
+            else scope_mask_focus=false;
+        } else if (!mask_req(SCOPE_MASK_REQ_STOPFAIL,item==2,0,0)) scope_show_popup("Mask busy");
+        break;
+    case IM_MODE: ss->trigger.mode=item; break;
+    case IM_EDGE:
+        if (trig_source_to(item/2)) ss->trigger.edge=item%2;
+        else scope_show_popup("Source NOT SET");
+        break;
+    case IM_LEVEL:
+        if (item) scope_key_trig_50();
+        else arrow_target(1);
+        break;
+    case IM_VIEW: choose_view(item); break;
+    case IM_WINDOW:
+#ifdef DISPLAY_PIPELINE
+        if (!spectrum_request(SPEC_SET_WINDOW+item)) scope_show_popup("Display busy");
+#else
+        fft_set_window(item);
+#endif
+        break;
+#ifdef DISPLAY_PIPELINE
+    case IM_SPAN:
+        if (!spectrum_request(SPEC_SET_SPAN+item)) scope_show_popup("Display busy");
+        break;
+#endif
+    default: break;
+    }
+}
+
+static void show_modes(QueueHandle_t dq)
+{
+    settings_depth=settings_sub_selected=0;
+    menu_modes(0);
+    send_cmd(dq,DCMD_MENU_CHANGED);
+}
+
+#ifdef CH1_STREAM
+/* Also observe exits requested by the PC. Never start a new destination
+ * until the stream queue or CAN reader has released the bus. */
+static unsigned exclusive_owner;
+static void check_tool_exit(QueueHandle_t dq)
+{
+#ifdef CAN_LISTEN
+    if (cl_active()) { exclusive_owner=DEST_CAN; return; }
+#endif
+    if (stream_active()) { exclusive_owner=DEST_STREAM; return; }
+    if (exclusive_owner) {
+        menu_modes(exclusive_owner);
+        exclusive_owner=0;
+        send_cmd(dq,DCMD_REDRAW_ALL);
+    }
+}
+#endif
+
 static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool recovery)
 {
     scope_state_t *ss = scope_state_get();
@@ -843,12 +822,6 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
     if (stream_active() && button!=BTN_POWER) {
         if (button==BTN_OK) {
             stream_exit();
-            for (int i=0;i<60 && stream_active();i++) vTaskDelay(pdMS_TO_TICKS(10));
-            if (!stream_active()) {
-                current_mode=MODE_OSCILLOSCOPE;
-                scope_menu_reset();
-                send_cmd(dq,DCMD_REDRAW_ALL);
-            }
         }
         return DCMD_REDRAW_ALL;
     }
@@ -859,7 +832,22 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
         send_cmd(dq, cmd);
         return cmd;
     }
-    /* Meter softkeys and the function picker own their input. */
+    bool was_open=menu_current().root!=0;
+    if (button==BTN_POWER) menu_cancel();
+    else if (menu_key(button)) {
+        bool open=menu_current().root!=0;
+        if (current_mode==MODE_OSCILLOSCOPE)
+            scope_bars_after_key(was_open,open,settings_now_ms());
+        if (!open) {
+            uint32_t now=settings_now_ms();
+            settings_store_note_change(now);
+            (void)settings_store_service(now);
+        }
+        cmd=open?DCMD_MENU_CHANGED:DCMD_REDRAW_ALL;
+        send_cmd(dq,cmd);
+        return cmd;
+    }
+    /* Meter softkeys and the two pickers own their input. */
     if (current_mode == MODE_MULTIMETER) {
         int8_t sk = softkey_slot_for_button(button);
         bool picking = meter_picker_active() && button != BTN_POWER;
@@ -876,88 +864,25 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
             return cmd;
         }
     }
-    /* Same in the scope (softkey UI P2, 2026-12-15). Before this, the four
-     * keys were MOVE = focus cycle, SELECT = probe, TRIGGER = cursors (U04:
-     * "TRIGGER silently toggled cursors"), PRM = view, with nothing on the
-     * screen saying so. */
-    if (current_mode == MODE_OSCILLOSCOPE) {
-        int8_t sk = softkey_slot_for_button(button);
-        if (sk >= 0) {
-            /* Auto-hide, bar hidden: this press only brings the bar up; the
-             * display task sees that itself, without a full redraw. */
-            if (!scope_bars_softkey(settings_now_ms()))
-                return DCMD_NONE_MODAL_DROP;
-            const bool menu_was = scope_menu_get() != SCOPE_MENU_MAIN;
-            (void)scope_softkey_press(sk);
-            scope_bars_after_key(menu_was, scope_menu_get() != SCOPE_MENU_MAIN, settings_now_ms());
-            send_cmd(dq, cmd);              /* DCMD_REDRAW_ALL, as every scope key sent */
-            uint32_t now = settings_now_ms();
-            settings_store_note_change(now);
-            (void)settings_store_service(now);
-            return cmd;
-        }
-    }
-
-    const bool scope_menu_was = scope_menu_get() != SCOPE_MENU_MAIN;
+    /* Unassigned buttons on FFT and X-Y must not reach hidden controls. */
+    if (current_mode==MODE_OSCILLOSCOPE && softkey_slot_for_button(button)>=0)
+        return DCMD_MENU_CHANGED;
 
     switch (button) {
 
     /* -- Mode / Navigation ---------------------------------------- */
 
     case BTN_MENU:
-        meter_autoselect_cancel();
-        if (current_mode == MODE_SETTINGS && settings_depth > 0) {
-            settings_depth = 0;
-            settings_sub_selected = 0;
-        } else {
-            if (current_mode == MODE_OSCILLOSCOPE)
-                scope_menu_reset();         /* come back to the main bar */
-            scope_bars_hide();
-            current_mode = (device_mode_t)((current_mode + 1) % MODE_COUNT);
-            if (current_mode == MODE_SETTINGS) {
-                settings_selected = 0;
-                settings_depth = 0;
-            }
-            /* Tell the FPGA which mode we're entering.
-             * Each mode needs different FPGA commands and analog MUX config. */
-            if (current_mode == MODE_MULTIMETER) {
-                fpga_request_meter_mode(meter_submode);   /* background: no frozen buttons */
-            } else if (current_mode == MODE_SIGNAL_GEN) {
-                fpga_enter_siggen_mode();
-            } else if (current_mode == MODE_OSCILLOSCOPE) {
-                fpga_enter_scope_mode();
-            } else {
-                GPIOC->clr = (1U << 11);  /* PC11 LOW — meter disable */
-            }
-        }
-        /* Leaving a mode, or backing out of the settings menu, is a deliberate
-         * boundary: commit now rather than waiting out the settle window. */
-        (void)settings_store_flush(settings_now_ms());
-        send_cmd(dq, cmd);
+        if (current_mode==MODE_SETTINGS && settings_depth>0) {
+            settings_depth=settings_depth==5 ? 4 : 0;
+            settings_sub_selected=0;
+            (void)settings_store_flush(settings_now_ms());
+            send_cmd(dq,cmd);
+        } else show_modes(dq);
         break;
 
-    /* -- Channel buttons ------------------------------------------ */
-
-    /* Off -> on + selected + its menu; on -> selected + its menu; pressed
-     * again with its menu open -> off (U01: there was no way to turn a
-     * channel off). Coupling moved into the menu: until 2026-12-15 CH1/CH2
-     * cycled DC/AC directly. */
     case BTN_CH1:
-        if (current_mode == MODE_OSCILLOSCOPE) {
-            scope_channel_key(0, pb, sizeof(pb));
-            popup_and_redraw(dq, pb);
-        } else {
-            send_cmd(dq, cmd);
-        }
-        break;
-
-    case BTN_CH2:
-        if (current_mode == MODE_OSCILLOSCOPE) {
-            scope_channel_key(1, pb, sizeof(pb));
-            popup_and_redraw(dq, pb);
-        } else {
-            send_cmd(dq, cmd);
-        }
+    case BTN_CH2: /* scope menu handled above */
         break;
 
     /* -- Trigger -------------------------------------------------- */
@@ -1358,20 +1283,8 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
             popup_and_redraw(dq, pb);
         }
         else if (current_mode == MODE_OSCILLOSCOPE) {
-            scope_adjust_timebase(ss, -1);
-            /* Push it to the FPGA. Before 2026-08-19 this line did not exist
-             * and the button only relabelled the axis while the hardware kept
-             * sampling at whatever the arm block left in reg 0x01 — so the
-             * derived s/div below was a confident, wrong number. If the write
-             * fails the rate did NOT change, so say so rather than print a
-             * label for a rate that is not in force. */
-            const bool tb_ok = fpga_apply_timebase(ss->timebase_idx);
-            char tb[12];
-            scope_timebase_label(ss->timebase_idx, tb, sizeof(tb));
-            /* Short on purpose: pb is 24 bytes and a truncated warning is
-             * worse than a terse one. */
-            snprintf(pb, sizeof(pb), tb_ok ? "H=%s/div" : "H=%s NOT SET", tb);
-            popup_and_redraw(dq, pb);
+            step_rate(-1);
+            send_cmd(dq,DCMD_DRAW_SCOPE);
         }
         break;
 
@@ -1439,20 +1352,8 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
             popup_and_redraw(dq, pb);
         }
         else if (current_mode == MODE_OSCILLOSCOPE) {
-            scope_adjust_timebase(ss, 1);
-            /* Push it to the FPGA. Before 2026-08-19 this line did not exist
-             * and the button only relabelled the axis while the hardware kept
-             * sampling at whatever the arm block left in reg 0x01 — so the
-             * derived s/div below was a confident, wrong number. If the write
-             * fails the rate did NOT change, so say so rather than print a
-             * label for a rate that is not in force. */
-            const bool tb_ok = fpga_apply_timebase(ss->timebase_idx);
-            char tb[12];
-            scope_timebase_label(ss->timebase_idx, tb, sizeof(tb));
-            /* Short on purpose: pb is 24 bytes and a truncated warning is
-             * worse than a terse one. */
-            snprintf(pb, sizeof(pb), tb_ok ? "H=%s/div" : "H=%s NOT SET", tb);
-            popup_and_redraw(dq, pb);
+            step_rate(1);
+            send_cmd(dq,DCMD_DRAW_SCOPE);
         }
         break;
 
@@ -1571,7 +1472,7 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
     /* Any scope key keeps the softkey bar up; CH1/CH2 open a menu, which
      * brings it up (scope_layout.h). */
     if (current_mode == MODE_OSCILLOSCOPE && button != BTN_MENU)
-        scope_bars_after_key(scope_menu_was, scope_menu_get() != SCOPE_MENU_MAIN, settings_now_ms());
+        scope_bars_after_key(false, false, settings_now_ms());
 
     /* Settings persistence, once per button, after the handler has had its
      * effect. note_change() is a struct compare — no flash access at all when
@@ -1603,6 +1504,14 @@ static key_policy_t key_policy(void)
     exclusive |= cl_active();
 #endif
 #endif
+    menu_state_t m=menu_current();
+    if (m.root) {
+        p.context=0x80000000u | ((uint32_t)m.root<<8) | m.child;
+        if (m.root!=IM_MODES && m.root!=IM_RETURN) p.context|=KEY_MENU_BACK;
+        return p;
+    }
+    if (exclusive || settings_app_active() || meter_picker_active() ||
+        (current_mode==MODE_SETTINGS && settings_depth)) context|=KEY_MENU_BACK;
     if (exclusive) context |= 1u << 12;
     else if (settings_app_active()) {
         p.layer = APP_KEYS;
@@ -1634,7 +1543,6 @@ static key_policy_t key_policy(void)
             }
         }
         context |= (uint32_t)active_channel << 13;
-        context |= (uint32_t)scope_menu_get() << 16;
     }
     if (current_mode == MODE_SETTINGS) context |= (uint32_t)settings_depth << 4;
     p.context = context | ((uint32_t)p.layer << 20) |
@@ -1646,10 +1554,8 @@ static void shortcut(button_id_t key, const key_actions_t *a, QueueHandle_t dq)
 {
     int dir = (key == BTN_RIGHT || key == BTN_UP) ? 1 : -1;
     bool horiz = key == BTN_LEFT || key == BTN_RIGHT;
-    if (current_mode == MODE_MULTIMETER) {
-        meter_layout_step(dir);
-        send_cmd(dq, DCMD_DRAW_METER);
-    } else if (a->modifier == BTN_PRM) {
+    if (current_mode != MODE_OSCILLOSCOPE) return;
+    if (a->modifier == BTN_PRM) {
         scope_pan(horiz ? dir * ((a->repeated & KEY(key)) ? 4 : 1) : 0,
                   horiz ? 0 : -dir, key == BTN_SELECT);
         /* Display task picks up the latest offsets on its next frame. */
@@ -1696,6 +1602,9 @@ void input_key_resync(uint16_t held, QueueHandle_t dq)
 
 void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
 {
+#ifdef CH1_STREAM
+    check_tool_exit(dq);
+#endif
     key_policy_t policy = key_policy();
     if (e && e->tap) {
         if (!input_auto_off_activity(dq))
@@ -1710,6 +1619,22 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
         return;
     }
     update_guide(dq);
+    if (a.long_menu) {
+#ifdef CH1_STREAM
+#ifdef CAN_LISTEN
+        if (cl_active()) cl_key(CL_KEY_EXIT);
+        else
+#endif
+        if (stream_active()) stream_exit();
+        else
+#endif
+        {
+            if (settings_app_active()) settings_app_key(BTN_MENU);
+            show_modes(dq);
+        }
+        input_key_resync(keys.held,dq);
+        return;
+    }
     for (unsigned i = 1; i <= BTN_POWER; ++i) {
         if (a.chord & KEY(i)) shortcut((button_id_t)i, &a, dq);
         else if (a.press & KEY(i)) input_handle_button((button_id_t)i, dq, a.recovery);
@@ -1724,37 +1649,28 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
 void input_guide_draw(void)
 {
     uint32_t g = guide;
-    if (!g || ui_modal_active) return;
-    bool scope = current_mode == MODE_OSCILLOSCOPE;
-    if (!scope && current_mode != MODE_MULTIMETER) return;
+    if (!g || ui_modal_active || current_mode != MODE_OSCILLOSCOPE) return;
     const theme_t *t = theme_get();
     const uint16_t bg = 0x08e5;
     /* Cover the readout and softkeys. Opaque text boxes repaint each
      * line directly, so the guide needs no full-screen clear. */
     const uint16_t height = font_small.height;
-    const uint16_t rows = scope ? 4 : 2;
+    const uint16_t rows = 4;
     uint16_t y = LCD_HEIGHT - rows * height - 4;
     lcd_fill_rect(0, y, LCD_WIDTH, 2, t->ch1);
     y += 2;
-    if (scope) {
-        font_draw_string_box(0, y, 160, "PRM   L/R  Pan both",
-            g & (KEY(BTN_LEFT)|KEY(BTN_RIGHT)) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
-        font_draw_string_box(160, y, 160, "U/D  Move channel",
-            g & (KEY(BTN_UP)|KEY(BTN_DOWN)) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
-        y += height;
-        font_draw_string_box(0, y, 320, "SELECT  Reset positions",
-            g & KEY(BTN_SELECT) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
-        y += height;
-        font_draw_string_box(0, y, 320, "TRIGGER   L/R  Position     U/D  Level",
-            t->ch2, bg, &font_small, FONT_ALIGN_CENTER);
-        y += height;
-        font_draw_string_box(0, y, 320, "CH1/CH2  Source     SELECT  Midpoint",
-            t->ch2, bg, &font_small, FONT_ALIGN_CENTER);
-    } else {
-        font_draw_string_box(0, y, 320, "PRM   Meter views", t->ch1, bg, &font_small, FONT_ALIGN_CENTER);
-        y += height;
-        font_draw_string_box(0, y, 320, "LEFT  Previous     RIGHT  Next",
-            g & (KEY(BTN_LEFT)|KEY(BTN_RIGHT)) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
-    }
+    font_draw_string_box(0, y, 160, "PRM   L/R  Pan both",
+        g & (KEY(BTN_LEFT)|KEY(BTN_RIGHT)) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
+    font_draw_string_box(160, y, 160, "U/D  Move channel",
+        g & (KEY(BTN_UP)|KEY(BTN_DOWN)) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
+    y += height;
+    font_draw_string_box(0, y, 320, "SELECT  Reset positions",
+        g & KEY(BTN_SELECT) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
+    y += height;
+    font_draw_string_box(0, y, 320, "TRIGGER   L/R  Position     U/D  Level",
+        t->ch2, bg, &font_small, FONT_ALIGN_CENTER);
+    y += height;
+    font_draw_string_box(0, y, 320, "CH1/CH2  Source     SELECT  Midpoint",
+        t->ch2, bg, &font_small, FONT_ALIGN_CENTER);
     lcd_fill_rect(0, LCD_HEIGHT-2, LCD_WIDTH, 2, bg);
 }

@@ -1,0 +1,22 @@
+#ifndef INSTRUMENT_MENU_H
+#define INSTRUMENT_MENU_H
+#include "ui.h"
+
+typedef enum {
+    IM_CLOSED, IM_MODES, IM_RETURN, IM_ARROWS, IM_MEASURE, IM_TRIGGER,
+    IM_VIEW, IM_CH1, IM_CH2, IM_WINDOW, IM_SPAN, IM_CURSOR, IM_MASK,
+    IM_READOUT, IM_MODE, IM_EDGE, IM_LEVEL, IM_COUPLING, IM_PROBE, IM_ACQUIRE
+} menu_id_t;
+
+enum { DEST_SCOPE, DEST_METER, DEST_GENERATOR, DEST_CAN, DEST_STREAM, DEST_SETTINGS };
+typedef struct { uint8_t root, child, row, sub; } menu_state_t;
+menu_state_t menu_current(void);
+void menu_open(menu_id_t root);
+void menu_cancel(void);
+void menu_modes(unsigned returning);
+bool menu_key(button_id_t key);
+bool menu_draw(void); /* display task, true when background needs restoring */
+void menu_uncover(void);
+int menu_checked(menu_id_t id, unsigned channel);
+void menu_apply(menu_id_t id, unsigned item, unsigned channel);
+#endif

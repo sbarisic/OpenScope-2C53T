@@ -71,6 +71,18 @@ $(B)/continuity_fast: $(B)/native/test_continuity_fast.o
 $(B)/meter_picker: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/test_meter_picker.o
 	$(CC) $^ $(LIBS) -o $@
 
+$(B)/instrument_menu: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/test_instrument_menu.o
+	$(CC) $^ $(LIBS) -o $@
+
+# Only these units need the optional destinations for the input test.
+TOOL_PARTS = instrument_menu input_handler scope_strip
+TOOL_O = $(addprefix $(B)/native/tool_,$(addsuffix .o,$(TOOL_PARTS) test_tool_picker))
+$(B)/native/tool_%.o: %.c $(B)/main_ui.c Makefile
+	$(CC) -c $(CF) -g -MMD -DCH1_STREAM -DCAN_LISTEN $< -o $@
+
+$(B)/tool_picker: $(filter-out $(B)/native/shots.o $(addprefix $(B)/native/,$(addsuffix .o,$(TOOL_PARTS))),$(NATIVE_O)) $(TOOL_O)
+	$(CC) $^ $(LIBS) -o $@
+
 # Exercise just the production time-view renderer against the simulated
 # panel. Hardware acquisition and DMA remain emulated by the harness.
 $(B)/native/scope_pipeline.o: $(SRC)/ui/scope_ui.c $(B)/main_ui.c Makefile
@@ -88,7 +100,9 @@ $(B)/trace_present: $(filter-out $(B)/native/shots.o $(B)/native/scope_ui.o $(B)
 $(B)/keys_ui: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/test_keys_ui.o
 	$(CC) $^ $(LIBS) -o $@
 
-test: $(B)/keys_ui $(B)/trace_present native $(B)/routing $(B)/meter_refresh $(B)/continuity_fast $(B)/meter_picker
+test: $(B)/keys_ui $(B)/trace_present native $(B)/routing $(B)/meter_refresh $(B)/continuity_fast $(B)/meter_picker $(B)/instrument_menu $(B)/tool_picker
+	$(B)/tool_picker
+	$(B)/instrument_menu
 	$(B)/keys_ui
 	$(B)/meter_picker
 	$(B)/continuity_fast

@@ -65,6 +65,8 @@ static uint32_t remaining(uint32_t when, uint32_t now)
 uint32_t keys_wait(const key_state_t *s, uint32_t now)
 {
     uint32_t wait = 100;
+    if (s->menu_pending && remaining(s->menu_at,now)<wait)
+        wait = remaining(s->menu_at,now);
     if (s->modifier == BTN_PRM && !s->guide) {
         uint32_t t = remaining(s->guide_at, now);
         if (t < wait) wait = t;
@@ -97,6 +99,28 @@ key_actions_t keys_step(key_state_t *s, key_policy_t p, uint16_t held,
         a.recovery = !blocked && s->held == POWER_PAIR;
         return a;
     }
+    if ((p.context & KEY_MENU_BACK) && (down & KEY(BTN_MENU))) {
+        keys_cancel(s, s->held);
+        s->context = p.context;
+        s->menu_pending = true;
+        s->menu_at = now + MENU_HOLD_MS;
+    }
+    if (s->menu_pending) {
+        bool expired = !remaining(s->menu_at,now);
+        if (expired || !(s->held & KEY(BTN_MENU))) {
+            a.long_menu = expired;
+            a.press = KEY(BTN_MENU);
+            s->menu_pending = false;
+        }
+        return a;
+    }
+    /* Open View on press. Don't dispatch an arrow from the same scan
+     * to the underlying meter or start its repeat timer. */
+    if (p.layer == METER_KEYS && (down & KEY(BTN_PRM))) {
+        s->repeat = 0;
+        a.press = KEY(BTN_PRM);
+        return a;
+    }
     if (s->modifier) {
         uint16_t mod = KEY(s->modifier);
         if (s->modifier == BTN_PRM && !remaining(s->guide_at, now))
@@ -108,9 +132,9 @@ key_actions_t keys_step(key_state_t *s, key_policy_t p, uint16_t held,
             s->guide = s->consumed = false;
         }
     }
-    if (!s->modifier && (p.layer == SCOPE_KEYS || p.layer == METER_KEYS)) {
+    if (!s->modifier && p.layer == SCOPE_KEYS) {
         if (down & KEY(BTN_PRM)) s->modifier = BTN_PRM;
-        else if (p.layer == SCOPE_KEYS && (down & KEY(BTN_TRIGGER))) s->modifier = BTN_TRIGGER;
+        else if (down & KEY(BTN_TRIGGER)) s->modifier = BTN_TRIGGER;
         if (s->modifier) {
             s->guide_at = now + 300;
             s->repeat = 0;
@@ -120,8 +144,7 @@ key_actions_t keys_step(key_state_t *s, key_policy_t p, uint16_t held,
     a.modifier = s->modifier;
     if (s->modifier) {
         down &= ~KEY(s->modifier);
-        uint16_t allowed = HORIZ;
-        if (p.layer == SCOPE_KEYS) allowed |= VERT | KEY(BTN_SELECT);
+        uint16_t allowed = HORIZ | VERT | KEY(BTN_SELECT);
         if (s->modifier == BTN_TRIGGER) allowed |= KEY(BTN_CH1) | KEY(BTN_CH2);
         if (down || blocked) s->consumed = true;
         a.chord = down & allowed;
@@ -139,7 +162,7 @@ key_actions_t keys_step(key_state_t *s, key_policy_t p, uint16_t held,
         }
         uint8_t rate = i < 2 ? p.vertical : p.horizontal;
         if (s->modified & bit)
-            rate = p.layer == METER_KEYS ? NAV : s->modifier == BTN_PRM ? PAN : TRIG;
+            rate = s->modifier == BTN_PRM ? PAN : TRIG;
         if (rate == ONCE) continue;
         if ((a.press | a.chord) & bit) {
             s->repeat |= bit;

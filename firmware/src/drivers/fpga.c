@@ -22,6 +22,7 @@
  */
 
 #include "fpga.h"
+#include "acquire_rate.h"
 #include "stream.h"
 #ifdef CAN_LISTEN
 #include "can_listen.h"
@@ -3895,10 +3896,7 @@ fpga_acquire_t fpga_acq_mode_requested(void) { return acq_mode; }
  * setting is kept; the FPGA gets plain samples until the timebase allows it. */
 bool fpga_acq_mode_possible(fpga_acquire_t m)
 {
-    const uint8_t code = acq_rate_idx;
-    if (m == FPGA_ACQ_PEAK)    return code == 0x07u || code >= 0x09u;
-    if (m == FPGA_ACQ_AVERAGE) return code >= 0x0Bu;
-    return true;
+    return acquire_allowed(m, acq_rate_idx);
 }
 static inline bool acq_mode_now(fpga_acquire_t m) { return acq_mode == m && fpga_acq_mode_possible(m); }
 fpga_acquire_t fpga_acq_mode_active(void)
@@ -4206,6 +4204,24 @@ void cl_analog_stop(void)
     monitor_analog=false;
 }
 #endif
+
+/* Commit the pair while the reader is parked. Do not change RUN or
+ * release a held record. The next frame advertises its own format. */
+bool fpga_apply_acquire(fpga_acquire_t mode, uint8_t code)
+{
+    if ((!FPGA_HW_EDGE_SELECT && mode != FPGA_ACQ_PLAIN) ||
+        !acquire_allowed(mode, code)) return false;
+    if (code == acq_rate_idx && mode == acq_mode) return true;
+    if (!fpga_acq_pause()) return false;
+    if (code != acq_rate_idx) {
+        fpga_scope_write_reg(0x01, code);
+        fpga_acq_rate_idx_set(code);
+    }
+    acq_mode = mode;
+    acq_reprime_req = true;
+    fpga_acq_resume();
+    return true;
+}
 
 bool fpga_apply_timebase(uint8_t code)
 {

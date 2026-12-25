@@ -282,6 +282,19 @@ int main(void)
         for (unsigned y=18;y<18+h;y++) ref_blit(0,y,LCD_WIDTH,1,rgb);
         check("adaptive indexed waterfall",0);
     }
+    /* Indexed scan rows straddling a cascade preserve the opaque centre
+     * and still update both exposed edges and the two shadow nibbles. */
+    lcd_protect(7,48,305,5);
+    lcd_index_rows(47,7,row,colors,idx);
+    for (unsigned y=47;y<54;y++) {
+        if (y==47 || y==53) ref_blit(0,y,LCD_WIDTH,1,rgb);
+        else {
+            ref_blit(0,y,7,1,rgb);
+            ref_blit(312,y,8,1,rgb+312);
+        }
+    }
+    lcd_protect(0,0,0,0);
+    check("protected indexed waterfall",0);
     memset(col,0x24,sizeof col);
     lcd_blit_rect(15,9,1,100,col);
     ref_blit(15,9,1,100,col);

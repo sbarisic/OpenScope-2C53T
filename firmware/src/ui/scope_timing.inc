@@ -83,7 +83,7 @@ bool scope_readout_due(void)
     for (unsigned ch=0; ch<2; ++ch) {
         timing_row_t *r = &timing[ch];
         const channel_state_t *c = ch ? &ss->ch2 : &ss->ch1;
-        uint32_t key = 1u | (uint32_t)ss->timebase_idx<<1 | (uint32_t)c->vdiv_idx<<9 |
+        uint32_t key = 1u | (uint32_t)display_timebase()<<1 | (uint32_t)c->vdiv_idx<<9 |
             (uint32_t)c->coupling<<14 | (uint32_t)c->probe<<16 | (uint32_t)preset<<19 |
             (uint32_t)fpga_acq_mode_active()<<22 | (uint32_t)ss->running<<26 |
             (uint32_t)c->enabled<<27 | (uint32_t)screen.peak<<28 |
@@ -135,7 +135,7 @@ bool scope_readout_due(void)
             job.version = r->version;
             job.captured = captured;
             job.ch = ch;
-            job.rate = scope_timebase_sample_rate(ss->timebase_idx);
+            job.rate = scope_timebase_sample_rate(display_timebase());
             memcpy(job.sample, screen.sample[ch], FPGA_ADC_BUF_SIZE);
             r->clock.submitted = now;
             r->clock.generation = screen.id;

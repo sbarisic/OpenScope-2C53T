@@ -26,23 +26,11 @@ negative control that must come out the other way:
                 the FPGA's held fault-period capture and re-held; the firmware
                 now SKIPs it as "stale" -- the criterion is unchanged)
   G  health     `missed` stays 0 throughout (every commit judged once)
-  H  buttons    (shell `btn` injects into the key-scan queue) Measure -> Mask
-                teaches to READY, and AUTO then leaves the mask alone (it was
-                the teach key until 2026-12-21, now kept for Autoset, #68); MOVE x2 reaches Position, where RIGHT moves the trigger
-                column and does NOT touch the mask (control); one more MOVE
-                reaches Mask, where UP x2 makes tol_v 12, RIGHT makes tol_h 3
-                and the trigger column does NOT move; SELECT toggles stop-on-
-                fail; a held fail is released by OK; the Mask key clears to EMPTY
-                (softkey UI P2, 2026-12-15: MOVE is the "Arrows" softkey and
-                behaves as before; stop-on-fail is now SELECT "Measure" ->
-                TRIGGER "Stop fail" -> PRM "< Back", and the clear goes through
-                Measure -> SELECT "Mask" so both mask keys are exercised. The
-                pass conditions are unchanged.) Slice 2 (2026-12-16) folded
-                stop-on-fail into the Mask key (Off -> Teach -> Stop -> On ->
-                Off) and a button teach starts at Stop, so AUTO's teach must
-                turn stop-on-fail ON even though the setup left it off; the
-                clear is Measure -> SELECT twice (Stop -> On, checked to turn
-                it off, then On -> Off).
+  H  buttons    Select Measure > Mask > Teach. Verify AUTO leaves the mask
+                intact. Choose Position under MOVE and check RIGHT moves
+                the trigger only. Choose Mask tolerance and check the same
+                arrows now change tolerance only. Verify Stop on fail, OK
+                to release, Continue and Clear through the menu.
 
 Usage:  python3 scripts/mask_bench.py [--scope /dev/ttyACM0] [--jds /dev/ttyUSB0]
 Writes a log next to the other EXP captures when --log is given.
@@ -235,18 +223,8 @@ def main():
 
     # H -- the same controls from the buttons
     sc.cmd("mask clear"); sc.cmd("mask stop off"); sc.cmd("mask tol 8 2")
-    # With the bar on auto-hide, the first softkey press only shows it.
-    bar = sc.cmd("ui softkeys")
-    bar = "auto" if "Auto-hide" in bar else "off" if "Off" in bar else "always"
-    sc.cmd("ui softkeys always")
-    sc.scope_main_bar()                              # MOVE is "Arrows" only there
-    for _ in range(4):                               # normalise the MOVE stage
-        if status(sc)["focus"] == "vdiv":
-            break
-        sc.cmd("btn move")
-    sc.cmd("btn select"); time.sleep(0.3)           # Measure >
-    sc.cmd("btn select")                             # Mask: Off -> Teach
-    sc.scope_main_bar()
+    sc.pick_scope("move", 0)
+    sc.pick_scope("select", 1, 0)
     t0 = time.time()
     s = status(sc)
     while s["state"] != "READY" and time.time() - t0 < 15:
@@ -258,14 +236,14 @@ def main():
     sc.cmd("btn auto"); time.sleep(0.5)
     auto_free = status(sc)["state"] == "READY"
     msg.append("auto leaves the mask %s" % auto_free)
-    sc.cmd("btn move 2")                            # vdiv -> trig -> position
+    sc.pick_scope("move", 2)
     s = status(sc); x0 = hpos(sc)
     sc.cmd("btn right")
     s2 = status(sc); x1 = hpos(sc)
     ctl = s["focus"] == "position" and x1 == (x0 or 0) + 16 and s2["tol"] == (8, 2)
     msg.append("position: col %s->%s tol %s" % (x0, x1, s2["tol"]))
     sc.cmd("btn left")                               # put the column back
-    sc.cmd("btn move")
+    sc.pick_scope("move", 3)
     s = status(sc)
     sc.cmd("btn up 2"); sc.cmd("btn right")
     s2 = status(sc); x2 = hpos(sc)
@@ -285,18 +263,16 @@ def main():
     sc.cmd("btn ok"); time.sleep(0.5)
     released = not status(sc)["hold"]
     msg.append("ok: held %s released %s" % (held, released))
-    sc.cmd("btn select"); time.sleep(0.3)           # Measure >
-    sc.cmd("btn select")                             # Mask: Stop -> On
+    sc.pick_scope("select", 1, 3)
     stop_off = not status(sc)["stop"]
     msg.append("mask key: stop off %s" % stop_off)
-    sc.cmd("btn select")                             # Mask: On -> Off (clear)
+    sc.pick_scope("select", 1, 4)
     sc.scope_main_bar()
     s = status(sc)
     msg.append("measure/mask->%s focus %s" % (s["state"], s["focus"]))
     h_ok = h_ok and auto_free and ctl and msk and stop_on and held and released and stop_off and \
         s["state"] == "EMPTY" and s["focus"] != "mask"
     sc.cmd("mask stop off"); sc.cmd("mask tol 8 2")
-    sc.cmd("ui softkeys " + bar)
     results.append(line("H buttons", h_ok, "; ".join(msg)))
 
     results.append(line("G health", missed_ok, "missed commits 0 throughout" if missed_ok

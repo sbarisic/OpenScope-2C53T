@@ -307,7 +307,7 @@ void draw_settings_screen(void)
         static stream_view_t prev;
         static uint32_t last;
         uint32_t now=xTaskGetTickCount();
-        bool fresh=!stream_valid || now-last>500 || v.mode!=prev.mode;
+        bool fresh=!stream_valid || now-last>500 || v.mode!=prev.mode || stream_exit_delayed();
         stream_valid=true;
         last=now;
         if (!fresh && v.source==prev.source && v.range==prev.range &&
@@ -319,7 +319,7 @@ void draw_settings_screen(void)
 #endif
             lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-32,th->background);
         font_draw_string_center(160,28,"USB STREAMING",th->text_primary,th->background,&font_large);
-        const char *status=v.mode==STR_LIVE?"Connected":v.mode==STR_ERROR?"Stream error":"Waiting for PC";
+        const char *status=stream_exit_delayed()?"Still stopping - waiting for FPGA":v.mode==STR_LIVE?"Connected":v.mode==STR_ERROR?"Stream error":"Waiting for PC";
         font_draw_string_center(160,65,status,th->text_primary,th->background,&font_small);
         if (v.mode==STR_LIVE) {
             if (v.source)
@@ -333,7 +333,7 @@ void draw_settings_screen(void)
 #endif
         snprintf(line,sizeof line,"Lost samples %lu   Faults %lu",(unsigned long)v.drops,(unsigned long)v.faults);
         font_draw_string_center(160,130,line,th->text_primary,th->background,&font_small);
-        font_draw_string_center(160,190,"[ OK ]  Stop and return",th->text_primary,th->background,&font_small);
+        font_draw_string_center(160,190,"[ OK ]  Stop and select mode",th->text_primary,th->background,&font_small);
         return;
     }
 #endif

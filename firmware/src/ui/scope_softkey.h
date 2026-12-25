@@ -1,24 +1,4 @@
-/*
- * Scope softkeys -- softkey UI P2 (docs/specs/platform/softkey-ui.md).
- *
- * The four buttons under the screen (MOVE, SELECT, TRIGGER, PRM) do what the
- * bar above them says. In the time view:
- *
- *   Arrows   what UP/DOWN/LEFT/RIGHT adjust: V/div+time, trigger level,
- *            position, mask tolerance (the old MOVE cycle)
- *   Measure  opens Cursors / Mask / Stop-on-fail
- *   Trigger  opens Mode / Edge / Level (press = 50%); arrows set the level
- *   View     Time -> FFT -> Split -> Waterfall -> X-Y
- *
- * CH1/CH2: off -> on, selected, its menu (Coupling / Probe) open; on -> its
- * menu; pressed again with its menu open -> off. Inside any menu the
- * rightmost key is "< Back".
- *
- * This module owns the menu state and the tables. The actions that touch
- * hardware or the mask mailbox live in input_handler.c (scope_key_* below),
- * which already has the helpers; keeping them out of here lets a host test
- * link the tables against stubs and check the label-has-a-handler rule.
- */
+/* Scope bar labels and openers. instrument_menu owns all popup state. */
 #ifndef SCOPE_SOFTKEY_H
 #define SCOPE_SOFTKEY_H
 
@@ -27,16 +7,6 @@
 #include <stdint.h>
 #include "softkey.h"
 
-typedef enum {
-    SCOPE_MENU_MAIN = 0,
-    SCOPE_MENU_TRIGGER,
-    SCOPE_MENU_MEASURE,
-    SCOPE_MENU_CHANNEL,     /* the channel in active_channel */
-    SCOPE_MENU_COUNT
-} scope_menu_t;
-
-scope_menu_t         scope_menu_get(void);
-void                 scope_menu_reset(void);       /* back to the main bar, arrows to V/div */
 const softkey_bar_t *scope_softkey_bar(void);      /* the bar for the current view and menu */
 bool                 scope_softkey_press(int8_t slot);
 /* The bar's hold time ran out (scope_layout.h): close the menu and give the
@@ -45,30 +15,5 @@ void                 scope_softkeys_timeout(void);
 void                 scope_softkeys_draw(void);
 uint32_t             scope_softkeys_epoch(void);
 
-/* The CH1/CH2 button (ch = 0 or 1). Writes the popup text into pb. */
-void scope_channel_key(uint8_t ch, char *pb, size_t n);
-/* Input task hook for an enable change. Selecting a menu leaves the route alone. */
-void scope_key_apply_channels(uint8_t mask);
-
-/* Every bar this module can show, for the host test (NULL-terminated). */
 const softkey_bar_t *const *scope_softkey_all_bars(void);
-
-/* ── Actions, implemented in input_handler.c. Each shows its own popup. ── */
-void    scope_key_arrows(void);      /* cycle what the arrows adjust */
-void    scope_key_coupling(void);    /* active channel: DC <-> AC on the relay */
-void    scope_key_probe(void);       /* active channel: 1X <-> 10X */
-void    scope_key_acquire(void);     /* both channels: Normal -> Peak detect -> Average */
-void    scope_key_trig_mode(void);   /* Auto -> Normal -> Single */
-void    scope_key_trig_slope(void);  /* CH1 ^ -> CH1 v -> CH2 ^ -> CH2 v (source + edge) */
-void    scope_key_trig_50(void);     /* level to the middle of the CH1 record */
-void    scope_key_cursors(void);     /* Off -> Time -> Volt -> Both */
-void    scope_key_mask(void);        /* teach / cancel / clear */
-void    scope_key_readout(void);     /* measurement strip preset: Basic -> Levels -> Timing -> DC Levels (stream) */
-void    scope_key_view(void);        /* next view */
-void    scope_key_fft_window(void);  /* next FFT window */
-bool    scope_key_acq_supported(void);   /* this build's FPGA has the modes below */
-uint8_t scope_key_acq_mode(void);        /* the setting: 0 normal, 1 peak detect, 2 average */
-uint8_t scope_key_acq_active(void);      /* what the FPGA was told (the wire) */
-int32_t scope_key_trig_q4(void);     /* level in force, 1/16 ADC codes (the wire, not the setter) */
-
-#endif /* SCOPE_SOFTKEY_H */
+#endif
