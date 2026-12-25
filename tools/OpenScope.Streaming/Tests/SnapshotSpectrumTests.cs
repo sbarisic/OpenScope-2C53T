@@ -8,6 +8,39 @@ public class SnapshotSpectrumTests
         new(1,0,rate,0,false,data) { Ordered=true };
 
     [Theory]
+    [InlineData(256)]
+    [InlineData(257)]
+    [InlineData(1023)]
+    [InlineData(2046)]
+    public void RealTransformMatchesDirectDftIncludingNyquist(int length)
+    {
+        byte[] data=new byte[length];
+        new Random(73).NextBytes(data);
+        var analyzer=new SnapshotSpectrum();
+        analyzer.Analyze(Frame(data));
+        var window=Enumerable.Range(0,length)
+            .Select(i=>0.5-0.5*Math.Cos(Math.Tau*i/(length-1))).ToArray();
+        double gain=window.Sum();
+        double mean=data.Select((value,i)=>value*window[i]).Sum()/gain;
+        int n=(int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)length*4);
+        Assert.Equal(n/2+1,analyzer.Levels.Length);
+        foreach (int k in new[]{0,1,7,n/4-1,n/4,n/4+1,n/2-1,n/2})
+        {
+            double re=0, im=0;
+            for (int i=0;i<length;i++)
+            {
+                double x=(data[i]-mean)*window[i];
+                double angle=Math.Tau*k*i/n;
+                re+=x*Math.Cos(angle);
+                im-=x*Math.Sin(angle);
+            }
+            double scale=(k==0 || k==n/2 ? 1 : 2)/(127.5*gain);
+            double db=10*Math.Log10(Math.Max(1e-16,(re*re+im*im)*scale*scale));
+            Assert.InRange(Math.Abs(analyzer.Levels[k]-db),0,1e-7);
+        }
+    }
+
+    [Theory]
     [InlineData(2046,250000000,40000000)]
     [InlineData(1023,125000000,26666667)]
     [InlineData(1024,500000,1000)]

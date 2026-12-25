@@ -95,15 +95,20 @@ public sealed class SnapshotSpectrum
     void TransformRecord(ReadOnlySpan<byte> data,double rate,int zoom,double centerHz)
     {
         if (window.Length!=data.Length) Prepare(data.Length);
-        int n=bins.Length;
+        int n=2*(bins.Length-1);
         Band=SpectrumBand.Create(rate,n/2,zoom,centerHz);
         count=0;
         double mean=0;
         for (int i=0;i<data.Length;i++) mean+=data[i]*window[i];
         mean/=gain;
-        for (int i=0;i<data.Length;i++) bins[i]=(data[i]-mean)*window[i];
-        Array.Clear(bins,data.Length,n-data.Length);
-        Transform();
+        // Real ADC input: transform even and odd samples together in a
+        // half-length complex FFT, retaining the original zero padding.
+        int pairs=data.Length/2;
+        for (int i=0;i<pairs;i++)
+            bins[i]=new((data[2*i]-mean)*window[2*i],(data[2*i+1]-mean)*window[2*i+1]);
+        if ((data.Length&1)!=0) bins[pairs++]=new((data[^1]-mean)*window[^1],0);
+        Array.Clear(bins,pairs,n/2-pairs);
+        TransformReal();
 
         // A sine spanning 255 codes peak to peak is 0 dBFS. DC and
         // Nyquist have no negative-frequency partner to fold in.
@@ -141,7 +146,7 @@ public sealed class SnapshotSpectrum
     void Prepare(int samples)
     {
         int n=FftLength(samples);
-        bins=new Complex[n];
+        bins=new Complex[n/2+1];
         roots=new Complex[n/2];
         levels=new double[n/2+1];
         window=new double[samples];
@@ -155,9 +160,9 @@ public sealed class SnapshotSpectrum
             roots[i]=Complex.FromPolarCoordinates(1,-Math.Tau*i/n);
     }
 
-    void Transform()
+    void TransformReal()
     {
-        int n=bins.Length;
+        int n=bins.Length-1; // reserve the last element for Nyquist
         for (int i=1,j=0;i<n;i++)
         {
             int bit=n>>1;
@@ -167,7 +172,7 @@ public sealed class SnapshotSpectrum
         }
         for (int width=2;width<=n;width*=2)
         {
-            int half=width/2, step=n/width;
+            int half=width/2, step=2*n/width;
             for (int i=0;i<n;i+=width)
                 for (int k=0;k<half;k++)
                 {
@@ -175,6 +180,22 @@ public sealed class SnapshotSpectrum
                     bins[i+k]=u+v;
                     bins[i+k+half]=u-v;
                 }
+        }
+
+        // Z[k] = E[k] + i O[k]. Pair it with conj(Z[n-k]) to separate
+        // the even and odd transforms, then apply the full-length roots.
+        var dc=bins[0];
+        bins[0]=dc.Real+dc.Imaginary;
+        bins[n]=dc.Real-dc.Imaginary;
+        bins[n/2]=Complex.Conjugate(bins[n/2]);
+        for (int k=1;k<n/2;k++)
+        {
+            Complex z=bins[k], mirror=Complex.Conjugate(bins[n-k]);
+            Complex even=(z+mirror)*0.5;
+            Complex diff=z-mirror;
+            Complex odd=new Complex(diff.Imaginary*0.5,-diff.Real*0.5)*roots[k];
+            bins[k]=even+odd;
+            bins[n-k]=Complex.Conjugate(even-odd);
         }
     }
 }
