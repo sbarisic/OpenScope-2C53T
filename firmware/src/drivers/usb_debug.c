@@ -3066,8 +3066,14 @@ static void cmd_fpga_scope_coupling(const char *args)
 #ifdef FPGA_WATERFALL
 static void cmd_fpga_counter(const char *args)
 {
-    (void)args;
     edge_reading_t r=fpga_edge_reading();
+    while (*args==' ') args++;
+    if (!strcmp(args,"avg")) {
+        usb_debug_printf("CH1 valid=%u seq=%u level=%u gates=%u edges=%lu gate_ns=41943040 avg_hz=%lu\r\n",
+                         r.valid,r.seq,r.level,r.valid?r.gates:0,
+                         (unsigned long)(r.valid?r.sum:0),(unsigned long)edge_average_hz(&r));
+        return;
+    }
     usb_debug_printf("CH1 valid=%u seq=%u level=%u edges=%lu gate_ns=41943040 hz=%lu\r\n",
                      r.valid,r.seq,r.level,(unsigned long)(r.valid?r.edges:0),
                      (unsigned long)(r.valid?edge_counter_hz(r.edges):0));
@@ -8883,7 +8889,7 @@ static const shell_cmd_t shell_cmds[] = {
           "mask dump                       Bounds per column (bench scripts)\r\n"),
 #ifdef FPGA_WATERFALL
     CMD_A("fpga counter", cmd_fpga_counter, 0,
-          "fpga counter                  CH1 gated rising crossings at trigger level\r\n"),
+          "fpga counter [avg]            CH1 rising crossings, latest gate or rolling mean\r\n"),
 #endif
     CMD_A("fpga edgefilter", cmd_fpga_edgefilter, 0,
           "fpga edgefilter [on|off]        MCU trigger edge filter: keep Rising/Falling records (default on)\r\n"),

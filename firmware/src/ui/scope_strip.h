@@ -71,7 +71,7 @@ typedef struct {
 typedef struct {
     scope_strip_cell_t cells[2][SCOPE_STRIP_CELLS+1];
     const theme_t *theme[2];
-    uint8_t count[2];
+    uint8_t count[2], preset[2];
 } scope_strip_cache_t;
 void scope_strip_cache_use(scope_strip_cache_t *cache);
 #endif
@@ -108,6 +108,7 @@ void scope_strip_cells(uint8_t preset, const scope_strip_input_t *in,
 void scope_strip_dc_cells(const scope_strip_input_t *in,
                           scope_strip_cell_t out[SCOPE_DC_CELLS]);
 uint16_t scope_strip_dc_width(unsigned i);
+uint16_t scope_strip_counter_width(unsigned i);
 #endif
 
 /* True if a label and value fit one cell in font_small with the padding

@@ -46,12 +46,24 @@ static void check_dc(void)
     expect(scope_strip_preset_name(scope_strip_preset_get()), "Counter", "preset");
     scope_strip_cells(SCOPE_STRIP_COUNTER,&in,c);
     for (unsigned i=0;i<4;i++) expect(c[i].value,"--","inactive counter");
-    in.counter=(edge_reading_t){.valid=true,.level=148,.edges=1677755};
+    in.counter=(edge_reading_t){.valid=true,.level=148,.edges=1677755,.sum=1677755,.gates=1};
     scope_strip_cells(SCOPE_STRIP_COUNTER,&in,c);
     expect(c[0].value,"40000796","CH1 gated frequency");
     expect(c[1].value,"1677755","CH1 gated total");
     expect(c[2].value,"148","CH1 threshold");
-    for (unsigned i=0;i<4;i++) CHECK(scope_strip_cell_fits(&c[i]),"counter %s %s",c[i].label,c[i].value);
+    expect(c[3].value,"40000796","CH1 one-gate average");
+    unsigned span=SCOPE_STRIP_CELL_X0;
+    for (unsigned i=0;i<4;i++) {
+        unsigned w=font_string_width(c[i].label,&font_small)+
+                   font_string_width(c[i].value,&font_small)+7;
+        CHECK(w<=scope_strip_counter_width(i),"counter %s %s needs %u px",c[i].label,c[i].value,w);
+        span+=scope_strip_counter_width(i);
+    }
+    CHECK(span==LCD_WIDTH,"counter row width %u",span);
+    in.counter=(edge_reading_t){.valid=true,.level=148,.edges=3,.sum=50,.gates=24};
+    scope_strip_cells(SCOPE_STRIP_COUNTER,&in,c);
+    expect(c[0].value,"72","CH1 latest");
+    expect(c[3].value,"50","CH1 rolling Hz");
     in.counter.edges=0;
     scope_strip_cells(SCOPE_STRIP_COUNTER,&in,c);
     expect(c[0].value,"0","no edges");

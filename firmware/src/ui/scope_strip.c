@@ -213,6 +213,16 @@ static void edge(scope_strip_cell_t *c, const char *label, bool ok, float smp,
     }
 }
 
+#ifdef CH1_STREAM
+/* Leave room for full eight-digit Hz readings in the first and last
+ * cells. The threshold is always a three-digit code or shorter. */
+uint16_t scope_strip_counter_width(unsigned i)
+{
+    static const uint8_t width[]={84,72,60,92};
+    return width[i];
+}
+#endif
+
 void scope_strip_cells(uint8_t preset, const scope_strip_input_t *in,
                        scope_strip_cell_t out[SCOPE_STRIP_CELLS])
 {
@@ -223,13 +233,13 @@ void scope_strip_cells(uint8_t preset, const scope_strip_input_t *in,
         na(out,"Hz");
         na(out+1,"N");
         na(out+2,"Lvl");
-        na(out+3,"Gate");
+        na(out+3,"Avg");
         if (r->valid) {
             for (unsigned i=0;i<4;i++) out[i].tone=SCOPE_STRIP_TONE_VALUE;
             snprintf(out[0].value,SCOPE_STRIP_TXT,"%lu",(unsigned long)edge_counter_hz(r->edges));
             snprintf(out[1].value,SCOPE_STRIP_TXT,"%lu",(unsigned long)r->edges);
             snprintf(out[2].value,SCOPE_STRIP_TXT,"%u",r->level);
-            snprintf(out[3].value,SCOPE_STRIP_TXT,"41.94ms");
+            snprintf(out[3].value,SCOPE_STRIP_TXT,"%lu",(unsigned long)edge_average_hz(r));
         }
         return;
     }
@@ -385,10 +395,12 @@ void scope_strip_draw_row(uint8_t ch, const scope_strip_input_t *in,
         scope_strip_cells(preset, in, c);
     }
 #ifdef DISPLAY_PIPELINE
-    bool patch=cache && cache->theme[ch]==th && cache->count[ch]==cells;
+    bool patch=cache && cache->theme[ch]==th && cache->count[ch]==cells &&
+               cache->preset[ch]==g_preset;
     if (cache) {
         cache->theme[ch]=th;
         cache->count[ch]=cells;
+        cache->preset[ch]=g_preset;
     }
 #endif
     const uint16_t pad = compact ? 2 : CELL_PAD_R;
@@ -397,6 +409,7 @@ void scope_strip_draw_row(uint8_t ch, const scope_strip_input_t *in,
         uint16_t width = SCOPE_STRIP_CELL_W;
 #ifdef CH1_STREAM
         if (compact) width = scope_strip_dc_width(i);
+        else if (!ch && g_preset==SCOPE_STRIP_COUNTER) width = scope_strip_counter_width(i);
 #endif
 #ifdef DISPLAY_PIPELINE
         if (cache) {

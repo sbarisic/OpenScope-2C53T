@@ -91,7 +91,8 @@ bool scope_readout_due(void)
     if (preset==SCOPE_STRIP_COUNTER && ss->running) {
         edge_reading_t r=fpga_edge_reading();
         if (visible && (r.valid!=displayed_counter.valid ||
-                        (r.valid && (r.edges!=displayed_counter.edges || r.level!=displayed_counter.level))))
+                        (r.valid && (r.edges!=displayed_counter.edges || r.level!=displayed_counter.level ||
+                                     r.gates!=displayed_counter.gates || r.sum!=displayed_counter.sum))))
             timing_changed=true;
         displayed_counter=r;
     }

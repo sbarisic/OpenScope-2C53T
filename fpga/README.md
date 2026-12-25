@@ -134,7 +134,10 @@ crossings. This is a threshold counter, independent of the FFT estimator.
 
 Read `fpga counter` over the instrument shell. One gate is 2^20 ticks at
 nominal 25 MHz, or 41.94304 ms. One count corresponds to about 23.84 Hz.
-Absolute accuracy also depends on the oscillator. Diagnostic opcode 0E
+The MCU also reports a [rolling average](../docs/design/ch1_streaming.md#fast-ch1-and-the-frequency-counter)
+with `fpga counter avg`. This uses the same physical gates and does not
+change FPGA timing. Absolute accuracy also depends on the oscillator.
+Diagnostic opcode 0E
 returns C1 at offset 30, identical stamps at 20 and 31, and a big-endian
 24-bit running total at 21–23. The low seven stamp bits increment each
 gate. Bit 7 means the fast clock was enabled and the comparator bucket

@@ -203,13 +203,37 @@ replay of the embedded code. Results vary with board and range. See the
 [measurement procedure](ch1_response.md) to check another instrument.
 
 For an independent edge count choose **SELECT → Readout → Counter**.
-Place the trigger threshold between the two states. On CH1 the row
-shows rounded Hz, rising edge count N, the raw trigger code Lvl and
-the gate duration. CH2 retains relative Levels. Dashes mean no valid gate.
-A valid zero means the signal did not cross both sides of the threshold.
+Place the trigger threshold between the two states. **Hz** and **N** show
+the rounded frequency and rising edge count for the last 41.94304 ms
+gate. **Lvl** is the raw trigger code. **Avg** shows Hz over up to 24
+consecutive gates (1.007 s). CH2 retains relative Levels. Dashes mean
+no valid gate. Zero edges means no qualifying crossing in that gate.
+
+On a steady tone, consecutive counts normally differ by at most one.
+The rolling window restarts if the spread exceeds one count, a gate
+is lost or the scope changes the acquisition settings. A small step
+can take a second to settle. Use **Hz** to follow immediate changes.
+A full window gives about 0.99 Hz per count. Oscillator error and
+extra crossings from ringing still affect accuracy.
+
+With an ESP32 square wave on CH1 through a 10× probe, the following
+readings were observed after the window filled on one unit.
+All values are in Hz. The ESP32 and scope have independent clocks.
+
+| ESP32 setting | Latest gate | Avg |
+|---:|---:|---:|
+| 50 | 48–72 | 50–51 |
+| 100 | 95–119 | 99–100 |
+| 1,000 | 978–1,001 | 999–1,000 |
+| 10,000 | 9,990–10,014 | 10,000–10,001 |
+| 1,000,000 | 999,999–1,000,023 | 1,000,020–1,000,021 |
+| 8,000,000 | 8,000,159–8,000,183 | 8,000,161–8,000,162 |
+
 See the [FPGA counter description](../../fpga/README.md#gated-ch1-edge-counter)
 for the available timebases and accuracy limits. The shell reports
-`fpga counter` independently of the visible preset. The `ui present`
+`fpga counter` independently of the visible preset. Use `fpga counter avg`
+for the window size (`gates`), total `edges` and rounded `avg_hz`.
+In both replies `gate_ns` refers to one gate. The `ui present`
 diagnostics include cumulative paired frames and the most recent timing
 and spectrum sample rates and peak estimates since reset.
 
