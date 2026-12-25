@@ -48,6 +48,39 @@ use the whole record, even when zoomed. A blank frequency means the record
 did not yield a stable estimate. These records have gaps. Choose **Analog
 input** in USB Streaming for continuous recording and audio.
 
+### Offline IQ and AM/FM preview
+
+The optional [CH1 receiver](../../scripts/ch1_sdr.py) reads an analog
+USB Streaming recording. Keep the matching `.u8` and `.jsonl` together.
+It checks the whole index and refuses missing samples, interrupted files
+and synthetic sources. Independent scope snapshots have no continuous
+phase reference. The receiver cannot join them into a radio recording.
+
+From the repository root, for a 100 kHz carrier with 5 kHz of baseband
+on each side and a sample rate above 210.4 kS/s, run
+
+```sh
+python -m pip install numpy scipy
+python scripts/ch1_sdr.py capture.u8 100000 --search 200 --cutoff 5000 --iq baseband.npy --mode am --wav preview.wav
+```
+
+By default the preview covers three seconds. Use `--seconds` for up to
+60 seconds and `--mode fm` for narrowband FM. Use a new output name
+each time. Search is optional and locks once to the strongest nearby
+spectral line. Leave it off for a suppressed carrier or a modulated
+signal whose sidebands can exceed its carrier. The mixer preserves
+phase across processing blocks. Complex64 IQ is at 48 kS/s in ADC counts.
+WAV is DC-filtered, normalized mono at 48 kHz. Normalization can make
+the noise of an unmodulated carrier quite loud.
+
+The FPGA averages D successive ADC conversions before transmission.
+Keep the signal and sidebands below half the selected sample rate.
+The averaging filter alone cannot prevent aliasing. For example, a 1 MHz
+input recorded at 1.5625 MS/s showed a line near 562.48 kHz. A 500 kHz
+square wave at 2.0833 MS/s produced a line near 500.010 kHz. These
+bench checks used an ESP32 on CH1 through a 10× probe. AM and FM
+recovery were tested separately with synthetic modulation.
+
 ### Recording independent scope captures
 
 Click **Record captures** while connected to a scope source. Choose a new
@@ -714,6 +747,29 @@ at D=3, with no FPGA drops. A replay of 11,289,088 recorded codes through
 the C packer and Windows decoder reproduced every byte. This check covers
 transport and decoding. Neither an open input nor an FPGA test waveform
 establishes analog bandwidth or externally driven signal performance.
+
+### Driven CH1 transport measurements
+
+Short tests with GPIO18 square waves, a 10× probe, range index 4,
+DC coupling and the dual-image build gave the results below. The
+combined runs recorded raw samples, rendered the Windows trace and ran
+audio with the volume muted. Every listed recording passed the index
+and sample count check, with zero missing samples and no audio underruns.
+These are examples of input-dependent throughput, not automatic rate
+qualifications. DATA bytes include framing.
+
+| Input | D | MS/s | Recorded samples | DATA bytes/sample |
+|---|---:|---:|---:|---:|
+| 10 kHz | 3 | 4.167 | 20,954,112 | 0.221 |
+| 100 kHz | 5 | 2.500 | 7,542,784 | 0.402 |
+| 1 MHz | 8 | 1.563 | 4,744,704 | 0.409 |
+
+The last row tests transport above Nyquist. For a 1 MHz signal, D=6
+(2.0833 MS/s) passed a separate three-second receive-only test, with
+little margin below Nyquist. In other receive-only runs the MCU queue
+dropped samples at D=2, 4 and 5 for 10 kHz, 100 kHz and 1 MHz respectively.
+The FPGA reported no source losses during those runs. At 10 kHz, changing
+duty to 10% or 90% also passed at D=5.
 
 ### ADC input timing
 
