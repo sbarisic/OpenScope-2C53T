@@ -43,8 +43,8 @@ testbenches beside the build and leaves no bitstream if one fails.
 The pinned build produced these SHA-256 checksums for the two ASCII files.
 
 ```
-c79c28f0296bc61c1321f7a6170f6fd25e6cc0dcfa96f19f9070c8dba19f0714  out/scope.fs
-e0fccd85e620fb12abdc455d8050a11debfb620033b7ebfaa4fa2732b1d77133  out/streaming.fs
+a08ded67002d62b2d384e3baa29464326dde7e6efbb3f17080f77bb2b7659d82  out/scope.fs
+491f0952cd1e614d0c51c5c3360d6e060a671a19086d65e149d5df9c28345bf1  out/streaming.fs
 ```
 
 For integrated USB streaming, run `make -C ../firmware guest-stream`
@@ -105,6 +105,14 @@ reads a complete 520-byte bank. Bytes 1–3 are C3 31 D3, 4–5 hold the
 little-endian sequence number, and bit 0 of byte 6 flags ADC clipping.
 Bytes 8–519 contain 4,096 decisions, earliest first in the MSB. A short read
 leaves the bank pending. The ordinary stream still uses 30 01 or 30 03.
+
+The instrument image also accepts `30 81` for Waterfall. Use the plain
+slow recorder with timebase 0E through 14 and issue `30 00` before
+changing owners. This path uses the same bank tags and release handshake
+as CAN. Each 512-byte body contains 256 simultaneous CH1, CH2 byte pairs
+in time order. The sample divider runs across bank boundaries, independent
+of the trigger. A partial read retains the same bank. A missed bank advances
+the tag, allowing firmware to rebuild a contiguous FFT window.
 
 Opcodes `04` and `05` read the two channels. With averaging on, `14` and `15` read
 the fractions of those samples, in 1/256 counts; read them before the `05`, which

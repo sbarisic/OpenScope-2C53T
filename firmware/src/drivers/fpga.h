@@ -806,6 +806,10 @@ uint32_t fpga_acq_frame_tick(uint32_t gen);
 uint8_t fpga_acq_frame_rate(void);
 #if defined(CH1_STREAM) && !defined(EMULATOR_BUILD)
 #define FPGA_FAST_SNAPSHOTS 1
+#if defined(FPGA_HW_EDGE_SELECT) && FPGA_HW_EDGE_SELECT
+#define FPGA_WATERFALL 1
+bool fpga_acq_waterfall(void);
+#endif
 uint8_t fpga_acq_frame_range(uint8_t channel);
 bool fpga_acq_snapshot_request(bool pair);
 #endif

@@ -65,7 +65,7 @@ static struct {
     uint8_t rate;
     int32_t anchor,q4;
     uint8_t source;
-    bool averaged,peak,ordered,anchored;
+    bool averaged,peak,ordered,anchored,waterfall;
 } screen;
 
 uint32_t display_capture_id(void) { return screen.id; }
@@ -87,6 +87,9 @@ bool display_snapshot(void)
         __DMB();
         for (unsigned j=0;j<8;j++) screen.ticks[j]=fpga_acq_frame_tick(gen-2*j);
         screen.rate=fpga_acq_frame_rate();
+#ifdef FPGA_WATERFALL
+        screen.waterfall=fpga_acq_waterfall();
+#endif
         screen.source=fpga_acq_trig_source_get();
         screen.q4=fpga_acq_trig_q4_get();
         screen.ordered=fpga_acq_record_time_ordered();
@@ -99,7 +102,7 @@ bool display_snapshot(void)
             screen.averaged=fr!=NULL;
             if (fr) memcpy(screen.frac[ch],(const void *)fr,FPGA_ADC_BUF_SIZE);
         }
-        screen.anchored=screen.ordered && fpga_acq_trig_index(screen.sample[screen.source&1],
+        screen.anchored=!screen.waterfall && screen.ordered && fpga_acq_trig_index(screen.sample[screen.source&1],
             scope_state_get()->trigger.edge==TRIG_RISING,&screen.anchor);
         __DMB();
         if (gen==fpga_acq_frame_generation() && fpga_data_ready()) {
@@ -3035,6 +3038,11 @@ static fft_src_t fft_prepare_input(int16_t *sbuf, uint16_t *n_out,
         uint16_t n = 0;
         for (int attempt = 0; attempt < 3; attempt++) {
             uint32_t g0 = view_gen();
+#ifdef FPGA_WATERFALL
+            if (screen.waterfall)
+                n=fft_live_contiguous((const uint8_t *)b,FPGA_ADC_BUF_SIZE,sbuf,FPGA_ADC_BUF_SIZE);
+            else
+#endif
             n = fft_live_prepare((const uint8_t *)b, FPGA_ADC_BUF_SIZE,
                                  sbuf, FPGA_ADC_BUF_SIZE);
             fft_live_add_frac(sbuf, (const int8_t *)view_frac(b), n);
@@ -3697,9 +3705,9 @@ void draw_waterfall_screen(void)
     for (unsigned i=0;i<w->count && y<height;i++) {
         unsigned idx=(w->head+WF_N-i)%WF_N;
         const wf_interval_t *r=&w->row[idx];
-        /* Grow the active row one base interval at a time. Even at 8x
-         * grouping this keeps the oldest edge within one interval. */
-        unsigned end=(w->base+1-r->end+r->height)*height/WF_N;
+        /* Shift in pixel steps on the running clock, independently of
+         * how many spectra were merged into this interval. */
+        unsigned end=wf_row_end(w,r,height);
         if (end>height) end=height;
         if (!full && !sw->scroll && i && y>=2u+font_small.height) break;
         unsigned old=sw->shown[y];

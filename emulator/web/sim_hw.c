@@ -326,6 +326,7 @@ int  health_register(const char *name, TaskHandle_t h)
 }
 void health_checkin(int slot)      { (void)slot; }
 void health_check(void)            {}
+void health_sample_stacks(void)    {}
 int  health_get_count(void)        { return nhealth; }
 bool health_is_stalled(int slot)   { (void)slot; return false; }
 const task_health_t *health_get_tasks(void) { return health; }

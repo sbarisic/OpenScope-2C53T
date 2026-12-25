@@ -841,8 +841,12 @@ $(BUILD_DIR)/test_power_boot: tests/test_power_boot.c src/drivers/power.c src/dr
 test-power-boot: $(BUILD_DIR)/test_power_boot
 	$<
 
-.PHONY: test-spectrum-history test-fft
-test-spectrum-history: | $(BUILD_DIR)
+.PHONY: test-spectrum-history test-fft test-waterfall
+test-waterfall: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/ui tests/test_waterfall_capture.c src/ui/spectrum_history.c src/dsp/fft_live.c -o $(BUILD_DIR)/test_waterfall
+	$(BUILD_DIR)/test_waterfall
+
+test-spectrum-history: test-waterfall | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/ui tests/test_spectrum_history.c src/ui/spectrum_history.c -o $(BUILD_DIR)/test_spectrum_history
 	$(BUILD_DIR)/test_spectrum_history
 

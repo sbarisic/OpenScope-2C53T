@@ -32,6 +32,10 @@
 uint16_t fft_live_prepare(const uint8_t *rec, uint16_t n,
                           int16_t *out, uint16_t out_cap);
 
+/* Tagged Waterfall hops do not have the 04/05 record-head defect. */
+uint16_t fft_live_contiguous(const uint8_t *rec, uint16_t count,
+                             int16_t *out, uint16_t out_cap);
+
 /* Add an averaged record's fractions (dsp/avg_sample.h) to what
  * fft_live_prepare() wrote, and take out the DC again. frac is the record's,
  * from its first sample; NULL: no-op. */

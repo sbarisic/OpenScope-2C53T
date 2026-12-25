@@ -42,6 +42,49 @@ DMA2 channel 1 sends eligible RGB565 runs of 56 to 320 contiguous pixels. In mix
 
 Acquisition keeps running in its own task. Established AUTO free run at 1.25 MS/s or faster uses a 12 ms minimum wait for ordinary record lengths. The original slow-trigger grace period and explicit wait overrides take precedence. When PC0 stays low across eight unstrobing pairs, the scope task repeats the FPGA's bank-release command. The releases counter records these retries. The screen copies one even generation of both channels and the averaging fractions, retries on a concurrent publication and defers the update on failure. History uses separate producer and consumer banks in the shared pool. The persistence allocation now totals 71,680 bytes, including 2,560 bytes of word-aligned damage flags, released when leaving the time view. Changing view also invalidates the incremental trace cache. FFT reuses a result only for the same record, configuration and pool ownership. Waterfall history stays circular. The settings list uses `present_rows` with a page identity, scroll offset and selection. A future launcher can reuse this invalidation rule and `present_clip`.
 
+### Waterfall acquisition
+
+Select **View → Waterfall**, **Auto** trigger and **Normal** acquisition.
+From 500 S/s through 50 kS/s the instrument FPGA sends a continuous
+sequence of tagged blocks. Each holds 256 simultaneous samples per
+channel. Four consecutive blocks prime the first spectrum. Each later
+block replaces the oldest 256 samples in the 1,024-sample window.
+At 5 kS/s that is a 204.8 ms window and a 51.2 ms hop. A new FFT
+can be computed 19.53 times per second while preserving the original
+observation time. USB Streaming remains a separate mode.
+
+Waterfall in Auto ignores trigger polarity. Normal and Single trigger
+modes retain their trigger requirements. Faster timebases and averaging
+use the ordinary recorder. At high rates the display can analyze a subset
+of published windows. Pixels scroll with elapsed time even between FFTs.
+The initial interval height accounts for the hop and selected span.
+STOP freezes the history. Resuming, changing the range, changing coupling
+or changing the timebase starts a fresh window. After a missing bank the
+receiver waits for four consecutive banks so the FFT never spans a gap.
+
+Use `ui present` to compare `wf_banks`, `wf_windows`, `wf_lost` (missing
+bank tags) and `wf_resets` (read error or stalled producer) against
+`fft_n` and `rows`. A row can contain peak values from several FFTs.
+
+#### Bench results on one 2C53T
+
+With CH1 enabled, Auto trigger, normal acquisition, a 2 s span and
+6.40 ms/div (5 kS/s), the earlier build analyzed 18 spectra in 5.006 s.
+After switching to USB Streaming and back, the new build analyzed all
+119 windows in 6.063 s. The display drew 40.2 frames/s and completed
+14.0 history rows/s. No missing blocks, resets, unknown intervals or
+gaps were counted during this steady run. The theoretical hop rate
+is 19.53/s. Short measurements vary by a window at their boundaries.
+
+A separate two-channel check verified the shared samples across 41
+successive record transitions. STOP held both waveform IDs and sample
+contents stable. RUN collected four blocks before publishing again.
+A short sweep across the seven rates found no missing blocks. At
+50 kS/s the FPGA supplied about 195 windows/s and the MCU analyzed
+about 29/s. Some intervals at higher rates contained no analyzed
+spectrum. These tests used disconnected inputs and measure timing
+and continuity only. They do not establish analog frequency accuracy.
+
 ## Measurement
 
 Run `python scripts/drawstat_bench.py --scope COM16 --present --seconds 5` with the correct port. This form only observes the selected view. The original form without `--present` drives external equipment and changes modes.
@@ -91,7 +134,7 @@ The display task consumes view, window, span, zoom, reference and AUTO requests 
 * Persistence still records both channels in separate bit planes and ages in 120 ms steps. Every change to a four-row group, including the final fade to black, marks it dirty. A column covers its old and new trace, trail damage and the extra Quality edge. Dense damage can still require the whole column. The producer never waits for the LCD.
 * FFT and Split retain 1,023 usable samples, the fractional corrections, the chosen window, a zero-padded 4,096-point transform and all 2,048 output bins. A secondary orange trace shows recent per-column maxima in ten 100 ms buckets. The color fades with age. Readings follow the live spectrum. Split uses the same generation for both halves. A zoom change rebuilds the history from the available spectrum.
 * An optional extra transform can run once per available presentation slot. It requires a new complete record, an idle input queue and enough time for a snapshot, the largest recent analysis cost, 12.5% headroom and 1 ms more. Late work causes a backoff. Average and hold disable speculative work. Missed records remain possible.
-* In Waterfall use **MOVE / Span** to cycle 1, 2, 5 and 10 seconds. The session starts at 2 seconds. A span or frequency-axis change starts fresh history. The 56 base intervals use integer time with remainder carry. With sustained low analysis rates, groups of two, four or eight intervals collect peaks into taller rows. The active row grows with elapsed time. Each column holds its strongest observed level before palette conversion. Bright points in the same row can come from different captures. Dark red marks missing handovers and gray marks unanalysed or uncertain intervals. Quiet spectral bins use the normal palette. STOP freezes history.
+* In Waterfall use **MOVE / Span** to cycle 1, 2, 5 and 10 seconds. The session starts at 2 seconds. A span or frequency-axis change starts fresh history. The 56 base intervals use integer time with remainder carry. With sustained low analysis rates, groups of 2, 4, 8, 16 or 32 intervals collect peaks into taller rows. The active row grows in pixel steps with elapsed running time. Each column holds its strongest observed level before palette conversion. Bright points in the same row can come from different captures. Dark red marks missing handovers and gray marks unanalysed or uncertain intervals. Quiet spectral bins use the normal palette. STOP freezes history.
 
 ### Memory and diagnostics
 

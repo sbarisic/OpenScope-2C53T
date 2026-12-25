@@ -92,7 +92,8 @@ def presentation_sample(sc, seconds):
         "rejected", "polls", "history", "forced", "expired", "dma", "faults",
         "px", "win", "resets", "probe_err")}
     for k in ("idle", "complete", "eligible", "fft_n", "extra", "reused",
-              "unanalyzed", "extra_skip", "extra_late", "rows", "gaps", "unknown"):
+              "unanalyzed", "extra_skip", "extra_late", "rows", "gaps", "unknown",
+              "wf_banks", "wf_windows", "wf_lost", "wf_resets"):
         if k in a and k in b:
             counts[k] = (b[k] - a[k]) & 0xFFFFFFFF
     for k in ("view", "profile", "span_s", "ch", "tb", "trigger", "half", "detail", "trace"):
@@ -116,7 +117,8 @@ def presentation_sample(sc, seconds):
             if b["sync"] == "scan" and b["period"] else None,
             "per_second": {k: round(counts[k] / elapsed, 2) for k in
                            ("frames", "fresh", "commits", "shown", "px", "rows", "fft_n",
-                            "extra", "eligible", "unanalyzed", "complete") if k in counts},
+                            "extra", "eligible", "unanalyzed", "complete", "wf_banks", "wf_windows")
+                           if k in counts},
             "draw_ms_upper_bound": {p: percentile(p) for p in (50, 95, 99)},
             "histogram": bins, "cumulative_end": b}
 

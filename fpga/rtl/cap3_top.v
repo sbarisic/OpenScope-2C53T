@@ -303,6 +303,17 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     // The SPI clock can stop. Generate PC0 from osc-domain ownership, not
     // from an SPI edge. Tags remain stable from publication through release.
     reg stream = 0, pattern = 0, re = 0, re2 = 0, test_src = 0;
+    // Instrument-only 30 81: continuous slow-recorder samples. One
+    // SPI 31 bank is 256 simultaneous CH1/CH2 pairs, oldest first.
+`ifdef STREAM_BITMAP
+    wire waterfall = 0;
+`else
+    reg wf_select = 0, wf1 = 0, wf2 = 0;
+    always @(posedge sclk)
+        if (!csn && cnt == 15 && op == 8'h30) wf_select <= sr[6];
+    always @(posedge osc) begin wf1 <= wf_select; wf2 <= wf1; end
+    wire waterfall = wf2 && re2;
+`endif
     // Monitor control is programmed with production stopped. Write 32 (low),
     // 33 (high), 34 (bit 0 differential, 1 use CH2, 2 inverted polarity),
     // then 30 05. Values remain stable until 30 00 and the next setup.
@@ -402,7 +413,8 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     always @(posedge sclk) rd1 <= {mem[{rd_bank,str_addr}],8'b0};
     always @(posedge sclk) rd2 <= {mem2[{rd_bank,str_addr}],8'b0};
 `else
-    always @(posedge sclk) rd1 <= mem[stream ? {rd_bank,str_addr} : raddr];
+    // A word spans two successive bytes in paired mode.
+    always @(posedge sclk) rd1 <= mem[stream ? {rd_bank,str_addr[8:1],str_addr[0] && !wf_select} : raddr];
     always @(posedge sclk) rd2 <= mem2[stream ? {rd_bank,str_addr} : raddr];
 `endif
 
@@ -469,7 +481,11 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             8'h04, 8'h14: bval = rdata;
             8'h05, 8'h15: bval = rdata2;
             8'h0E:   bval = diag_q;
-            8'h31:   bval = bidx < 8 ? str_q : (extent[9] ? rd1[15:8] : rd2[15:8]);
+            8'h31:   bval = bidx < 8 ? str_q :
+`ifndef STREAM_BITMAP
+                            wf_select && bidx[0] ? rd1[7:0] :
+`endif
+                            (extent[9] ? rd1[15:8] : rd2[15:8]);
             default: case (bidx[1:0])
                          2'd3: bval = 8'h54;
                          2'd0: bval = 8'h50;
@@ -668,7 +684,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             ahi1 <= ahi1 + {11'd0, acy1}; acy1 <= 1'b0;
             ahi2 <= ahi2 + {11'd0, acy2}; acy2 <= 1'b0;
         end
-        if (re || re2 || tog3 != tog2 || fm1[0] != fm2[0] || fm1[2] != fm2[2] || tb1 != tb2 || pt3 != pt2) begin  // pair read: hold, then refill
+        if (((re || re2) && !(waterfall && re)) || tog3 != tog2 || fm1[0] != fm2[0] || fm1[2] != fm2[2] || tb1 != tb2 || pt3 != pt2) begin  // pair read: hold, then refill
             fl <= 1'b0; pfirst <= 1'b1;
             alo1 <= 8'd0; ahi1 <= 12'd0; acy1 <= 1'b0; shl <= nsh;
             alo2 <= 8'd0; ahi2 <= 12'd0; acy2 <= 1'b0;
@@ -693,7 +709,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
                 if (!lt) qlo <= 1'b0; else if (ts < lo)  qlo <= 1'b1;
                 if (lt)  qhi <= 1'b0; else if (ts >= hi) qhi <= 1'b1;
             end
-            if (we) begin
+            if (we && !waterfall) begin
                 waddr <= waddr + 10'd1;
                 if (!armed) begin
                     pre <= pre + 10'd1;
@@ -787,7 +803,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     // Mode bits are stable before the double synchronized enable arrives.
     // Commit the octet on the intervening osc tick after its last bit.
     reg pack_valid = 0;
-    wire put_byte = can_sel ? (!s_en && bitpos == 0 && pack_valid) : steps == 1;
+    wire put_byte = waterfall ? we : can_sel ? (!s_en && bitpos == 0 && pack_valid) : steps == 1;
     wire push = re2 && put_byte && !discard;
     wire [7:0] pattern_code = repeat_test ? {2'b0,column[8:3]} : column[7:0] ^ {7'd0,column[8]};
     wire [7:0] triangle_code = {block_no[2],column[4:0] ^ {5{column[5]}},block_no[1:0]};
@@ -891,8 +907,8 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             end
             if (put_byte) begin
                 if (column == 0) skip <= busy;
-                column <= column + 1'b1;
-                if (&column) begin
+                column <= column + (waterfall ? 9'd2 : 9'd1);
+                if (&column[8:1] && (column[0] || waterfall)) begin
                     clip_seen <= 0;
                     block_no <= block_no + 1'b1;
                     if (!discard) begin
@@ -915,7 +931,8 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
         mem2[enc_addr] <= mask_wr ? bitmap : sample8;
 `else
     always @(posedge osc) if (re2 ? push : we)
-        mem[re2 ? {wr_bank,column} : waddr] <= re2 ? {sample8,8'b0} : {wdata,wfr};
+        mem[re2 ? {wr_bank,column} : waddr] <= waterfall ? {wdata,wdata2} :
+            re2 ? {sample8,8'b0} : {wdata,wfr};
     // Reuse CH2 RAM only while CH1 owns both capture ports. When
     // 64 + literals >= 512 the raw bank wins and no literal wraps.
     wire lit_wr = push && codec && literal && literals < 448;

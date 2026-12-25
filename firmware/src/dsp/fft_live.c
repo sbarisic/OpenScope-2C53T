@@ -6,10 +6,14 @@
 uint16_t fft_live_prepare(const uint8_t *rec, uint16_t n,
                           int16_t *out, uint16_t out_cap)
 {
-    if (rec == 0 || out == 0 || n <= FFT_LIVE_HEAD_SKIP || out_cap == 0)
-        return 0;
+    if (!rec || n<=FFT_LIVE_HEAD_SKIP) return 0;
+    return fft_live_contiguous(rec+FFT_LIVE_HEAD_SKIP,n-FFT_LIVE_HEAD_SKIP,out,out_cap);
+}
 
-    uint16_t count = (uint16_t)(n - FFT_LIVE_HEAD_SKIP);
+uint16_t fft_live_contiguous(const uint8_t *rec, uint16_t count,
+                             int16_t *out, uint16_t out_cap)
+{
+    if (!rec || !out || !count || !out_cap) return 0;
     if (count > out_cap)
         count = out_cap;
 
@@ -20,10 +24,10 @@ uint16_t fft_live_prepare(const uint8_t *rec, uint16_t n,
      * header was right; the screen was not. */
     uint32_t sum = 0;
     for (uint16_t i = 0; i < count; i++)
-        sum += rec[FFT_LIVE_HEAD_SKIP + i];
+        sum += rec[i];
     int16_t mean = (int16_t)((sum + count / 2) / count);
     for (uint16_t i = 0; i < count; i++)
-        out[i] = (int16_t)(((int16_t)rec[FFT_LIVE_HEAD_SKIP + i] - mean)
+        out[i] = (int16_t)(((int16_t)rec[i] - mean)
                            * FFT_LIVE_GAIN);
     return count;
 }

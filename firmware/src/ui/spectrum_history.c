@@ -48,9 +48,9 @@ void wf_advance(wf_clock_t *w,uint32_t dt,bool acquired,bool analyzed)
 {
     if (!w->started) {
         w->started=true;
-        w->group=1;
+        if (!w->group) w->group=1;
         w->count=1;
-        w->row[0]=(wf_interval_t){1,0,1,WF_GAP};
+        w->row[0]=(wf_interval_t){w->group,0,w->group,WF_GAP};
     }
     if (dt>w->span*2) {
         /* Bound work after a long interruption. All former rows expired. */
@@ -70,7 +70,7 @@ void wf_advance(wf_clock_t *w,uint32_t dt,bool acquired,bool analyzed)
             unsigned next=w->group;
             unsigned capacity=w->samples*w->span*w->group;
             unsigned needed=WF_N*w->window;
-            if (capacity<needed*9/10 && next<8) next*=2;
+            if (capacity<needed*9/10 && next<32) next*=2;
             if (capacity>needed*21/10 && next>1) next/=2;
             if (next==w->candidate) w->group=next;
             w->candidate=next;

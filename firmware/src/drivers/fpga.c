@@ -3111,6 +3111,12 @@ static volatile bool acq_pause_ack = false;
 /* Availability time, not the ADC trigger time. Read inside the pair seqlock. */
 static volatile uint32_t frame_ticks[8];
 static volatile uint8_t frame_rate;
+#ifdef FPGA_WATERFALL
+#include "waterfall_capture.h"
+static bool wf_active;
+static volatile bool frame_waterfall;
+bool fpga_acq_waterfall(void) { return frame_waterfall; }
+#endif
 #ifdef FPGA_FAST_SNAPSHOTS
 static volatile uint8_t frame_range[2];
 uint8_t fpga_acq_frame_range(uint8_t channel) { return frame_range[channel&1u]; }
@@ -3199,6 +3205,9 @@ static void fpga_acq_frames_commit(void)
 #ifdef DISPLAY_PIPELINE
     frame_ticks[((acq_frame_gen+1)>>1)&7]=xTaskGetTickCount();
     frame_rate=fpga_acq_rate_idx_get();
+#ifdef FPGA_WATERFALL
+    frame_waterfall=wf_active;
+#endif
 #ifdef FPGA_FAST_SNAPSHOTS
     const scope_state_t *state=scope_state_get();
     frame_range[0]=state->ch1.vdiv_idx;
@@ -4498,6 +4507,89 @@ static void fpga_acq_user_level_write(void)
 }
 #endif
 
+#ifdef FPGA_WATERFALL
+_Static_assert(WF_SAMPLES==FPGA_ADC_BUF_SIZE && WF_BYTES==STREAM_N,"Waterfall bank layout");
+static wf_chain_t wf_chain;
+static uint8_t wf_rate,wf_range[2],wf_coupling[2];
+static uint32_t wf_since;
+
+/* Release both banks before any other SPI owner can touch the recorder.
+ * Keep the published record intact across STOP. */
+static void wf_stop(void)
+{
+    if (!wf_active) return;
+    fpga_scope_write_reg(0x30,0);
+    wf_active=false;
+    acq_hw_fmt=-1;
+    acq_reprime_req=true;
+}
+
+static bool wf_wanted(void)
+{
+    extern volatile device_mode_t current_mode;
+    const scope_state_t *ss=scope_state_get();
+    return current_mode==MODE_OSCILLOSCOPE && scope_view==SCOPE_VIEW_WATERFALL &&
+        ss->running && ss->trigger.mode==TRIG_AUTO && acq_mode==FPGA_ACQ_PLAIN &&
+        acq_rate_idx>=0x0e && acq_rate_idx<=0x14 && fpga_has_staging();
+}
+
+static void wf_poll(void)
+{
+    const scope_state_t *ss=scope_state_get();
+    if (!wf_active) {
+        wf_chain=(wf_chain_t){0};
+        wf_rate=acq_rate_idx;
+        wf_range[0]=ss->ch1.vdiv_idx;
+        wf_range[1]=ss->ch2.vdiv_idx;
+        wf_coupling[0]=ss->ch1.coupling;
+        wf_coupling[1]=ss->ch2.coupling;
+        fpga_scope_write_reg(0x30,0);
+        fpga_scope_write_reg(0x0a,2);
+        acq_hw_fmt=2;
+        fpga_scope_write_reg(0x30,0x81);
+        wf_active=true;
+        wf_since=xTaskGetTickCount();
+    }
+    if (!stream_hw_ready()) {
+        /* Even at 500 S/s a bank takes only 512 ms. */
+        if (xTaskGetTickCount()-wf_since>650u) {
+            ++display_stats.wf_resets;
+            wf_stop();
+        }
+        vTaskDelay(1);
+        return;
+    }
+    /* Borrow only the unpublished fraction buffer. Plain records have
+     * no fractions and the ordinary path refills them before averaging. */
+    uint8_t *pairs=(uint8_t *)acq_stage_frac[0];
+    uint16_t tag,stored;
+    uint8_t coding;
+    ++display_stats.polls;
+    if (!stream_hw_read(&tag,pairs,&stored,false,&coding) || stored!=WF_BYTES) {
+        ++display_stats.wf_resets;
+        wf_stop();
+        vTaskDelay(1);
+        return;
+    }
+    wf_since=xTaskGetTickCount();
+    ++display_stats.wf_banks;
+    display_stats.wf_lost+=(uint16_t)(tag-wf_chain.next);
+    if (!wf_append(&wf_chain,tag,pairs,acq_stage_ch1,acq_stage_ch2,(int)FPGA_ADC_OFFSET))
+        return;
+    if (acq_pause_req || acq_reprime_req || !wf_wanted()) return;
+    acq_stage_ordered=true;
+    acq_stage_peak=acq_stage_avg=false;
+    acq_stage_trig_idx=512;
+    fpga_acq_frames_commit();
+    ++display_stats.wf_windows;
+    ++display_stats.fresh;
+    ++display_stats.commits;
+    ++fpga.spi3_ok_count;
+    fpga.spi3_timeout_count=0;
+    data_ready=true;
+}
+#endif
+
 static void fpga_warmtest_acq_task(void *pv)
 {
     (void)pv;
@@ -4548,6 +4640,19 @@ static void fpga_warmtest_acq_task(void *pv)
             continue;
         }
 
+#ifdef FPGA_WATERFALL
+        if (wf_active) {
+            const scope_state_t *state=scope_state_get();
+            if (acq_pause_req || acq_reprime_req || !wf_wanted() || stream_active() ||
+                wf_rate!=acq_rate_idx || wf_range[0]!=state->ch1.vdiv_idx ||
+                wf_range[1]!=state->ch2.vdiv_idx ||
+                wf_coupling[0]!=state->ch1.coupling || wf_coupling[1]!=state->ch2.coupling
+#ifdef CAN_LISTEN
+                || cl_active()
+#endif
+                ) wf_stop();
+        }
+#endif
         /* Park point for fpga_acq_pause(): always between CS frames, so a
          * shell-side bus user never interleaves with a half-read window. */
         if (acq_pause_req) {
@@ -4580,6 +4685,9 @@ static void fpga_warmtest_acq_task(void *pv)
          * record stays in the buffers -- the same hold SINGLE uses. */
         scope_mask_service();
         if (scope_mask_hold_active()) {
+#ifdef FPGA_WATERFALL
+            wf_stop();
+#endif
             held = true;
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
@@ -4677,6 +4785,16 @@ static void fpga_warmtest_acq_task(void *pv)
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
+#ifdef FPGA_WATERFALL
+        if (wf_wanted()) {
+            capture_in_flight=false;
+            held=true;
+            asked=asked_again=free_run=false;
+            wf_poll();
+            continue;
+        }
+        if (wf_active) { wf_stop(); continue; }
+#endif
         /* EXP-53/54 (2026-09-20..22) — PC0 is a HANDOVER strobe, not a
          * completion flag: it pulses 6–9 µs after an opcode-0x04 read that
          * finds a completed record (50 cycles at 0x10/0x12, never more). The
@@ -4765,7 +4883,7 @@ static void fpga_warmtest_acq_task(void *pv)
             /* Time view only: FFT and X-Y need evenly spaced samples. */
             const bool peak = acq_mode_now(FPGA_ACQ_PEAK) && scope_view == SCOPE_VIEW_TIME;
             const bool avg = acq_mode_now(FPGA_ACQ_AVERAGE);
-            if (acq_edge_filter)
+            if (acq_edge_filter && !(auto_mode && scope_view==SCOPE_VIEW_WATERFALL))
                 want = (uint8_t)(((peak ? FPGA_HW_EDGE_HYST_PEAK : avg ? FPGA_HW_EDGE_HYST_AVG : FPGA_HW_EDGE_HYST) << 4) |
                        (fpga_stock_trigger_edge_byte() == (uint8_t)TRIG_RISING ? 1u : 2u));
             if (!capture_in_flight || acq_hw_edge_reg != (int16_t)want) {
@@ -5011,13 +5129,14 @@ static void fpga_warmtest_acq_task(void *pv)
          * record (reg 0x06; CH1 until 2026-12-16). UNKNOWN (seam not recoverable -- typically a
          * fast periodic signal, whose display the soft trigger already
          * aligns to the chosen edge) is committed unfiltered and counted. */
-        if (triggered && acq_edge_filter &&
+        const bool check_edge=acq_edge_filter && !(auto_mode && scope_view==SCOPE_VIEW_WATERFALL);
+        if (triggered && check_edge &&
             (fpga_acq_mode_active() != FPGA_ACQ_PLAIN || (acq_hw_pos >= 0 && acq_hw_pos != (int32_t)TRIG_POS_N_STOCK))) {
             /* Chosen in the FPGA. A min/max record has no slope to check, an
              * averaged one may be smaller than the check needs, and
              * a moved trigger may not be in the record at all. */
             fpga.acq_edge_kept++;
-        } else if (triggered && acq_edge_filter) {
+        } else if (triggered && check_edge) {
             const volatile uint8_t *wt = acq_trig_src ? w2 : w1;
             const int cross = (int)acq_trig_code + (int)FPGA_ADC_OFFSET;
             trig_edge_class_t ec = acq_hw_ordered() ? trig_edge_classify_at(wt, 0, cross)

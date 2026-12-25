@@ -1,6 +1,9 @@
 /* Part of scope_ui.c. The display task alone writes this state and owns
  * the FFT pool. Input can enqueue changes without touching the transform. */
 #include "spectrum_history.h"
+#ifdef FPGA_WATERFALL
+#include "waterfall_capture.h"
+#endif
 
 typedef struct {
     uint16_t color,trail_color;
@@ -95,9 +98,11 @@ static void spectrum_advance(uint32_t tick,bool acquired,bool analyzed)
     if (scope_view!=SCOPE_VIEW_WATERFALL) return;
     wf_clock_t *w=&sw->wf;
     uint32_t before=w->events,gaps=w->gaps,unknown=w->unknown,base=w->base;
+    unsigned pixel=w->started?wf_row_end(w,&w->row[w->head],SCOPE_H):0;
     wf_advance(w,dt,acquired,analyzed);
     unsigned count=w->events-before;
-    if (w->base!=base) sw->scroll=true;
+    if (w->base!=base || pixel!=wf_row_end(w,&w->row[w->head],SCOPE_H))
+        sw->scroll=true;
     if (count) {
         display_stats.rows+=count;
         display_stats.gaps+=w->gaps-gaps;
@@ -181,7 +186,7 @@ static void bind_spectrum(void)
     const scope_state_t *ss=scope_state_get();
     uint32_t axis=cfg->zoom_start_bin | ((uint32_t)cfg->zoom_end_bin<<16);
     uint32_t hash=ss->ch1.vdiv_idx | (ss->ch1.coupling<<8) | (screen.rate<<12) |
-                  (screen.averaged<<20) | (ss->ch1.enabled<<21) |
+                  (screen.averaged<<20) | (ss->ch1.enabled<<21) | (screen.waterfall<<26) |
                   ((uint32_t)fpga_acq_mode_requested()<<22);
     bool init=!spectrum_owned();
     if (init) {
@@ -206,6 +211,10 @@ static void bind_spectrum(void)
         sw->last=screen.ticks[0];
         sw->paused=!ss->running;
         sw->wf.span=waterfall_seconds*1000u;
+#ifdef FPGA_WATERFALL
+        if (screen.waterfall)
+            sw->wf.group=wf_initial_group((unsigned)cfg->sample_rate_hz,sw->wf.span,WF_HOP);
+#endif
         sw->scroll=true;
         fft_ref_primed=false;
         if (scope_view!=SCOPE_VIEW_WATERFALL) plot->peaks.valid=0;
@@ -274,9 +283,10 @@ static bool analyze(bool extra,float *fs)
         sw->budget=0;
         for (unsigned i=0;i<16;i++)
             if (sw->costs[i]>sw->budget) sw->budget=sw->costs[i];
-    } else if (!extra) {
-        spectrum_advance(screen.observed,false,false);
     }
+    /* Always catch the Waterfall up to the frame clock, including on
+     * frames which analyzed a new but slightly older capture. */
+    if (!extra) spectrum_advance(screen.observed,false,false);
     if (!extra) display_scope_source(screen.id);
     return true;
 }

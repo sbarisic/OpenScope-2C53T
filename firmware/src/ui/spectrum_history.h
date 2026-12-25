@@ -25,6 +25,24 @@ typedef struct {
     uint8_t head, count, group, candidate;
     bool started,uncertain;
 } wf_clock_t;
+/* Initialize from the known hop cadence. Let the measured analysis
+ * rate adjust it later if the display cannot keep up. */
+static inline unsigned wf_initial_group(unsigned rate, unsigned span, unsigned hop)
+{
+    unsigned group=1;
+    while (rate && group<32 && (uint64_t)group*rate*span < (uint64_t)WF_N*hop*1000u)
+        group*=2;
+    return group;
+}
+
+static inline unsigned wf_row_end(const wf_clock_t *w, const wf_interval_t *r, unsigned height)
+{
+    /* The current interval always has at least one visible pixel.
+     * Unsigned distance works even when the base counter wraps. */
+    unsigned elapsed=w->base-(r->end-r->height);
+    return 1u+(elapsed*height+(w->remainder*height)/w->span)/WF_N;
+}
+
 typedef uint8_t wf_pixels_t[WF_N][SPEC_W];
 
 void spectrum_max(float *dst,const float *db,unsigned lo,unsigned hi,bool reset);

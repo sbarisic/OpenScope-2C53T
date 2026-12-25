@@ -6285,6 +6285,9 @@ static void cmd_ui_present(const char *args)
     usb_debug_printf("view=%u span_s=%u tb=%u trigger=%u ch=%u heap_min=%lu half=%u detail=%u idle=%lu complete=%lu\r\n",
         scope_view,waterfall_seconds,ss->timebase_idx,ss->trigger.mode,ss->ch1.enabled+2*ss->ch2.enabled,
         (unsigned long)xPortGetMinimumEverFreeHeapSize(),display_half,display_detail,DS(idle),DS(complete));
+    usb_debug_printf("wf_banks=%lu wf_lost=%lu wf_windows=%lu wf_resets=%lu\r\n",
+                     (unsigned long)display_stats.wf_banks,(unsigned long)display_stats.wf_lost,
+                     (unsigned long)display_stats.wf_windows,(unsigned long)display_stats.wf_resets);
     usb_debug_printf("eligible=%lu fft_n=%lu extra=%lu reused=%lu unanalyzed=%lu extra_skip=%lu extra_late=%lu rows=%lu gaps=%lu unknown=%lu\r\n",
         DS(eligible),DS(analyses),DS(extra),DS(reused),DS(missed_records),DS(extra_skip),DS(extra_late),
         DS(rows),DS(gaps),DS(unknown));
@@ -9212,6 +9215,9 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
 #ifdef FPGA_FAST_SNAPSHOTS
     static uint32_t previous;
     uint8_t captured_rate=0, captured_range[2]={0};
+#ifdef FPGA_WATERFALL
+    bool rolling=false;
+#endif
 #endif
 
     if (current_mode != MODE_OSCILLOSCOPE)
@@ -9248,6 +9254,9 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
             for (uint32_t i = 0; i < FPGA_ADC_BUF_SIZE; i++) s2[i] = c2[i];
         ordered = fpga_acq_record_time_ordered();   /* published inside the same seqlock */
 #ifdef FPGA_FAST_SNAPSHOTS
+#ifdef FPGA_WATERFALL
+        rolling=fpga_acq_waterfall();
+#endif
         captured_rate=fpga_acq_frame_rate();
         captured_range[0]=fpga_acq_frame_range(0);
         captured_range[1]=fpga_acq_frame_range(1);
@@ -9279,6 +9288,9 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
     w->synthetic          = false;          /* the FPGA buffers only ever hold captures */
     w->counts_per_div     = (uint16_t)SCOPE_CAL_COUNTS_PER_DIV;
     w->head_skip          = SCOPE_RECORD_HEAD_SKIP;
+#ifdef FPGA_WATERFALL
+    if (rolling) w->head_skip=0;
+#endif
     for (uint8_t c = 0; c < 2; c++) {
         const uint8_t ch = (uint8_t)(c + 1u);
 #ifdef FPGA_FAST_SNAPSHOTS

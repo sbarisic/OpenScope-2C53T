@@ -128,7 +128,19 @@ module tb_stream;
             pos=pos+1; total=0; observed=0;
         end
     end
-    initial begin #150000000; $fatal(1,"timeout"); end
+`ifndef STREAM_BITMAP
+    integer wf_count, wf_phase, wf_bank;
+    reg wf_test=0;
+    always @(negedge osc) if (wf_test && dut.waterfall && dut.s_en) begin
+        wf_phase=wf_phase+1;
+        if (wf_phase==250) begin
+            level=(wf_count*37+41)&255;
+            wf_count=wf_count+1;
+            wf_phase=0;
+        end
+    end
+`endif
+    initial begin #250000000; $fatal(1,"timeout"); end
 
     initial begin
         #2000; frame(1,'h0C,2); frame('h0D,0,2);
@@ -277,6 +289,25 @@ module tb_stream;
             frame('h30,0,2); #2000;
         end
 `ifndef STREAM_BITMAP
+        // Waterfall: six consecutive hops, including ring wrap, a
+        // truncated transaction, and crossings in both directions.
+        frame(1,'h0e,2); #2000;
+        wf_test=1; wf_count=0; wf_phase=0;
+        frame('h30,'h81,2);
+        for (wf_bank=0;wf_bank<6;wf_bank=wf_bank+1) begin
+            wait(!ready_n);
+            if (wf_bank && $time-first!=5120000) $fatal(1,"Waterfall cadence");
+            first=$time;
+            if (wf_count!=(wf_bank+1)*256) $fatal(1,"Waterfall count %d",wf_count);
+            if (wf_bank==2) frame('h31,0,519);
+            frame('h31,0,520);
+            if ({rx[3],rx[5],rx[4]} !== {8'hd3,wf_bank[15:0]}) $fatal(1,"Waterfall tag");
+            for (ix=0;ix<256;ix=ix+1)
+                if (rx[8+2*ix]!==((ix*37+41)&255) || rx[9+2*ix]!==8'h11)
+                    $fatal(1,"Waterfall pair %d %x %x",ix,rx[8+2*ix],rx[9+2*ix]);
+        end
+        wf_test=0; frame('h30,0,2); #2000;
+        frame(1,'h0c,2); #2000;
         // Switching back with the same timebase must still arm a fresh record.
         level=8'd43; #2500000; level=8'd231; #2500000;
         frame(4,0,1027);
