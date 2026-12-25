@@ -158,7 +158,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
         bool started = false, end = false;
         long measuredAt = 0, measuredSamples = 0, measuredBytes = 0;
         long last = Environment.TickCount64, ping = last;
-        byte probe = 2, codecs = 1, groupFormats = 11;
+        byte probe = 2, codecs = 1, groupFormats = 27;
         bool tryGroups = source == 0, grouped = false;
         bool WantGroups() => tryGroups && divisor is 2 or >=5 and <=11;
         void Send(byte cmd)
@@ -172,10 +172,10 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
             if (end) return;
             if (cmd == 0x82)
             {
-                if (!started && probe==2 && WantGroups() && divisor==2 && groupFormats==11)
+                if (!started && probe==2 && WantGroups() && divisor==2 && groupFormats is 27 or 11)
                 {
-                    // Older V2 devices only understand extension 3.
-                    groupFormats=3;
+                    // Older V2 devices only understand extension 5 or 3.
+                    groupFormats=groupFormats==27 ? (byte)11 : (byte)3;
                     Send(Wire.Caps);
                     return;
                 }
@@ -208,7 +208,7 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                     ReadUInt32LittleEndian(p.AsSpan(4)) == Wire.Rate;
                 grouped = WantGroups() && divisor==requested && p[0]==2 &&
                     p.Length==68 && p[13]==49 && p[12]==255 &&
-                    (divisor==2 ? p[63] is 1 or 3 || (p[63]==11 && groupFormats==11) : p[63]==4);
+                    (divisor==2 ? p[63] is 1 or 3 || (p[63] is 11 or 27 && (p[63]&groupFormats)==p[63]) : p[63]==4);
                 if (grouped) groupFormats=p[63];
                 bool native = p[0] == 2 && p.Length >= 19 && p.Length == (grouped ? 19 : 18) + p[13] &&
                     ReadUInt32LittleEndian(p.AsSpan(4)) == Wire.Clock && (p[12] & 1) != 0 &&

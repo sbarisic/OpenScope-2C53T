@@ -61,6 +61,29 @@ static void moving_vector(void)
     puts("");
 }
 
+static void hop_vector(void)
+{
+    uint8_t f[STREAM_BYTES]={0}, p[512]={0}, work[512];
+    str_put(f+4,123,4);
+    str_put(f+8,11*512,8);
+    unsigned n=128, prev=0;
+    for (unsigned i=0;i<512;i++) {
+        unsigned sample=i==69 ? 128 : i==70 ? 127 : i==344 ? 60 :
+            (i<256 ? 129 : 133)+(i&1);
+        unsigned delta=(sample-prev)&255;
+        unsigned code=(!i || (delta>1 && delta!=255)) ? 3 : delta==255 ? 2 : delta;
+        p[i/4]|=code<<(2*(i&3));
+        if (code==3) p[n++]=(uint8_t)sample;
+        prev=sample;
+    }
+    unsigned bytes=str_binary(p,n,work,f+16,27);
+    assert(bytes && f[17]>=0x51 && f[17]<=0x74);
+    str_put(f+16+bytes,str_crc(f+4,12+bytes),4);
+    unsigned total=str_wrap(f,STR_GROUP,16+bytes);
+    for (unsigned i=0;i<total;i++) printf("%02x",f[i]);
+    puts("");
+}
+
 static void predictor_vector(void)
 {
     uint8_t f[STREAM_BYTES]={0}, p[256];
@@ -148,4 +171,5 @@ int main(void)
     grouped_vector();
     predictor_vector();
     moving_vector();
+    hop_vector();
 }

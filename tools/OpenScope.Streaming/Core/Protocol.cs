@@ -296,7 +296,7 @@ public static class Wire
     {
         if (cmd == Caps)
             return version == 2 && grouped && divisor is >=5 and <=11 ? Wrap(cmd,[2,4]) :
-                version == 2 && divisor == 2 ? Wrap(cmd,[2,(byte)(grouped ? (groupFormats==11 ? 5 : 3) : 2)]) :
+                version == 2 && divisor == 2 ? Wrap(cmd,[2,(byte)(grouped ? groupFormats switch {27=>6,11=>5,_=>3} : 2)]) :
                 version == 2 && (divisor < 12 || source >= 4)
                 ? Wrap(cmd, [2, 1]) : Wrap(cmd, [version]);
         Span<byte> p = stackalloc byte[10];

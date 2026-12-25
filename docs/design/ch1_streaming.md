@@ -509,11 +509,12 @@ session ID, source, coupling, range and codec before it accepts samples.
 | 35 | Request counters with session u32. |
 | A4 | Eleven u32 fields in the order below. |
 
-For analog D=2, the monitor first sends CAPS `02 05`. Compared with `02 02`
-the reply adds a format mask before the build token. A value of 11 offers
-binary, ternary and moving-pair banks. On rejection retry `02 03` for
+For analog D=2, the monitor first sends CAPS `02 06`. Compared with `02 02`
+the reply adds a format mask before the build token. Mask 27 includes
+packed moves. On rejection retry `02 05` for mask 11 (binary, ternary and
+moving-pair banks). If that also fails, retry `02 03` for
 binary (1) or binary and ternary (3), then `02 02` without grouping.
-To enable grouping append the chosen mask (1, 3 or 11) to the
+To enable grouping append the chosen mask (1, 3, 11 or 27) to the
 nine-byte V2 START payload with codec mask 255. STATE echoes the chosen
 group format mask as byte 50, zero-based.
 For D=5…11 the analog monitor probes with `02 04`. The reply follows
@@ -637,7 +638,7 @@ in sample order, LSB first. For each bit b the ordinary code is
 Replace those upper bits at the indicated indices. Require strictly
 increasing indices, an exact length and a valid CRC for the whole group.
 
-**Moving-pair banks** require format mask 11 and E = 0x21…0x32.
+**Moving-pair banks** require format mask 11 or 27 and E = 0x21…0x32.
 Start with B ≤ 254. After the same low-bit plane as binary banks, read
 E − 0x20 bytes of changes. Start the previous index at zero. Indices must
 increase strictly within 1…511. Each change moves the pair [B, B+1] by
@@ -655,7 +656,25 @@ Require the shortest representation. The zero prefix only applies to
 moves larger than 64. Each bank starts afresh. With more than 18 bytes
 of changes the encoder keeps the original FPGA block for A5 packing.
 
-**Ternary banks** use E = `0x80` and require format mask 3. Read a 64-bit
+**Packed moves** require mask 27. Use the same base, low-bit plane
+and direction rule. E = 0x50 + the number of nibbles (1…36). Read each
+byte low nibble first and require zero padding in the last high nibble.
+For each change, read one prefix nibble p followed by any extra bits
+in little-endian order. Use the shortest applicable form.
+
+| p | Extra bits | Change |
+| --- | ---: | --- |
+| 0…3 | 0 | Gap p+1, distance 1 |
+| 4…5 | 0 | Gap 1, distance p−2 |
+| 6 | 4 | Gap 5 plus the next nibble, distance 1 |
+| 7…14 | 8 | Absolute index with bit 8 from (p−7) & 1, distance 1 + floor((p−7)/2) |
+| 15 | 16 | Binary exception word, distance above 4 |
+
+The MCU probes eight evenly spaced samples to choose between byte and
+nibble tokens. That probe never discards data. The encoder still checks
+all samples and rejects a bank if the change list exceeds 18 bytes.
+
+**Ternary banks** use E = `0x80` and require mask 3, 11 or 27. Read a 64-bit
 little-endian presence map, then one nonzero byte per set bit. Each byte
 marks which of the corresponding eight samples differ from B. Read one
 sign bit per marked sample in order, packed LSB first. A 1 means B+1,
@@ -821,6 +840,16 @@ rate. A different signal or more noise can exceed the link capacity.
 Offline replay through the C encoder and Windows decoder matched all
 28,727,808 samples in 56,109 eligible banks. This tests reconstruction
 separately from live USB throughput.
+
+In two later five-second runs with the same firmware, 10 kHz at 50%
+duty and the combined workload, mask 11 used 84.3 bytes per bank and
+missed 1,460,736 samples. Mask 27 used 79.2 bytes and verified 31,317,504
+samples with no gaps or playback underruns. The recorded edges gave
+10,000.194 Hz and 49.98% duty. The runs used separate live inputs, so
+noise can affect the comparison. At 20 kHz and 75% duty, throughput
+rose from 4.89 to 6.06 MS/s with recording alone. Both runs had gaps.
+Offline checks of the updated encoder and decoder matched 44,106,240
+recorded samples and 19,526,656 synthetic samples.
 
 ### Earlier rate experiments
 

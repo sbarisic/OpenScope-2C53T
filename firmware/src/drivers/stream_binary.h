@@ -58,6 +58,34 @@ static inline unsigned str_ternary(const uint8_t *samples, unsigned center, uint
     return bytes+n;
 }
 
+/* Closely spaced changes often occur next to a square-wave edge.
+ * Pack complete tokens into the last 18 bytes, low nibble first. */
+static inline unsigned str_hop(uint8_t *dest, unsigned used, unsigned distance,
+                               unsigned gap, unsigned index, unsigned code)
+{
+    unsigned token, length;
+    if (distance==1 && gap<=4) {
+        token=gap-1; length=1;
+    } else if (gap==1 && distance<=3) {
+        token=distance+2; length=1;
+    } else if (distance==1 && gap<=20) {
+        token=6 | ((gap-5)<<4); length=2;
+    } else if (distance<=4) {
+        length=3;
+        /* The low nibble stores the high index bit with the distance. */
+        token=(5+distance*2+(index>>8)) | ((index&255)<<4);
+    } else {
+        token=15 | (index<<4) | ((code&254)<<12); length=5;
+    }
+    if (used+length>36) return 0;
+    uint8_t *p=dest+(used>>1);
+    if (used&1) token=(token<<4)|*p;
+    p[0]=(uint8_t)token;
+    if (length+(used&1)>2) p[1]=(uint8_t)(token>>8);
+    if (length+(used&1)>4) p[2]=(uint8_t)(token>>16);
+    return used+length;
+}
+
 /* Return the number of bytes written, or zero to retain the original.
  * Read FPGA mode 1 only. Fast path: four small steps with no absolute
  * escapes. A lookup returns four cumulative differences modulo 256. */
@@ -117,6 +145,19 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
     }
     if (moving && (base==255 || (unsigned)samples[0]-base>1))
         base=samples[0]==255 ? 254 : samples[0];
+    unsigned hops=0;
+    /* Preserve byte tokens on wide transitions where literals dominate.
+     * This small probe only selects the codec. Every sample still goes
+     * through the lossless bounds check below. */
+    bool compact=(formats&16) && n>=131;
+    if (compact) {
+        unsigned low=samples[0], high=low;
+        for (unsigned j=64;j<512;j+=64) {
+            if (samples[j]<low) low=samples[j];
+            if (samples[j]>high) high=samples[j];
+        }
+        compact=high-low<=7;
+    }
     out[0]=(uint8_t)base;
     for (unsigned i=0;i<512;i+=8) {
         uint32_t a,b;
@@ -138,6 +179,11 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
                  * pair moved. Short hops need only an index delta. */
                 unsigned gap=j-last;
                 last=j;
+                if (compact) {
+                    hops=str_hop(out+66,hops,distance,gap,j,samples[j]);
+                    if (!hops) return 0;
+                    continue;
+                }
                 if (distance==1 && gap<=127) {
                     out[bytes++]=(uint8_t)gap;
                     continue;
@@ -154,6 +200,10 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
             out[bytes++]=(uint8_t)j;
             out[bytes++]=(uint8_t)((j>>8) | (samples[j]&254));
         }
+    }
+    if (hops) {
+        out[1]=(uint8_t)(0x50+hops);
+        return 66+((hops+1)>>1);
     }
     out[1]=(uint8_t)(moving && bytes>66 ? 0x20+bytes-66 : (bytes-66)/2);
     return bytes;

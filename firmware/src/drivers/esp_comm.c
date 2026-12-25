@@ -795,7 +795,7 @@ void esp_comm_process(const esp_packet_t *pkt)
     }
     if (pkt->cmd==STR_CAPS) {
         uint8_t idle[STREAM_MAX_CAPS];
-        unsigned ext=pkt->payload_len==2 && pkt->payload[0]==2 && pkt->payload[1]<=5 ? pkt->payload[1] : 0;
+        unsigned ext=pkt->payload_len==2 && pkt->payload[0]==2 && pkt->payload[1]<=6 ? pkt->payload[1] : 0;
         unsigned n=stream_caps(idle,pkt->payload_len==1 || ext ? pkt->payload[0] : 1,STR_OFF,ext);
         esp_comm_send_response(STR_CAPS_R,idle,n);
         return;

@@ -84,6 +84,34 @@ public class BinaryGroupTests
     }
 
     [Fact]
+    public void PackedMovesRequireExactNibbleLengthAndPadding()
+    {
+        Assert.Equal(Wire.Wrap(Wire.Caps,[2,6]),Wire.Request(Wire.Caps,1,version:2,divisor:2,grouped:true,groupFormats:27));
+        int accepted=0;
+        void Check(byte length, params byte[] data)
+        {
+            byte[] body=[..new byte[12],128,(byte)(0x50+length),..new byte[64],..data,..new byte[4]];
+            new FrameReader().Feed(Packet(body),(_,p)=>{
+                var t=new Timeline(0);
+                Assert.Throws<InvalidDataException>(()=>t.AcceptGroup(p,11));
+                var samples=Assert.Single(t.AcceptGroup(p,27)).Samples;
+                Assert.Equal(128,samples[0]);
+                Assert.Equal(130,samples[1]);
+                accepted++;
+            });
+        }
+        Check(1,0); // d=1, gap=1
+        Check(1,0x10); // nonzero padding
+        Check(1,6); // truncated short gap
+        Check(2,7); // missing index bits
+        Check(3,0x17,0); // gap=1 encoded in three nibbles
+        Check(4,15,0); // truncated literal
+        Check(5,31,0,8); // unnecessary literal
+        Check(37, new byte[19]);
+        Assert.Equal(1,accepted);
+    }
+
+    [Fact]
     public void PredictorRequiresExactLengthsAndNegotiation()
     {
         Assert.Equal(Wire.Wrap(Wire.Caps,[2,4]),Wire.Request(Wire.Caps,1,version:2,divisor:5,grouped:true));

@@ -106,6 +106,20 @@ static void sample(void)
 static void test_moving(void)
 {
     uint8_t input[512], scratch[512], packed[STR_PAIR_MAX+2];
+    /* Every token size and initial half-byte alignment at the bank end. */
+    static const unsigned cases[][3]={{1,4,1},{2,1,1},{3,1,1},{1,20,2},
+                                     {1,21,3},{4,511,3},{5,20,5}};
+    for (unsigned i=0;i<sizeof cases/sizeof cases[0];i++) {
+        for (unsigned used=30;used<=36;used++) {
+            memset(packed,0x55,sizeof packed);
+            unsigned n=str_hop(packed+1,used,cases[i][0],cases[i][1],511,255);
+            unsigned end=used+cases[i][2];
+            assert(n==(end>36 ? 0 : end));
+            assert(packed[0]==0x55 && packed[19]==0x55);
+            if (n&1) assert((packed[1+n/2]&0xf0)==0);
+            if (used&1) assert((packed[1+used/2]&15)==5);
+        }
+    }
     for (unsigned n=1;n<=10;n++) {
         memset(input,0,sizeof input);
         input[0]=3; input[128]=17;
@@ -460,6 +474,14 @@ int main(int argc, char **argv)
     request(STR_STOP,clustered,4);
     assert(size==31+56 && bytes[1]==STR_GROUP && bytes[16]==17 && bytes[17]==128);
     predict=false;
+    ext[1]=6;
+    request(STR_CAPS,ext,2);
+    assert(size==73 && bytes[67]==27);
+    clustered[0]++;
+    clustered[9]=27;
+    request(STR_START,clustered,10);
+    assert(size==56 && bytes[54]==27);
+    request(STR_STOP,clustered,4);
     ext[1]=5;
     request(STR_CAPS,ext,2);
     assert(size==73 && bytes[67]==11);
