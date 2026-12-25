@@ -631,7 +631,14 @@ const fft_config_t *fft_get_config(void)
 
 void fft_set_sample_rate(float sample_rate_hz)
 {
-    current_cfg.sample_rate_hz = (sample_rate_hz > 0.0f) ? sample_rate_hz : 0.0f;
+    const float rate=sample_rate_hz>0.0f ? sample_rate_hz : 0.0f;
+    if (rate==current_cfg.sample_rate_hz) return;
+    /* A bin no longer denotes the same frequency after switching from
+     * independent to interleaved lanes, or changing the timebase. */
+    avg_primed=false;
+    if (initialized && current_cfg.max_hold && shared_mem_get(SHMEM_OWNER_FFT))
+        fft_reset_max_hold();
+    current_cfg.sample_rate_hz=rate;
 }
 
 void fft_set_window(fft_window_t window)

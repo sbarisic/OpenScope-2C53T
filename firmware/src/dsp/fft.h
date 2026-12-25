@@ -87,7 +87,11 @@ bool fft_is_initialized(void);
 #if defined(DISPLAY_PIPELINE) && defined(FPGA_WARM_HANDOFF_TEST) && FPGA_WARM_HANDOFF_TEST
 /* Only this display consumes the live scratch. Demo and general engines
  * retain the full FFT_SIZE sample API. */
+#if defined(CH1_STREAM) && !defined(EMULATOR_BUILD)
+#define FFT_INPUT_CAPACITY 2048
+#else
 #define FFT_INPUT_CAPACITY 1024
+#endif
 #else
 #define FFT_INPUT_CAPACITY FFT_SIZE
 #endif

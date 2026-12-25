@@ -905,6 +905,20 @@ test-acq-gate: $(BUILD_DIR)/test_acq_gate
 	$<
 
 # When AUTO asks our own FPGA design for a record without a trigger (EXP-101).
+.PHONY: test-ch1-pair
+test-ch1-pair: $(BUILD_DIR)/test_ch1_pair
+	$<
+
+$(BUILD_DIR)/test_ch1_pair: tests/test_ch1_pair.c src/dsp/ch1_pair.h src/ui/scope_freq.c src/ui/scope_freq.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp -Isrc/ui $< src/ui/scope_freq.c -lm -o $@
+
+.PHONY: test-edge-counter
+test-edge-counter: $(BUILD_DIR)/test_edge_counter
+	$<
+
+$(BUILD_DIR)/test_edge_counter: tests/test_edge_counter.c src/dsp/edge_counter.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp $< -o $@
+
 $(BUILD_DIR)/test_acq_force: tests/test_acq_force.c src/dsp/acq_force.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp $< -o $@
 

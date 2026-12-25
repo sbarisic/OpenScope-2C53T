@@ -32,6 +32,7 @@
 #include "theme.h"
 #ifdef CH1_STREAM
 #include "scope_dc.h"
+#include "edge_counter.h"
 #endif
 
 typedef enum {
@@ -40,6 +41,7 @@ typedef enum {
     SCOPE_STRIP_TIMING,
 #ifdef CH1_STREAM
     SCOPE_STRIP_DC,
+    SCOPE_STRIP_COUNTER,
 #endif
     SCOPE_STRIP_PRESET_COUNT
 } scope_strip_preset_t;
@@ -81,6 +83,7 @@ typedef struct {
     scope_measure_t m;
 #ifdef CH1_STREAM
     scope_dc_t dc;
+    edge_reading_t counter;
 #endif
     float k;                      /* volts per count; 0 = show ADC counts */
     float hz;                     /* spectral estimate (held); 0 = none */

@@ -53,6 +53,8 @@
 
 #ifdef DISPLAY_PIPELINE
 #include "presenter.h"
+#include "ch1_pair.h"
+_Static_assert(FPGA_ADC_BUF_SIZE==CH1_PAIR_LANE,"ADC record size");
 #include "shared_mem.h"
 
 /* The display owns this copy. fpga.c changes both arrays, format flags
@@ -60,12 +62,15 @@
  * Never block SPI for an LCD transfer, including when a mask stops it. */
 static struct {
     uint8_t sample[2][FPGA_ADC_BUF_SIZE];
-    int8_t frac[2][FPGA_ADC_BUF_SIZE];
+    union {
+        int8_t frac[2][FPGA_ADC_BUF_SIZE];
+        uint8_t combined[CH1_PAIR_SIZE];
+    };
     uint32_t id, observed, ticks[8];
     uint8_t rate;
     int32_t anchor,q4;
     uint8_t source;
-    bool averaged,peak,ordered,anchored,waterfall;
+    bool averaged,peak,ordered,anchored,waterfall,paired;
 } screen;
 
 uint32_t display_capture_id(void) { return screen.id; }
@@ -89,6 +94,7 @@ bool display_snapshot(void)
         screen.rate=fpga_acq_frame_rate();
 #ifdef FPGA_WATERFALL
         screen.waterfall=fpga_acq_waterfall();
+        screen.paired=fpga_acq_paired();
 #endif
         screen.source=fpga_acq_trig_source_get();
         screen.q4=fpga_acq_trig_q4_get();
@@ -106,6 +112,12 @@ bool display_snapshot(void)
             scope_state_get()->trigger.edge==TRIG_RISING,&screen.anchor);
         __DMB();
         if (gen==fpga_acq_frame_generation() && fpga_data_ready()) {
+#ifdef FPGA_WATERFALL
+            if (screen.paired) {
+                ch1_pair_build(screen.combined,screen.sample[0],screen.sample[1]);
+                ++display_stats.paired_frames;
+            }
+#endif
             screen.id=gen;
             display_stats.snapshot_cycles=DWT->CYCCNT-start;
             return true;
@@ -710,6 +722,12 @@ static void strip_gather(const scope_state_t *ss, uint8_t ch, scope_strip_input_
         return;
     in->k = scope_cal_volts_per_count((uint8_t)(ch + 1u), c->vdiv_idx);
 #ifdef CH1_STREAM
+    if (!ch && scope_strip_preset_get()==SCOPE_STRIP_COUNTER) {
+#ifdef FPGA_WATERFALL
+        in->counter=displayed_counter;
+#endif
+        return;
+    }
     if (scope_strip_preset_get() == SCOPE_STRIP_DC) {
         if (!view_ready() || !buf) return;
         /* Use one coherent record, including the fractional plane when
@@ -737,6 +755,7 @@ static void strip_gather(const scope_state_t *ss, uint8_t ch, scope_strip_input_
         timing_row_t *r = &timing[ch];
         if (preset == SCOPE_STRIP_TIMING && !in->peak) {
             in->m = r->m;
+            in->fs = r->rate;
         } else {
             scope_measure_levels((const uint8_t *)buf, FPGA_ADC_BUF_SIZE, &in->m);
             scope_measure_refine((const uint8_t *)buf, (const int8_t *)view_frac(buf),
@@ -2756,6 +2775,14 @@ void draw_scope_live_frame(void)
         p2 = y2;
 
 #ifdef DISPLAY_PIPELINE
+        /* Column x spans A[x-1] to A[x]. Include the intervening
+         * conversion without changing pan, cursors or time per pixel. */
+        if (screen.paired && a1.on && x>0) {
+            unsigned i=(unsigned)(b1-view_ch1())+x;
+            int y=trace_y_fine(&a1,256*screen.combined[2*i-1]);
+            if (y<lo1) lo1=y;
+            if (y>hi1) hi1=y;
+        }
         if (shown_env) {
             const uint16_t *e=shown_env->bound[0][x];
             if (a1.on) {
@@ -3020,6 +3047,9 @@ static float fft_live_rate_in_force(void)
 #endif
     if (fpga_acq_rate_idx_get() != ss->timebase_idx)
         return 0.0f;                         /* display and hardware disagree */
+#ifdef FPGA_WATERFALL
+    if (screen.paired) return 2.0f*scope_timebase_sample_rate(ss->timebase_idx);
+#endif
     return scope_timebase_sample_rate(ss->timebase_idx);
 }
 
@@ -3039,7 +3069,10 @@ static fft_src_t fft_prepare_input(int16_t *sbuf, uint16_t *n_out,
         for (int attempt = 0; attempt < 3; attempt++) {
             uint32_t g0 = view_gen();
 #ifdef FPGA_WATERFALL
-            if (screen.waterfall)
+            if (screen.paired)
+                n=fft_live_contiguous(screen.combined+CH1_PAIR_SKIP,
+                                      CH1_PAIR_SIZE-CH1_PAIR_SKIP,sbuf,FFT_INPUT_CAPACITY);
+            else if (screen.waterfall)
                 n=fft_live_contiguous((const uint8_t *)b,FPGA_ADC_BUF_SIZE,sbuf,FPGA_ADC_BUF_SIZE);
             else
 #endif

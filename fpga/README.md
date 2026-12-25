@@ -43,8 +43,8 @@ testbenches beside the build and leaves no bitstream if one fails.
 The pinned build produced these SHA-256 checksums for the two ASCII files.
 
 ```
-a08ded67002d62b2d384e3baa29464326dde7e6efbb3f17080f77bb2b7659d82  out/scope.fs
-491f0952cd1e614d0c51c5c3360d6e060a671a19086d65e149d5df9c28345bf1  out/streaming.fs
+30c14e83d167d7e65541ac87e9b9cfba288ee5b0ab80ea0a415e09f84ff5f45f  out/scope.fs
+40fa438b60927602bba07a35fc31f5be380949090caf6b60405d21bfee767ca6  out/streaming.fs
 ```
 
 For integrated USB streaming, run `make -C ../firmware guest-stream`
@@ -104,7 +104,10 @@ Use 30 05 to start packed capture at the 12.5 MHz input clock. Opcode 31
 reads a complete 520-byte bank. Bytes 1–3 are C3 31 D3, 4–5 hold the
 little-endian sequence number, and bit 0 of byte 6 flags ADC clipping.
 Bytes 8–519 contain 4,096 decisions, earliest first in the MSB. A short read
-leaves the bank pending. The ordinary stream still uses 30 01 or 30 03.
+leaves the bank pending. The instrument image reserves 30 03 and 30 01 for its boot check and
+refill. These produce the ramp or a single ADC sample per group at fixed
+D=12. Only the dedicated streaming image implements variable D and
+averages every conversion in the group. Scope record averaging is separate.
 
 The instrument image also accepts `30 81` for Waterfall. Use the plain
 slow recorder with timebase 0E through 14 and issue `30 00` before
@@ -118,6 +121,26 @@ Opcodes `04` and `05` read the two channels. With averaging on, `14` and `15` re
 the fractions of those samples, in 1/256 counts; read them before the `05`, which
 ends the handover. `03` reads a status, and `0E` reads
 diagnostics. The header of `rtl/cap3_top.v` has the details.
+
+## Gated CH1 edge counter
+
+The instrument image counts rising transitions on ADC A before record
+decimation. It requires the fast ADC clock (codes 00–06 or 08) and CH1
+routing. On the scope, set the CH1 trigger level between the low and high
+states. The comparator arms below the four-code bucket containing register
+08 and fires above the bucket. An edge that never crosses both limits
+will not count. Ringing may add edges. A valid zero means no qualifying
+crossings. This is a threshold counter, independent of the FFT estimator.
+
+Read `fpga counter` over the instrument shell. One gate is 2^20 ticks at
+nominal 25 MHz, or 41.94304 ms. One count corresponds to about 23.84 Hz.
+Absolute accuracy also depends on the oscillator. Diagnostic opcode 0E
+returns C1 at offset 30, identical stamps at 20 and 31, and a big-endian
+24-bit running total at 21–23. The low seven stamp bits increment each
+gate. Bit 7 means the fast clock was enabled and the comparator bucket
+stayed stable. Difference consecutive totals modulo 2^24. Reject torn
+reads, missed gates and old settings. The previous oscillator loopback
+counter could only measure the oscillator against itself.
 
 ## Sample rates
 
@@ -154,11 +177,11 @@ restart when entering or leaving streaming.
 
 | Configuration | LUTs / 2304 | Flip-flops / 1728 | Block RAMs / 4 | SPI timing | Slow clock timing |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Instrument | 1781 | 1050 | 4 | 90 MHz | 70 MHz |
-| Streaming | 1864 | 870 | 4 | 68 MHz | 58 MHz |
+| Instrument | 1777 | 1059 | 4 | 83 MHz | 61 MHz |
+| Streaming | 1823 | 822 | 4 | 75 MHz | 56 MHz |
 
 These are routed timing estimates. The bus operates at 60 MHz. The fast
-instrument clock passes at 163 MHz against a 150 MHz timing requirement.
+instrument clock passes at 166 MHz against a 150 MHz timing requirement.
 Diagnostic bytes 18–19 identify the active configuration. See the
 [streaming contract](../docs/design/ch1_streaming.md).
 

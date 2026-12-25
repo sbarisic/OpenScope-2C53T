@@ -7,6 +7,7 @@
 uint32_t ticks;
 static bool connected = true, pending, blocked;
 static uint16_t tag;
+static bool read_failure;
 static bool predict, noisy, periodic;
 static unsigned size;
 static uint8_t bytes[STREAM_SLOTS * STREAM_BYTES + 32768];
@@ -60,6 +61,7 @@ bool stream_hw_read(uint16_t *idx, uint8_t *samples, uint16_t *stored, bool code
     *stored=predict?129:512; *prediction=predict?1:0; (void)codec;
     assert(pending);
     pending = false;
+    if (read_failure) return false;
     *idx = tag++;
     for (unsigned i = 0; i < 512; i++)
         samples[i] = (uint8_t)(i ^ *idx ^ (i >> 8));
@@ -338,6 +340,19 @@ int main(int argc, char **argv)
         assert(str_crc(f+4,536)==str_get(f+540));
     }
     request(STR_STOP,v2,4);
+    for (unsigned reason=5;reason<=7;reason++) {
+        v2[0]++;
+        request(STR_START,v2,9);
+        assert(stream_view().mode==STR_LIVE);
+        read_failure=reason==5;
+        tag=reason==6 ? 65535u : 0;
+        predict=reason==7;
+        sample();
+        assert(bytes[1]==STR_STATE && bytes[5]==STR_ERROR && bytes[6]==reason);
+        assert(!str_get(bytes+20));
+        read_failure=false;
+        predict=false;
+    }
     v2[0]++; v2[7]=11;
 #ifdef STREAM_BITMAP
     v2[7]=51;

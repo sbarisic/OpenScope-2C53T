@@ -79,7 +79,50 @@ The averaging filter alone cannot prevent aliasing. For example, a 1 MHz
 input recorded at 1.5625 MS/s showed a line near 562.48 kHz. A 500 kHz
 square wave at 2.0833 MS/s produced a line near 500.010 kHz. These
 bench checks used an ESP32 on CH1 through a 10× probe. AM and FM
-recovery were tested separately with synthetic modulation.
+recovery were tested separately with synthetic modulation. In two additional
+D=12 recordings the generator alternated duty (50% and 9.96% at 100 kHz)
+and frequency (99 and 101 kHz). Both demodulators recovered all 14 steps
+in their respective files. With tuning fixed at 100 kHz, the FM plateaus
+were about −998 and +1,003 Hz. These are slow control changes over USB.
+They do not establish continuous audio-band performance.
+
+### Fast CH1 and the frequency counter
+
+Enable CH1 alone, use Normal acquisition and select timebase code 00–04.
+The front end routes CH1 to both ADCs. In the streaming firmware, the
+display combines the two 125 MS/s lanes on time-ordered hardware reads.
+Each pair spans one 8 ns screen column. The live trace includes the
+intermediate conversion within the line segment. Timing uses a centered
+1,024-sample window at 250 MS/s for faster signals and retains the longer
+125 MS/s window below 32 rising crossings. The six-samples-per-period
+criterion gives a nominal 41.67 MHz upper limit for that estimator.
+The Basic and Timing frequency cells can still decline a multitone input.
+
+FFT, Split and Waterfall use the 2,046 usable interleaved samples in a
+4,096-point transform. A bin is about 61 kHz wide. The original acquisition
+buffers and USB snapshots remain at 125 MS/s per lane. A 250 MS/s
+snapshot does not imply continuous USB throughput or 125 MHz analog
+bandwidth. With CH2 on, ordinary independent sampling resumes. Peak
+and average records never use interleaving. The instrument still uses
+the original per-channel calibration for voltage readings.
+
+The reconstruction retains A and matches the B mean to A on each record.
+A nine-tap FIR advances B by 0.045 of a lane interval with gain 1/1.02245.
+That fit is from one V1.4 instrument. On a separate set of twenty 40 MHz
+records the median 85 MHz image went from −26.4 to −47.9 dBc in a host
+replay of the embedded code. Results vary with board and range. See the
+[measurement procedure](ch1_response.md) to check another instrument.
+
+For an independent edge count choose **SELECT → Readout → Counter**.
+Place the trigger threshold between the two states. On CH1 the row
+shows rounded Hz, rising edge count N, the raw trigger code Lvl and
+the gate duration. CH2 retains relative Levels. Dashes mean no valid gate.
+A valid zero means the signal did not cross both sides of the threshold.
+See the [FPGA counter description](../../fpga/README.md#gated-ch1-edge-counter)
+for the available timebases and accuracy limits. The shell reports
+`fpga counter` independently of the visible preset. The `ui present`
+diagnostics include cumulative paired frames and the most recent timing
+and spectrum sample rates and peak estimates since reset.
 
 ### Recording independent scope captures
 
@@ -344,8 +387,10 @@ It does not exercise USB, WPF rendering or a sound card.
   Write D to register 0x35 while stopped. Reset defaults to D=50.
 * SPI register 0x30 selects normal (0), analog (1) or pattern (3). The
   0x0E diagnostic read at offsets 14–15 returns 53 01 hex. This replaces
-  the first of four retired PLL frequency counters. The oscillator count
-  and window, lock flags and normal trigger diagnostics remain available.
+  the first of four retired PLL frequency counters. The oscillator window,
+  lock flags and trigger diagnostics remain available. On the instrument
+  image the [CH1 counter](../../fpga/README.md#gated-ch1-edge-counter)
+  now uses the old oscillator count bytes.
   The native build omits the optional ADC pad masks to fit the FPGA.
   Diagnostic bytes 4–7 and 11 return 0x80 placeholders.
 * A low PC0 means a complete bank is ready. EXINT0 wakes the reader, which
@@ -602,7 +647,10 @@ FPGA 1, MCU 2, transport margin 3, FPGA runs 4 (bitmap), FPGA triangle 5
 Mode 0 means return to the physical menu, 1 waiting, 2 live and 3 error.
 Modes 4, 5 and 6 mean loading, restoring and image error.
 STATE acknowledges START, STATUS and STOP. Reason 0 means normal operation,
-1 means local stop, 3 timeout and 4 FPGA or input error. A retry of a live
+1 means local stop, 3 timeout and 4 FPGA setup or input error. New V2
+builds distinguish 5 (block header or transfer failure), 6 (implausible
+sequence jump) and 7 (unrequested prediction codec). Older builds and
+V1 use reason 4 for all FPGA errors. A retry of a live
 START with the same ID and configuration is idempotent. Allow one outstanding
 request. The PC requests STATUS every 500 ms. Config equals the session ID
 because input settings are fixed until disconnect.

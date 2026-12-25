@@ -24,7 +24,7 @@ const char *scope_strip_preset_name(uint8_t p)
     static const char *const names[SCOPE_STRIP_PRESET_COUNT] = {
         "Basic", "Levels", "Timing",
 #ifdef CH1_STREAM
-        "DC Levels",
+        "DC Levels", "Counter",
 #endif
     };
     return (p < SCOPE_STRIP_PRESET_COUNT) ? names[p] : "?";
@@ -217,6 +217,23 @@ void scope_strip_cells(uint8_t preset, const scope_strip_input_t *in,
                        scope_strip_cell_t out[SCOPE_STRIP_CELLS])
 {
     memset(out, 0, sizeof(scope_strip_cell_t) * SCOPE_STRIP_CELLS);
+#ifdef CH1_STREAM
+    if (preset==SCOPE_STRIP_COUNTER) {
+        const edge_reading_t *r=&in->counter;
+        na(out,"Hz");
+        na(out+1,"N");
+        na(out+2,"Lvl");
+        na(out+3,"Gate");
+        if (r->valid) {
+            for (unsigned i=0;i<4;i++) out[i].tone=SCOPE_STRIP_TONE_VALUE;
+            snprintf(out[0].value,SCOPE_STRIP_TXT,"%lu",(unsigned long)edge_counter_hz(r->edges));
+            snprintf(out[1].value,SCOPE_STRIP_TXT,"%lu",(unsigned long)r->edges);
+            snprintf(out[2].value,SCOPE_STRIP_TXT,"%u",r->level);
+            snprintf(out[3].value,SCOPE_STRIP_TXT,"41.94ms");
+        }
+        return;
+    }
+#endif
     if (in->peak) {
         static const char *const lbl[SCOPE_STRIP_PRESET_COUNT][SCOPE_STRIP_CELLS] = {
             [SCOPE_STRIP_BASIC]  = { "Freq", "Vpp", "Vrms", "Duty" },
@@ -361,7 +378,11 @@ void scope_strip_draw_row(uint8_t ch, const scope_strip_input_t *in,
     } else
 #endif
     {
-        scope_strip_cells(g_preset, in, c);
+        uint8_t preset=g_preset;
+#ifdef CH1_STREAM
+        if (ch && preset==SCOPE_STRIP_COUNTER) preset=SCOPE_STRIP_LEVELS;
+#endif
+        scope_strip_cells(preset, in, c);
     }
 #ifdef DISPLAY_PIPELINE
     bool patch=cache && cache->theme[ch]==th && cache->count[ch]==cells;

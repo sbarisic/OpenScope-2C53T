@@ -435,10 +435,12 @@ static void drain(void)
             data[i] = (uint8_t)(i ^ expected ^ (i >> 8));
     } else {
         uint16_t tag;
-        if (!stream_hw_read(&tag, data, &stored, (codecs&2)!=0, &prediction) ||
-            (prediction && !(codecs&8))) {
+        bool read_ok=stream_hw_read(&tag, data, &stored, (codecs&2)!=0, &prediction);
+        if (!read_ok || (prediction && !(codecs&8))) {
+            /* Never submit a suspect bank. V1 uses its original generic
+             * error. V2 distinguishes transfer, tag and codec faults. */
             stop(STR_ERROR);
-            state(4);
+            state(version==2 ? (read_ok ? 7 : 5) : 4);
             return;
         }
         /* A wrap at divisor 2 takes 5.37 s. Bound the accepted forward
@@ -446,7 +448,7 @@ static void drain(void)
         uint16_t missing = (uint16_t)(tag - expected);
         if (missing && missing > 8u+(xTaskGetTickCount()-last_block+1u)*12500u/(view.divisor*STREAM_N)) {
             stop(STR_ERROR);
-            state(4);
+            state(version==2 ? 6 : 4);
             return;
         }
         if (missing) {

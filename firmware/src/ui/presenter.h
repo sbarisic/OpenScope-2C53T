@@ -22,6 +22,7 @@ typedef struct {
     uint32_t analyses,extra,reused,missed_records,extra_skip,rows,gaps,unknown;
     uint32_t merge_max,math_max,plot_max,water_max,extra_late,eligible;
     uint32_t wf_banks,wf_lost,wf_windows,wf_resets;
+    uint32_t paired_frames,timing_rate,timing_hz,spectrum_rate,spectrum_hz;
     uint32_t fft_stage[5],idle,complete,scan_ignored;
     uint16_t raw_scan;
     uint8_t madctl, colmod, fail_reason;

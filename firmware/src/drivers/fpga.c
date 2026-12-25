@@ -3113,6 +3113,9 @@ static volatile uint32_t frame_ticks[8];
 static volatile uint8_t frame_rate;
 #ifdef FPGA_WATERFALL
 #include "waterfall_capture.h"
+#include "ch1_pair.h"
+static volatile bool frame_paired;
+bool fpga_acq_paired(void) { return frame_paired; }
 static bool wf_active;
 static volatile bool frame_waterfall;
 bool fpga_acq_waterfall(void) { return frame_waterfall; }
@@ -3194,6 +3197,9 @@ static volatile int32_t acq_pub_trig_idx = 512;
 bool fpga_has_staging(void) { return acq_stage_ch1 && acq_stage_ch2; }
 #endif
 
+#ifdef FPGA_WATERFALL
+static inline bool acq_hw_ordered(void);
+#endif
 static void fpga_acq_frames_commit(void)
 {
     if (acq_stage_ch1 == NULL || acq_stage_ch2 == NULL)
@@ -3207,6 +3213,8 @@ static void fpga_acq_frames_commit(void)
     frame_rate=fpga_acq_rate_idx_get();
 #ifdef FPGA_WATERFALL
     frame_waterfall=wf_active;
+    frame_paired=!wf_active && ch1_pair_eligible(fpga.channel_mask,frame_rate,
+                      acq_hw_ordered(),acq_stage_peak,acq_stage_avg);
 #endif
 #ifdef FPGA_FAST_SNAPSHOTS
     const scope_state_t *state=scope_state_get();
@@ -4590,6 +4598,52 @@ static void wf_poll(void)
 }
 #endif
 
+#ifdef FPGA_WATERFALL
+static edge_counter_t counter;
+static uint32_t counter_poll_tick;
+
+edge_reading_t fpga_edge_reading(void)
+{
+    taskENTER_CRITICAL();
+    edge_reading_t r=counter.reading;
+    taskEXIT_CRITICAL();
+    if (xTaskGetTickCount()-r.tick>90 || !scope_state_get()->running ||
+        !(fpga.channel_mask&1) || stream_active() || r.level!=fpga_acq_trig_code_get())
+        r.valid=false;
+    return r;
+}
+
+/* This runs between handovers on the sole SPI3 producer. Do not poll
+ * from the shell or UI: those tasks can interrupt a record read. */
+static void poll_edge_counter(const scope_state_t *ss, bool reset)
+{
+    bool eligible=ss && (fpga.channel_mask&1) &&
+                  (acq_rate_idx<=6 || acq_rate_idx==8);
+    if (reset || !eligible) {
+        if (counter.seen) {
+            taskENTER_CRITICAL();
+            counter=(edge_counter_t){0};
+            taskEXIT_CRITICAL();
+        }
+        if (!eligible) return;
+    }
+    uint32_t now=xTaskGetTickCount();
+    if (now-counter_poll_tick<12u) return;
+    counter_poll_tick=now;
+    uint8_t d[32];
+    uint32_t before=fpga.spi3_hw_timeouts;
+    SPI3_CS_ASSERT();
+    for (unsigned i=0;i<sizeof d;i++) d[i]=spi3_xfer(i?0xff:0x0e);
+    SPI3_CS_DEASSERT();
+    if (before!=fpga.spi3_hw_timeouts) return;
+    uint32_t key=acq_rate_idx | (fpga.channel_mask<<8) |
+                 (ss->ch1.vdiv_idx<<16) | (ss->ch1.coupling<<24);
+    taskENTER_CRITICAL();
+    edge_counter_push(&counter,d,key,now);
+    taskEXIT_CRITICAL();
+}
+#endif
+
 static void fpga_warmtest_acq_task(void *pv)
 {
     (void)pv;
@@ -4760,6 +4814,9 @@ static void fpga_warmtest_acq_task(void *pv)
             }
         }
 #endif
+#ifdef FPGA_WATERFALL
+        const bool reset_counter=held || acq_reprime_req;
+#endif
         if (acq_reprime_req) {                 /* a register write dropped the capture */
             acq_reprime_req = false;
             capture_in_flight = false;
@@ -4794,6 +4851,7 @@ static void fpga_warmtest_acq_task(void *pv)
             continue;
         }
         if (wf_active) { wf_stop(); continue; }
+        poll_edge_counter(ss_acq,reset_counter);
 #endif
         /* EXP-53/54 (2026-09-20..22) — PC0 is a HANDOVER strobe, not a
          * completion flag: it pulses 6–9 µs after an opcode-0x04 read that
@@ -5924,6 +5982,14 @@ bool stream_hw_image(bool streaming)
 {
     if (!image_fault && stream_image_matches(streaming)) return true;
     if (streaming && boot_image==IMAGE_USB) return false;
+    if (streaming && !image_fault) {
+        /* On V1.4 a reset directly from 125 MHz capture repeatedly
+         * failed the USB image check on both single and dual inputs.
+         * Park the converters on the slow engine before the reset.
+         * Only the producer is here. Leave the user's timebase intact. */
+        fpga_scope_write_reg(0x01,0x0c);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
     uint32_t tag=IMAGE_TAG+(streaming ? IMAGE_USB : IMAGE_RETURN);
     image_request[1]=~tag;
     image_request[0]=tag;

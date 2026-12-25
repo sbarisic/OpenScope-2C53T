@@ -42,6 +42,19 @@ static void check_dc(void)
 {
     scope_strip_input_t in = { .enabled = true };
     scope_strip_cell_t c[SCOPE_DC_CELLS];
+    scope_strip_preset_set(SCOPE_STRIP_COUNTER);
+    expect(scope_strip_preset_name(scope_strip_preset_get()), "Counter", "preset");
+    scope_strip_cells(SCOPE_STRIP_COUNTER,&in,c);
+    for (unsigned i=0;i<4;i++) expect(c[i].value,"--","inactive counter");
+    in.counter=(edge_reading_t){.valid=true,.level=148,.edges=1677755};
+    scope_strip_cells(SCOPE_STRIP_COUNTER,&in,c);
+    expect(c[0].value,"40000796","CH1 gated frequency");
+    expect(c[1].value,"1677755","CH1 gated total");
+    expect(c[2].value,"148","CH1 threshold");
+    for (unsigned i=0;i<4;i++) CHECK(scope_strip_cell_fits(&c[i]),"counter %s %s",c[i].label,c[i].value);
+    in.counter.edges=0;
+    scope_strip_cells(SCOPE_STRIP_COUNTER,&in,c);
+    expect(c[0].value,"0","no edges");
     scope_strip_preset_set(SCOPE_STRIP_DC);
     expect(scope_strip_preset_name(scope_strip_preset_get()), "DC Levels", "preset");
     scope_strip_dc_cells(&in, c);

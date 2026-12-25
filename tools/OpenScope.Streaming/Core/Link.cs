@@ -250,6 +250,9 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                         1 => "Stopped on scope",
                         3 => "Stream timed out",
                         4 => "Check FPGA design, CH1 settings and SPI",
+                        5 => "FPGA block read failed. Check SPI or the block header.",
+                        6 => "FPGA block sequence jumped outside the timing limit.",
+                        7 => "FPGA used a codec the monitor did not request.",
                         _ => $"Stream ended · reason {p[2]}"
                     };
                     ulong final = ReadUInt64LittleEndian(p.AsSpan(16));

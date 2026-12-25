@@ -3063,6 +3063,17 @@ static void cmd_fpga_scope_coupling(const char *args)
     }
 }
 
+#ifdef FPGA_WATERFALL
+static void cmd_fpga_counter(const char *args)
+{
+    (void)args;
+    edge_reading_t r=fpga_edge_reading();
+    usb_debug_printf("CH1 valid=%u seq=%u level=%u edges=%lu gate_ns=41943040 hz=%lu\r\n",
+                     r.valid,r.seq,r.level,(unsigned long)(r.valid?r.edges:0),
+                     (unsigned long)(r.valid?edge_counter_hz(r.edges):0));
+}
+#endif
+
 /* `fpga edgefilter [on|off]` — the MCU-side trigger edge filter. */
 static void cmd_fpga_edgefilter(const char *args)
 {
@@ -6285,6 +6296,8 @@ static void cmd_ui_present(const char *args)
     usb_debug_printf("view=%u span_s=%u tb=%u trigger=%u ch=%u heap_min=%lu half=%u detail=%u idle=%lu complete=%lu\r\n",
         scope_view,waterfall_seconds,ss->timebase_idx,ss->trigger.mode,ss->ch1.enabled+2*ss->ch2.enabled,
         (unsigned long)xPortGetMinimumEverFreeHeapSize(),display_half,display_detail,DS(idle),DS(complete));
+    usb_debug_printf("paired_frames=%lu timing_rate=%lu timing_hz=%lu spectrum_rate=%lu spectrum_hz=%lu\r\n",
+                     DS(paired_frames),DS(timing_rate),DS(timing_hz),DS(spectrum_rate),DS(spectrum_hz));
     usb_debug_printf("wf_banks=%lu wf_lost=%lu wf_windows=%lu wf_resets=%lu\r\n",
                      (unsigned long)display_stats.wf_banks,(unsigned long)display_stats.wf_lost,
                      (unsigned long)display_stats.wf_windows,(unsigned long)display_stats.wf_resets);
@@ -8863,6 +8876,10 @@ static const shell_cmd_t shell_cmds[] = {
           "mask clear|reset|run            Drop mask | zero counts | release a fail hold\r\n"
           "mask stop on|off                Hold the acquisition on a failed record\r\n"
           "mask dump                       Bounds per column (bench scripts)\r\n"),
+#ifdef FPGA_WATERFALL
+    CMD_A("fpga counter", cmd_fpga_counter, 0,
+          "fpga counter                  CH1 gated rising crossings at trigger level\r\n"),
+#endif
     CMD_A("fpga edgefilter", cmd_fpga_edgefilter, 0,
           "fpga edgefilter [on|off]        MCU trigger edge filter: keep Rising/Falling records (default on)\r\n"),
     CMD_A("fpga pollgap", cmd_fpga_pollgap, 0,

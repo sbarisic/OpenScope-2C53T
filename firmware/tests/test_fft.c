@@ -11,6 +11,7 @@
 #include <math.h>
 #include "fft.h"
 #include "fft_test_signals.h"
+#include <string.h>
 
 #define SAMPLE_RATE 44100.0f
 
@@ -171,6 +172,19 @@ static void test_averaging(void)
 
     printf("  Peak freq: %.1f Hz (from averaged data)\n", result.peak_freq_hz);
 
+    fft_set_max_hold(true);
+    fft_process(samples,FFT_SIZE,&result);
+    const int old_bin=(int)(1000.0f/result.bin_width_hz+0.5f);
+    const float old=result.max_hold_db[old_bin];
+    fft_set_sample_rate(SAMPLE_RATE);
+    ASSERT(old==result.max_hold_db[old_bin],"same-rate paint preserves peak hold");
+    fft_set_sample_rate(2*SAMPLE_RATE);
+    memset(samples,0,sizeof samples);
+    fft_process(samples,FFT_SIZE,&result);
+    ASSERT(result.avg_db[old_bin]==result.level_db[old_bin],"rate change forgets the old average");
+    ASSERT(result.max_hold_db[old_bin]<old-20,"rate change forgets the old max");
+    fft_set_max_hold(false);
+    fft_set_sample_rate(SAMPLE_RATE);
     fft_set_averaging(0);
     ASSERT(1, "Averaging disabled without crash");
 }

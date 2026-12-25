@@ -809,6 +809,9 @@ uint8_t fpga_acq_frame_rate(void);
 #if defined(FPGA_HW_EDGE_SELECT) && FPGA_HW_EDGE_SELECT
 #define FPGA_WATERFALL 1
 bool fpga_acq_waterfall(void);
+bool fpga_acq_paired(void);
+#include "edge_counter.h"
+edge_reading_t fpga_edge_reading(void);
 #endif
 uint8_t fpga_acq_frame_range(uint8_t channel);
 bool fpga_acq_snapshot_request(bool pair);

@@ -11,6 +11,7 @@ public sealed class SessionTests
     {
         public int Opens, Starts, GroupProbes;
         public bool GroupSupport;
+        public byte StartError;
         public volatile ushort ZeroQ8;
         public volatile byte NativeDivisor, ImageMode = 1;
         public volatile bool PullCable, PressOk, WrongDevice;
@@ -65,6 +66,7 @@ public sealed class SessionTests
                 {
                     owner.Starts++;
                     state[0] = 1; state[1] = 2;
+                    if (owner.StartError!=0) { state[1]=3; state[2]=owner.StartError; }
                     if (state.Length == 50)
                     {
                         Assert.Equal(14,count);
@@ -125,6 +127,22 @@ public sealed class SessionTests
         Assert.False(cancel.IsCancellationRequested);
         Assert.Contains(reason, link.Status);
         Assert.Equal(0, scope.Starts);
+    }
+
+    [Theory]
+    [InlineData(5, "block read")]
+    [InlineData(6, "sequence")]
+    [InlineData(7, "codec")]
+    public async Task DistinguishDeviceErrors(byte reason, string expected)
+    {
+        var scope = new FakeScope { NativeDivisor = 25, StartError = reason };
+        var link = new Link(scope, 3, 0, 0, 25) { AudioEnabled = false };
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await Task.Run(() => link.Run(cancel.Token));
+        Assert.False(cancel.IsCancellationRequested);
+        Assert.Contains(expected, link.Status);
+        Assert.False(link.CleanStop);
+        Assert.Equal(0, link.Received);
     }
 
     static async Task Until(Func<bool> ready)

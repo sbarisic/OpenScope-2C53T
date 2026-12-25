@@ -9,9 +9,13 @@ typedef struct {
     timing_clock_t clock;
     scope_measure_t m;
     uint32_t key, version;
+    float rate;
 } timing_row_t;
 
 static timing_row_t timing[2];
+#ifdef FPGA_WATERFALL
+static edge_reading_t displayed_counter;
+#endif
 static scope_strip_cache_t time_strip;
 static TaskHandle_t timing_task;
 static struct {
@@ -61,6 +65,9 @@ void scope_timing_init(void)
 void scope_timing_reset(void)
 {
     time_strip.count[0] = time_strip.count[1] = 0;
+#ifdef FPGA_WATERFALL
+    displayed_counter=(edge_reading_t){0};
+#endif
     for (unsigned i=0; i<2; ++i) {
         timing[i].key = 0;
         timing[i].version++;
@@ -80,12 +87,21 @@ bool scope_readout_due(void)
     uint32_t now = xTaskGetTickCount();
     bool dirty = false;
     bool visible = scope_bars_shown();
+#ifdef FPGA_WATERFALL
+    if (preset==SCOPE_STRIP_COUNTER && ss->running) {
+        edge_reading_t r=fpga_edge_reading();
+        if (visible && (r.valid!=displayed_counter.valid ||
+                        (r.valid && (r.edges!=displayed_counter.edges || r.level!=displayed_counter.level))))
+            timing_changed=true;
+        displayed_counter=r;
+    }
+#endif
     for (unsigned ch=0; ch<2; ++ch) {
         timing_row_t *r = &timing[ch];
         const channel_state_t *c = ch ? &ss->ch2 : &ss->ch1;
         uint32_t key = 1u | (uint32_t)display_timebase()<<1 | (uint32_t)c->vdiv_idx<<9 |
             (uint32_t)c->coupling<<14 | (uint32_t)c->probe<<16 | (uint32_t)preset<<19 |
-            (uint32_t)fpga_acq_mode_active()<<22 | (uint32_t)ss->running<<26 |
+            (uint32_t)fpga_acq_mode_active()<<22 | (uint32_t)screen.paired<<25 | (uint32_t)ss->running<<26 |
             (uint32_t)c->enabled<<27 | (uint32_t)screen.peak<<28 |
             (uint32_t)(screen.id != 0)<<29 | (uint32_t)visible<<30 |
             (uint32_t)(scope_mask_state()!=MASK_PF_EMPTY)<<31;
@@ -110,8 +126,13 @@ bool scope_readout_due(void)
         if (r->version == job.version &&
             (!ss->running || now-job.captured < 2000u)) {
             r->m = job.m;
+            r->rate = job.rate;
             timing_accept(&r->clock, job.captured, job.result.hz,
                           job.result.why == SCOPE_FREQ_WHY_FS_LOW);
+            if (!job.ch) {
+                display_stats.timing_rate=(uint32_t)job.rate;
+                display_stats.timing_hz=(uint32_t)(job.result.hz+0.5f);
+            }
             ++measure_stats.timing[job.ch];
             /* Combine two channel completions on the next strip paint
              * unless an unsafe frequency or the frozen record is ready. */
@@ -136,7 +157,12 @@ bool scope_readout_due(void)
             job.captured = captured;
             job.ch = ch;
             job.rate = scope_timebase_sample_rate(display_timebase());
-            memcpy(job.sample, screen.sample[ch], FPGA_ADC_BUF_SIZE);
+            const uint8_t *src=screen.sample[ch];
+            if (!ch && screen.paired && ch1_pair_fast(src)) {
+                src=screen.combined+CH1_PAIR_SIZE/4;
+                job.rate*=2;
+            }
+            memcpy(job.sample, src, FPGA_ADC_BUF_SIZE);
             r->clock.submitted = now;
             r->clock.generation = screen.id;
             turn = ch ^ 1;

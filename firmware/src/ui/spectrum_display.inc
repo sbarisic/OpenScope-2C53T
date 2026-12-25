@@ -186,7 +186,7 @@ static void bind_spectrum(void)
     const scope_state_t *ss=scope_state_get();
     uint32_t axis=cfg->zoom_start_bin | ((uint32_t)cfg->zoom_end_bin<<16);
     uint32_t hash=ss->ch1.vdiv_idx | (ss->ch1.coupling<<8) | (screen.rate<<12) |
-                  (screen.averaged<<20) | (ss->ch1.enabled<<21) | (screen.waterfall<<26) |
+                  (screen.averaged<<20) | (ss->ch1.enabled<<21) | (screen.waterfall<<26) | (screen.paired<<27) |
                   ((uint32_t)fpga_acq_mode_requested()<<22);
     bool init=!spectrum_owned();
     if (init) {
@@ -245,6 +245,8 @@ static bool analyze(bool extra,float *fs)
         cfg->max_hold!=sw->cfg.max_hold || cfg->peak_count!=sw->cfg.peak_count) {
         if (!n && fft_prepare_input(input,&n,fs)!=FFT_SRC_LIVE) return false;
         fft_process(input,n,&fft_result);
+        display_stats.spectrum_rate=(uint32_t)*fs;
+        display_stats.spectrum_hz=(uint32_t)(fft_result.peak_freq_hz+0.5f);
         sw->cfg=*cfg;
         sw->analyzed=screen.id;
         ++display_stats.analyses;

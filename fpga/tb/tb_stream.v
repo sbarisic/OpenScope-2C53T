@@ -10,6 +10,11 @@ module tb_stream;
     always #20 osc=~osc;
     reg [7:0] rx[0:1026];
     reg alternate=0;
+`ifdef STREAM_BITMAP
+    localparam TEST_DIV=50, MAX_DIV=50;
+`else
+    localparam TEST_DIV=12, MAX_DIV=12;
+`endif
     always @(negedge osc) if (alternate && dut.s_en) level <= ~level;
     task frame(input [7:0] op,input [7:0] arg,input integer len);
         integer i,b; reg [7:0] tx;
@@ -124,7 +129,11 @@ module tb_stream;
         total=total+level;
         observed=observed+1;
         if (observed==divisor) begin
+`ifdef STREAM_BITMAP
             reference[pos]=(total+divisor/2)/divisor;
+`else
+            reference[pos]=level;
+`endif
             pos=pos+1; total=0; observed=0;
         end
     end
@@ -156,13 +165,13 @@ module tb_stream;
         for (ix=0; ix<1024; ix=ix+1)
             if (dut.mem[ix] !== {level,8'h00}) $fatal(1,"boot residue at %d",ix);
 `endif
-        if (dut.stream || dut.re2 || dut.published || dut.divisor!==50) $fatal(1,"boot release");
+        if (dut.stream || dut.re2 || dut.published || dut.divisor!==TEST_DIV) $fatal(1,"boot release");
         frame('h30,3,2);
         frame('h0E,0,16);
         if (rx[14] !== 8'h53 || rx[15] !== 1) $fatal(1,"design marker");
         wait(!ready_n); first=$time;
         frame('h31,0,519); readbank(0,1);
-        wait(!ready_n); if($time-first!=2048000) $fatal(1,"bad period");
+        wait(!ready_n); if($time-first!=40960*TEST_DIV) $fatal(1,"bad period");
 `ifdef STREAM_BITMAP
         // Block 1 is ready. Fill the other seven banks, skip two,
         // then drain in order across the wrap and verify recovery.
@@ -171,7 +180,7 @@ module tb_stream;
         readbank(11,1);
 `else
         // Hold both banks over two whole block periods. Block 3 must be lost.
-        #4300000; readbank(1,1); readbank(2,1); readbank(5,1);
+        #1040000; readbank(1,1); readbank(2,1); readbank(5,1);
 `endif
         frame('h30,0,2); #2000;
         frame('h30,1,2); readbank(0,0);
@@ -179,9 +188,11 @@ module tb_stream;
         frame('h30,1,2); readbank(0,0);
         frame('h30,0,2);
         if(dut.re2 || dut.published!=0) $fatal(1,"exit failed");
+`ifdef STREAM_BITMAP
         level=0; alternate=1;
         frame('h30,1,2); readbank(0,0);
         frame('h30,0,2); alternate=0;
+`endif
         frame('h0E,0,18);
 `ifndef STREAM_BITMAP
         frame('h0E,0,20);
@@ -269,7 +280,7 @@ module tb_stream;
 `endif
         frame('h35,25,2); frame('h30,3,2);
         wait(!ready_n); first=$time; readbank(0,1);
-        wait(!ready_n); if ($time-first!=1024000) $fatal(1,"native period");
+        wait(!ready_n); if ($time-first!=(dut.BITMAP_SUPPORTED ? 1024000 : 491520)) $fatal(1,"native period");
         readbank(1,1); frame('h30,0,2); #2000;
         level=255; #1000; monitor(0,0);
         level=35; #1000; monitor(1,255);
@@ -277,7 +288,7 @@ module tb_stream;
         level=5; seq=1; #500; drive_can=1;
         // Allow the initial low to pass through the input register.
         monitor(1,8'h99); drive_can=0;
-        for (divisor=dut.MIN_DIV;divisor<=50;divisor=divisor+1) begin
+        for (divisor=dut.MIN_DIV;divisor<=MAX_DIV;divisor=divisor+1) begin
             frame('h35,divisor,2);
             observed=0; pos=0; total=0; native_test=1;
             frame('h30,1,2);

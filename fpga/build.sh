@@ -24,6 +24,9 @@ sim() {   # name, vvp argument, iverilog arguments
     "$B/iverilog" -g2012 -DSIM_BEHAV "$@" -o "out/$n.vvp" tb/tb_cap3_top.v tb/sim_rpll.v rtl/cap3_top.v \
         && "$B/vvp" -n "out/$n.vvp" $a > "out/$n.log" && grep -q '^PASS' "out/$n.log"
 }
+"$B/iverilog" -g2012 -s tb_counter -o out/counter.vvp tb/tb_counter.v rtl/cap3_top.v
+"$B/vvp" -n out/counter.vvp > out/counter.log
+grep -q '^PASS counter' out/counter.log
 # Check real stream framing, bank lifetime and loss accounting independently.
 "$B/iverilog" -g2012 -DSIM_BEHAV -s tb_stream -o out/stream.vvp tb/tb_stream.v tb/sim_rpll.v rtl/cap3_top.v
 "$B/vvp" -n out/stream.vvp +nofast > out/stream.log
@@ -53,7 +56,7 @@ build_stream() {
     "$B/iverilog" -g2012 -DSIM_BEHAV -DSTREAM_BITMAP -s tb_stream -o "$dir/test.vvp" tb/tb_stream.v tb/sim_rpll.v rtl/cap3_top.v
     "$B/vvp" -n "$dir/test.vvp" +nofast > "$dir/test.log"
     grep -q '^PASS stream' "$dir/test.log"
-    build_image "$dir" -DSTREAM_BITMAP 6
+    build_image "$dir" -DSTREAM_BITMAP 13
     "$PY" tools/stockshape.py "$dir/packed.fs" out/streaming.fs
     sha256sum out/streaming.fs
 }
