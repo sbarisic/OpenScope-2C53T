@@ -22,6 +22,9 @@
 #define BUZZER_COUNT_HZ 1000000u
 #endif
 
+static volatile unsigned remaining;
+static volatile uint32_t samples, late, cycles;
+static uint32_t tone_div;
 static uint32_t s_hz;
 static uint32_t s_duty;
 static uint8_t  s_ready;
@@ -40,6 +43,18 @@ void buzzer_pwm_init(void)
     if (CRM->cfg_bit.apb2div >= 4u)
         tmr_clk *= 2u;
 
+    tone_div = tmr_clk / BUZZER_COUNT_HZ - 1u;
+    /* TMR6 is the sample clock only. The DAC2 generator uses TMR7.
+     * With the APB1 timer multiplier the period is 30000 clocks at
+     * 240 MHz, safely within this basic timer's 16 bit period. */
+    crm_periph_clock_enable(CRM_TMR6_PERIPH_CLOCK, TRUE);
+    TMR6->ctrl1 = 0;
+    TMR6->iden = 0;
+    TMR6->div = 0;
+    TMR6->pr = (clk.apb1_freq * (CRM->cfg_bit.apb1div >= 4 ? 2 : 1)) / 8000 - 1;
+    TMR6->swevt = 1;
+    TMR6->ists = 0;
+    nvic_irq_enable(TMR6_GLOBAL_IRQn, 7, 0);
     TMR11_CTRL1 = 0;
     TMR11_DIV   = tmr_clk / BUZZER_COUNT_HZ - 1u;
     TMR11_PR    = BUZZER_COUNT_HZ / 2000u - 1u;
@@ -81,6 +96,7 @@ void buzzer_pwm_set(uint32_t hz, uint32_t duty_pct)
     uint32_t period = (BUZZER_COUNT_HZ + hz / 2u) / hz;   /* counts, rounded */
     TMR11_PR   = period - 1u;
     TMR11_C1DT = period * duty_pct / 100u;
+    if (!s_hz) TMR11_SWEVT = 1;
     s_hz = (BUZZER_COUNT_HZ + period / 2u) / period;
 #else
     s_hz = hz;
@@ -91,8 +107,19 @@ void buzzer_pwm_set(uint32_t hz, uint32_t duty_pct)
 void buzzer_pwm_off(void)
 {
 #ifndef EMULATOR_BUILD
-    if (s_ready)
+    if (s_ready) {
+        /* Stop the source before clearing NVIC. Load the buffered period
+         * and zero compare now, even when cancelling a very low tone. */
+        TMR6->iden = 0;
+        TMR6->ctrl1 = 0;
+        TMR6->ists = 0;
+        NVIC_ClearPendingIRQ(TMR6_GLOBAL_IRQn);
+        remaining = 0;
+        TMR11_DIV = tone_div;
+        TMR11_PR = 499;
         TMR11_C1DT = 0;
+        TMR11_SWEVT = 1;
+    }
 #endif
     s_hz = 0;
     s_duty = 0;
@@ -102,4 +129,68 @@ void buzzer_pwm_get(uint32_t *hz, uint32_t *duty_pct)
 {
     if (hz) *hz = s_hz;
     if (duty_pct) *duty_pct = s_duty;
+}
+
+bool buzzer_playing(void) { return remaining != 0; }
+uint32_t buzzer_samples(void) { return samples; }
+uint32_t buzzer_late(void) { return late; }
+uint32_t buzzer_cycles(void) { return cycles; }
+
+#ifndef EMULATOR_BUILD
+/* Short original chirps share a signed PCM wavetable. Phase is Q16 cycles.
+ * Rendering one sample costs a lookup and bounded integer arithmetic. No
+ * allocator, flash bus access, task wakeup or RTOS call in the ISR. */
+static const int8_t wave[32] = {
+    0,25,49,71,90,106,117,125,127,125,117,106,90,71,49,25,
+    0,-25,-49,-71,-90,-106,-117,-125,-127,-125,-117,-106,-90,-71,-49,-25
+};
+static uint32_t phase, total, gain, last_cycle;
+static int32_t step, slide;
+void TMR6_GLOBAL_IRQHandler(void)
+{
+    TMR6->ists = 0;
+    if (!remaining) return;
+    uint32_t now = DWT->CYCCNT;
+    if (remaining != total && now-last_cycle >= 60000u) ++late;
+    last_cycle = now;
+    ++samples;
+    unsigned env = total-remaining;
+    if (remaining < env) env = remaining;
+    if (env > 16) env = 16;
+    int pcm = wave[(phase >> 11) & 31] * (int)(env * gain);
+    TMR11_C1DT = 128 + (pcm >> 12);
+    phase += (uint32_t)(step >> 8);
+    step += slide;
+    if (!--remaining) {
+        TMR6->iden = 0;
+        TMR6->ctrl1 = 0;
+        TMR11_C1DT = 0;
+    }
+    cycles+=DWT->CYCCNT-now;
+}
+#endif
+
+void buzzer_clip(unsigned from, unsigned to, unsigned ms, unsigned volume)
+{
+    buzzer_pwm_off();
+#ifndef EMULATOR_BUILD
+    if (!ms || !volume) return;
+    total = ms * 8;
+    phase = 0;
+    gain = volume * 24;
+    step = (int32_t)(from * 2097);
+    slide = ((int32_t)(to * 2097) - step) / (int32_t)total;
+    /* 240 MHz / 8 / 256 = 117.2 kHz carrier. PB9 stays on TMR11.
+     * Reset the sample counter so every first sample gets a full period. */
+    TMR11_DIV = 7;
+    TMR11_PR = 255;
+    TMR11_SWEVT = 1;
+    remaining = total;
+    TMR6->cval = 0;
+    TMR6->ists = 0;
+    TMR6->iden = 1;
+    TMR6->ctrl1 = 1;
+#else
+    (void)from; (void)to; (void)ms; (void)volume;
+#endif
 }

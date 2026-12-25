@@ -24,6 +24,8 @@ extern void system_clock_config(void);
 #include "ui.h"
 #include "presenter.h"
 #include "profile_record.h"
+#include "audio_ui.h"
+#include "audio_record.h"
 #include "scope_softkey.h"
 #include "scope_geom.h"
 #include "scope_layout.h"
@@ -142,6 +144,23 @@ static bool startup_record_valid(void)
            startup_page[3] == startup_settings_checksum(startup_page[2]);
 }
 
+static audio_config_t saved_audio;
+static bool audio_written;
+static bool program_audio(unsigned i)
+{
+    audio_record_t r={AUDIO_V1,audio_config,0};
+    r.check=audio_checksum(&r);
+    for (unsigned j=0;j<AUDIO_WORDS;j++) {
+        uint32_t w;
+        memcpy(&w,(const char *)&r+4*j,4);
+        if (w!=UINT32_MAX && flash_word_program(STARTUP_SETTINGS_ADDR+4*(i+j),w)!=FLASH_OPERATE_DONE)
+            return false;
+        if (startup_page[i+j]!=w) return false;
+    }
+    saved_audio=r.data;
+    audio_written=true;
+    return true;
+}
 static bool startup_mode_save(startup_mode_t mode)
 {
 #ifdef DISPLAY_PIPELINE
@@ -157,8 +176,9 @@ static bool startup_mode_save(startup_mode_t mode)
     unsigned used = 0;
     while (used < 4 && startup_page[used] != UINT32_MAX) ++used;
 #ifdef DISPLAY_PIPELINE
-    if (used==4 && !profile_writable(startup_page,STARTUP_PAGE_WORDS)) return false;
-    for (unsigned i = used==4 ? 6 : used; i < STARTUP_PAGE_WORDS; ++i)
+    if (used==4 && (!profile_writable(startup_page,6) ||
+                    !audio_scan(startup_page,STARTUP_PAGE_WORDS,NULL))) return false;
+    for (unsigned i = used==4 ? STARTUP_PAGE_WORDS : used; i < STARTUP_PAGE_WORDS; ++i)
 #else
     for (unsigned i = used; i < STARTUP_PAGE_WORDS; ++i)
 #endif
@@ -174,6 +194,8 @@ static bool startup_mode_save(startup_mode_t mode)
     bool ok = used == 0 || flash_sector_erase(STARTUP_SETTINGS_ADDR) == FLASH_OPERATE_DONE;
     for (unsigned i = 0; ok && i < (quality ? 6u : 4u); ++i)
         ok = flash_word_program(STARTUP_SETTINGS_ADDR + 4u * i, words[i]) == FLASH_OPERATE_DONE;
+    if (ok && (audio_written || memcmp(&audio_config,&saved_audio,sizeof saved_audio)))
+        ok=program_audio(6);
     flash_bank2_lock();
     return ok && startup_record_valid() && startup_page[2] == (uint32_t)mode &&
            (quality ? profile_quality(startup_page) :
@@ -184,12 +206,45 @@ static bool startup_mode_save(startup_mode_t mode)
 static void startup_mode_load(void)
 {
 #ifdef STARTUP_SETTINGS_ADDR
+    saved_audio=audio_config;
     if (startup_record_valid()) {
+        (void)audio_scan(startup_page,STARTUP_PAGE_WORDS,&audio_config);
+        saved_audio=audio_config;
+        audio_written=startup_page[6]==AUDIO_V1;
         startup_mode = (startup_mode_t)startup_page[2];
 #ifdef DISPLAY_PIPELINE
         display_quality=profile_quality(startup_page);
 #endif
     }
+#endif
+}
+
+void save_audio(bool flush)
+{
+#ifdef STARTUP_SETTINGS_ADDR
+    static uint32_t failed;
+    uint32_t now=xTaskGetTickCount();
+    if (!audio_dirty || (!flush && (now-audio_edited<1800 || (failed && now-failed<30000))))
+        return;
+    vTaskSuspendAll();
+    bool ok=audio_valid(&audio_config);
+    if (ok && memcmp(&saved_audio,&audio_config,sizeof saved_audio)) {
+        unsigned i=audio_scan(startup_page,STARTUP_PAGE_WORDS,NULL);
+        if (i && startup_record_valid() && profile_writable(startup_page,6) &&
+            i+AUDIO_WORDS<=STARTUP_PAGE_WORDS) {
+            flash_bank2_unlock();
+            ok=program_audio(i);
+            flash_bank2_lock();
+        } else ok=startup_mode_save(startup_mode);
+    }
+    audio_dirty=false;
+    (void)xTaskResumeAll();
+    if (!ok) {
+        failed=now;
+        scope_show_popup("Audio save failed");
+    }
+#else
+    (void)flush;
 #endif
 }
 
@@ -1226,7 +1281,10 @@ static void vInputTask(void *pvParameters)
         if (stream_active()) (void)input_auto_off_activity(xDisplayQueue);
         else
 #endif
-        input_auto_off_service(xDisplayQueue);
+        {
+            save_audio(false);
+            input_auto_off_service(xDisplayQueue);
+        }
 
         /* Check in with health monitor */
         health_checkin(health_slot_input);
@@ -1265,6 +1323,11 @@ static void update_status(unsigned periods)
 {
     uptime_seconds+=periods;
     battery_update();
+    static bool warned;
+    if (battery_is_critical() && !battery_is_charging()) {
+        if (!warned) audio_cue(FX_BATTERY);
+        warned=true;
+    } else if (battery_is_charging() || battery_percent()>15) warned=false;
     uint8_t cmd = DCMD_DRAW_STATUS_BAR;
     /* Zero timeout is intentional: timer service task is highest priority,
      * so blocking here would stall all timers including the health check.
@@ -1588,6 +1651,7 @@ int main(void)
      * Priority 2 — above display (1) but below input (4) and FPGA tasks. */
     usb_debug_create_task();
     continuity_buzzer_create_task();
+    audio_cue(FX_START);
     meter_autoselect_create_task();
 #ifdef DISPLAY_PIPELINE
     scope_timing_init();

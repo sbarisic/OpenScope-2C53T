@@ -5,6 +5,8 @@
 #include "continuity_buzzer.h"
 #include "continuity_veto.h"
 #include "buzzer_pwm.h"
+#include "audio_ui.h"
+#include "meter_autoselect.h"
 #include "at32f403a_407.h"
 #include "fpga.h"
 #include "meter_data.h"
@@ -92,6 +94,8 @@ void EXINT3_IRQHandler(void)
 /* PC3 short detector. Sampled every 1 ms in Fast or while beeping and
  * every 5 ms otherwise; at 2.24 kHz that is ~2 or ~11 edges per sample. */
 static struct {
+    TickType_t stable, resumed;
+    bool possible_break;
     bool       seen;          /* PC3 tone seen at least once this session */
     volatile bool is_short;   /* also sampled by the display task */
     uint32_t   last_edges;    /* pc3_edges at the previous sample */
@@ -117,6 +121,26 @@ static void hw_detect_sample(TickType_t now)
     uint32_t e = pc3_edges;
     uint32_t fresh = e - hw.last_edges;
     hw.last_edges = e;
+
+    /* Look BEFORE the release tail extends contact. A gap requires an
+     * observed empty poll and 5 ms of renewed contact, so delayed task
+     * dispatch by itself cannot create a break. */
+    if (!hw.is_short) {
+        hw.stable=now;
+        hw.possible_break=false;
+    } else if (fresh) {
+        unsigned gap=now-hw.last_edge_tick;
+        if (gap>=pdMS_TO_TICKS(5)) {
+            hw.possible_break=hw.possible_break && gap<=pdMS_TO_TICKS(100);
+            hw.stable=hw.resumed=now;
+        } else if (hw.possible_break && now-hw.resumed>=pdMS_TO_TICKS(5)) {
+            if (meter_continuity_fast()) audio_break();
+            hw.possible_break=false;
+        }
+    } else if (now-hw.last_edge_tick>=pdMS_TO_TICKS(4)) {
+        hw.possible_break=hw.last_edge_tick-hw.stable>=pdMS_TO_TICKS(100);
+        hw.resumed=now;
+    }
 
     /* One stray edge cannot start a beep; once beeping, any edge holds it. */
     if (fresh >= CONT_DETECT_MIN_EDGES || (hw.is_short && fresh > 0))
@@ -260,29 +284,24 @@ static void buzzer_task(void *arg)
         }
         buzzer_active_now = force_active || continuity_short_active(now);
 
-        /* The timer makes the tone; this only starts and stops it, so a
-         * `beep` from the shell is left alone while no short is present.
-         * The 1 ms / 5 ms cadence is the short detector's sampling rate. */
-        if (buzzer_active_now) {
-            if (!sounding) {
-                buzzer_pwm_set(cont_tone_hz, cont_tone_duty);
-                sounding = true;
-                buzzer_start_count++;
-            }
-            vTaskDelay(pdMS_TO_TICKS(BUZZER_TASK_MS));
-        } else {
-            if (sounding) {
-                buzzer_pwm_off();
-                sounding = false;
-            }
-            /* In Fast, check every tick even while waiting for contact.
-             * A sustained ~2.24 kHz BUZ signal supplies two edges per ms.
-             * This bounds the nominal polling interval, not chip latency. */
-            bool fast_idle = current_mode == MODE_MULTIMETER && meter_submode == 7 &&
-                             meter_continuity_fast();
-            vTaskDelay(pdMS_TO_TICKS(fast_idle ? BUZZER_TASK_MS : BUZZER_IDLE_MS));
-        }
+        if (buzzer_active_now && !sounding) ++buzzer_start_count;
+        sounding=buzzer_active_now;
+        bool meter=current_mode==MODE_MULTIMETER;
+        bool fast=meter && meter_submode==7 && meter_continuity_fast();
+        bool monitor=meter && meter_layout==METER_LAYOUT_AUDIO;
+        audio_context(meter,meter_submode,monitor,meter_hold_enabled && meter_hold_locked,now);
+        if (monitor && (fpga_meter_transition_busy() || meter_autoselect_is_running()))
+            audio_invalid(meter_submode,false);
+        if (current_mode!=MODE_SETTINGS || settings_depth<SOUND_MENU ||
+            settings_depth>SOUND_PREVIEW) audio_cancel_preview();
+        audio_service(now,sounding,cont_tone_hz,cont_tone_duty);
+        vTaskDelay(pdMS_TO_TICKS((fast || sounding || monitor) ? BUZZER_TASK_MS : BUZZER_IDLE_MS));
     }
+}
+
+unsigned buzzer_stack_free(void)
+{
+    return buzzer_task_handle ? uxTaskGetStackHighWaterMark(buzzer_task_handle) : 0;
 }
 
 void continuity_buzzer_create_task(void)
@@ -293,7 +312,7 @@ void continuity_buzzer_create_task(void)
     if (buzzer_task_handle != NULL) {
         return;
     }
-    if (xTaskCreate(buzzer_task, "buzz", 192, NULL, 2,
+    if (xTaskCreate(buzzer_task, "buzz", 256, NULL, 2,
                     &buzzer_task_handle) == pdPASS) {
         buzzer_task_started = true;
     } else {
@@ -313,7 +332,6 @@ void continuity_buzzer_force_ms(uint32_t duration_ms)
     if (duration_ms == 0) {
         buzzer_force_until_tick = 0;
         buzzer_active_now = false;
-        buzzer_pwm_off();
         return;
     }
     if (duration_ms > 5000U) {

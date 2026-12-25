@@ -20,7 +20,16 @@ static int history_decimals;
 static uint32_t now = 400;
 static uint32_t xTaskGetTickCount(void) { return now; }
 static int hold_stable_count, meter_submode, meter_layout, meter_rel_enabled;
-enum { METER_LAYOUT_CHART=1, METER_LAYOUT_STATS };
+enum { METER_LAYOUT_CHART=1, METER_LAYOUT_STATS, METER_LAYOUT_AUDIO=5 };
+static float audio_raw, audio_count;
+static bool fpga_meter_transition_busy(void) { return false; }
+static bool meter_autoselect_is_running(void) { return false; }
+static void audio_invalid(unsigned m,bool ol) { (void)m; (void)ol; }
+static void audio_report(unsigned m,float raw,float filtered,float count,uint32_t tick)
+{
+    assert(m==(unsigned)meter_submode && isfinite(filtered) && tick<=now);
+    audio_raw=raw; audio_count=count;
+}
 static unsigned chart_head, chart_count;
 static float chart_buf[300], chart_min, chart_max, hist_min_val, hist_max_val;
 static float meter_min_val, meter_max_val, meter_avg_accum, meter_avg_error, meter_rel_reference;
@@ -88,6 +97,7 @@ static void test_resistance(void)
     assert(meter_observe() && meter_data_snapshot(&r));
     filtered_reading(&r);
     format_resistance(&r);
+    assert(fabsf(audio_raw-220.4f)<.001f && fabsf(audio_count-.1f)<.00001f);
     assert(!strcmp(r.display_str, "220.4") && !strcmp(r.unit_suffix, "Ohm"));
     assert(!strcmp(history_unit, "Ohm") && history_decimals == 1);
     assert(meter_data_snapshot(&r) && !strcmp(r.display_str,"0.2204") &&

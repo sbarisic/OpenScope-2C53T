@@ -1,6 +1,7 @@
 /* Exercise the actual key, display and meter tasks, including ticks while
  * the picker is open. Browsing must never request the highlighted mode. */
 #include "sim.h"
+#include "audio_ui.h"
 #include "ui.h"
 #include "meter_data.h"
 #include "theme.h"
@@ -110,7 +111,7 @@ int main(void)
     assert(font_string_width("DC Current (mA)", &font_medium) <= 141);
     assert(font_string_width("AC Current (mA)", &font_medium) <= 141);
     assert(font_string_width("Fuse (DC V only)", &font_medium) <= 141);
-    /* Outside DC V the short column has just one selectable item. */
+    /* Fuse is DC only. AC and resistance can still reach Audio. */
     for (unsigned m = 10; m; --m) {
         assert(meter_submode == m);
         press(BTN_PRM);
@@ -118,11 +119,11 @@ int main(void)
         press(BTN_UP);
         expect_view(2);
         press(BTN_RIGHT);
-        expect_view(3);
+        expect_view(audio_supported(m)?5:3);
         press(BTN_DOWN);
         expect_view(3);
         press(BTN_UP);
-        expect_view(3);
+        expect_view(audio_supported(m)?5:3);
         press(BTN_PRM);
         assert(!meter_picker_active() && meter_layout == METER_LAYOUT_BIG && meter_submode == m);
         press(BTN_LEFT);
@@ -182,7 +183,21 @@ int main(void)
     press(BTN_PRM);
     expect_view(2);
     press(BTN_RIGHT);
-    expect_view(4);
+    expect_view(5);
+    press(BTN_OK);
+    assert(meter_layout==METER_LAYOUT_AUDIO);
+    unsigned old=audio_mode(0)->span;
+    press(BTN_SELECT);
+    assert(monitor_editing());
+    press(BTN_RIGHT);
+    press(BTN_MENU);
+    assert(!monitor_editing() && audio_mode(0)->span==old);
+    press(BTN_SELECT);
+    press(BTN_RIGHT);
+    press(BTN_OK);
+    assert(!monitor_editing() && audio_mode(0)->span==old+1 && !meter_hold_is_on());
+    press(BTN_PRM);
+    expect_view(5);
     press(BTN_DOWN);
     expect_view(3);
     low_limit(before);
@@ -207,6 +222,8 @@ int main(void)
 
     press(BTN_PRM);
     press(BTN_UP);
+    expect_view(5);
+    press(BTN_UP);
     expect_view(4);
     /* Guard against a stale highlight if DC V ceases to be active. */
     meter_submode = 1;
@@ -215,6 +232,8 @@ int main(void)
     assert(!meter_picker_needs_refresh());
     meter_picker_key(BTN_OK);
     assert(meter_submode == 1 && meter_layout == METER_LAYOUT_LIMITS);
+    press(BTN_DOWN);
+    expect_view(5);
     press(BTN_DOWN);
     expect_view(3);
     meter_submode = 0;
@@ -253,6 +272,6 @@ int main(void)
     current_mode = MODE_OSCILLOSCOPE;
     sim_step(300);
     assert(!meter_picker_active());
-    puts("Meter pickers: 11 functions, 5 views, HOLD, REL, limits, live updates and Fuse pages passed");
+    puts("Meter pickers: 11 functions, 6 views, HOLD, REL, limits, live updates and Fuse pages passed");
     return 0;
 }

@@ -14,6 +14,12 @@
 #define BUZZER_PWM_H
 
 #include <stdint.h>
+#include <stdbool.h>
+void buzzer_clip(unsigned from, unsigned to, unsigned ms, unsigned volume);
+bool buzzer_playing(void);
+uint32_t buzzer_samples(void);
+uint32_t buzzer_late(void);
+uint32_t buzzer_cycles(void);
 
 #define BUZZER_HZ_MIN   20u
 #define BUZZER_HZ_MAX   20000u

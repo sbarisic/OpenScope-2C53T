@@ -26,6 +26,7 @@
 #include "rtt.h"
 #include "continuity_buzzer.h"
 #include "buzzer_pwm.h"
+#include "audio_service.h"
 #include "esp_comm.h"
 #include "battery.h"
 #include "button_scan.h"
@@ -1812,16 +1813,21 @@ static bool beep_parse(const char **pp, uint32_t *out)
 
 static void beep_play(uint32_t hz, uint32_t ms, uint32_t duty)
 {
-    uint32_t got_hz = 0, got_duty = 0;
-    buzzer_pwm_set(hz, duty);
-    buzzer_pwm_get(&got_hz, &got_duty);
-    usb_debug_printf("beep %lu Hz %lu ms duty %lu%%\r\n", got_hz, ms, got_duty);
+    audio_usb(hz,ms,duty);
+    usb_debug_printf("beep %lu Hz %lu ms duty %lu%%\r\n", hz, ms, duty);
     vTaskDelay(pdMS_TO_TICKS(ms));
-    buzzer_pwm_off();
+
 }
 
 static void cmd_beep(const char *args)
 {
+    while (args && *args==' ') ++args;
+    if (args && !strcmp(args,"status")) {
+        audio_status_t s=audio_status();
+        usb_debug_printf("tone=%u pitch=%u alarm=%d valid=%u breaks=%lu clips=%u samples=%lu late=%lu cycles=%lu stack=%u\r\n",
+            audio_output_hz(),s.hz,s.alarm,s.valid,s.breaks,audio_clips(),buzzer_samples(),buzzer_late(),buzzer_cycles(),buzzer_stack_free());
+        return;
+    }
     const char *p = args ? args : "";
     while (*p == ' ') p++;
     uint32_t a = 0, b = 0, c = 0;
@@ -4664,6 +4670,7 @@ static const char *meter_layout_name(uint8_t layout)
     case METER_LAYOUT_STATS:  return "stats";
     case METER_LAYOUT_FUSE:   return "fuse";
     case METER_LAYOUT_LIMITS: return "limits";
+    case METER_LAYOUT_AUDIO: return "audio";
     default:                 return "?";
     }
 }
@@ -4783,8 +4790,14 @@ static void cmd_mode(const char *args)
             return;
         }
 
+        if (layout==METER_LAYOUT_AUDIO && !audio_supported(submode)) {
+            usb_send_str("ERR: Audio requires DC V, AC V or resistance\r\n");
+            return;
+        }
         menu_cancel(); meter_picker_cancel();
         current_mode = MODE_MULTIMETER;
+        if (meter_submode!=submode) meter_hold_release();
+        if (layout==METER_LAYOUT_AUDIO && meter_rel_enabled) meter_toggle_relative();
         meter_submode = (uint8_t)submode;
         meter_layout = (uint8_t)layout;
         meter_reset_minmaxavg();
@@ -8761,6 +8774,7 @@ static const shell_cmd_t shell_cmds[] = {
           "buzzer test [ms]                Force continuity buzzer briefly\r\n"),
     CMD_A("beep", cmd_beep, SC_NEEDARGS,
           "beep <hz> [ms] [duty]           Play a tone (TMR11 on PB9)\r\n"
+          "beep status                    Audio diagnostics and sample timing\r\n"
           "beep sweep <lo> <hi> <step> [ms] A tone per step\r\n"
           "beep tone [hz [duty]]           Show/set the continuity tone (RAM)\r\n"),
     CMD_A("mem read", cmd_mem_read, SC_NEEDARGS,

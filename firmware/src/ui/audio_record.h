@@ -1,0 +1,54 @@
+#pragma once
+#include "audio_service.h"
+#include <string.h>
+#include <math.h>
+
+/* Internal 2 KiB startup page. Preserve OSC2 words 0..3, optional quality
+ * marker 4..5. Append audio records to avoid erasing on each adjustment.
+ * Only compact a page whose entire non-erased content is recognized. */
+#define AUDIO_V1 0x31445541u
+typedef struct {
+    uint32_t version;
+    audio_config_t data;
+    uint32_t check;
+} audio_record_t;
+enum { AUDIO_WORDS=sizeof(audio_record_t)/4 };
+_Static_assert(sizeof(audio_record_t)==52,"change the audio record version");
+static inline uint32_t audio_checksum(const audio_record_t *r)
+{
+    const unsigned char *p=(const unsigned char *)r;
+    uint32_t hash=2166136261u;
+    for (unsigned i=0;i<sizeof(*r)-4;i++) hash=(hash^p[i])*16777619u;
+    return hash & 0x7fffffffu; /* an erased last word cannot commit */
+}
+static inline bool audio_valid(const audio_config_t *c)
+{
+    if (c->contact>10 || c->alerts>10 || c->ui>10 || c->reserved ||
+        (c->enabled>>FX_COUNT)) return false;
+    for (unsigned i=0;i<3;i++) {
+        const monitor_config_t *m=&c->mode[i];
+        if (m->features>15 || m->repeat>3 || m->sensitivity>4 ||
+            m->span>(i==2?6:3) || !isfinite(m->low) || !isfinite(m->high) ||
+            m->low<(i?0:-1000) || m->high>(i==2?100000000:1000) ||
+            m->low>=m->high) return false;
+    }
+    return true;
+}
+/* Returns next free word, or zero to inhibit writes on foreign or torn
+ * data. A prior verified record is still usable in the latter case. */
+static inline unsigned audio_scan(const volatile uint32_t *p,unsigned words,audio_config_t *out)
+{
+    unsigned i=6;
+    while (i+AUDIO_WORDS<=words && p[i]==AUDIO_V1) {
+        audio_record_t r;
+        for (unsigned j=0;j<AUDIO_WORDS;j++) {
+            uint32_t w=p[i+j];
+            memcpy((char *)&r+4*j,&w,4);
+        }
+        if (r.check!=audio_checksum(&r) || !audio_valid(&r.data)) return 0;
+        if (out) *out=r.data;
+        i+=AUDIO_WORDS;
+    }
+    for (unsigned j=i;j<words;j++) if (p[j]!=UINT32_MAX) return 0;
+    return i;
+}

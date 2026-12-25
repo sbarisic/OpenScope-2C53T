@@ -16,6 +16,7 @@
 /* Debounced PC3 tone only, independent of the reading and USB test beeps. */
 bool continuity_buzzer_pc3_active(void);
 void continuity_buzzer_init(void);
+unsigned buzzer_stack_free(void);
 void continuity_buzzer_create_task(void);
 void continuity_buzzer_force_ms(uint32_t duration_ms);
 void continuity_buzzer_snapshot(bool *task_started, bool *active,

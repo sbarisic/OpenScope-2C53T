@@ -17,6 +17,7 @@
  */
 
 #include "ui.h"
+#include "audio_ui.h"
 #include "fmt_float.h"
 #include "lcd.h"
 #include "font.h"
@@ -448,7 +449,7 @@ void meter_screen_invalidate(void)
 
 bool meter_screen_needs_periodic_redraw(void)
 {
-    return meter_debug_overlay || (meter_hold_enabled && !meter_hold_locked);
+    return meter_layout==METER_LAYOUT_AUDIO || meter_debug_overlay || (meter_hold_enabled && !meter_hold_locked);
 }
 
 /* Graph and Stats own the same part of the panel and never coexist.
@@ -817,11 +818,11 @@ static const char *const meter_short_names[METER_SUBMODE_COUNT] = {
 };
 
 static const char *const meter_view_names[METER_LAYOUT_COUNT] = {
-    "Big", "Graph", "Stats", "Fuse", "Limits",
+    "Big", "Graph", "Stats", "Fuse", "Limits", "Audio",
 };
 static const uint8_t meter_view_order[METER_LAYOUT_COUNT] = {
     METER_LAYOUT_BIG, METER_LAYOUT_CHART, METER_LAYOUT_STATS,
-    METER_LAYOUT_LIMITS, METER_LAYOUT_FUSE,
+    METER_LAYOUT_LIMITS, METER_LAYOUT_FUSE, METER_LAYOUT_AUDIO,
 };
 
 static int str_decimals(const char *s)
@@ -925,6 +926,7 @@ void meter_hold_toggle_now(void)
 
 static void meter_function_set(uint8_t m)
 {
+    if (meter_layout==METER_LAYOUT_AUDIO && !audio_supported(m)) meter_layout=METER_LAYOUT_BIG;
     meter_submode = m;
     meter_reset_minmaxavg();
     meter_hold_release();
@@ -1180,8 +1182,8 @@ static void draw_meter_big(const meter_mode_info_t *m, uint8_t mode,
     } else if (mode == 7 && meter_continuity_fast()) {
         /* No pulses can also mean an absent BUZ connection. Never infer
          * an open circuit from silence. The digits still show resistance. */
-        snprintf(sub, sizeof sub, "%s", meter_screen_last_continuity_flash
-                 ? "Fast - tone detected" : "Fast - waiting for tone");
+        snprintf(sub, sizeof sub, "Fast %s  Breaks %lu", meter_screen_last_continuity_flash
+                 ? "contact" : "waiting",(unsigned long)audio_status().breaks);
     } else if (mode == 7 && live) {
         snprintf(sub, sizeof sub, "%s  (beeps below %d Ohm)",
                  meter_screen_last_continuity_flash ? "SHORT" : "OPEN",
@@ -1319,9 +1321,11 @@ static unsigned picker_rows(bool view)
     return ((view ? METER_LAYOUT_COUNT : METER_SUBMODE_COUNT) + 1) / 2;
 }
 
-static unsigned view_choices(void)
+static bool view_allowed(unsigned i)
 {
-    return METER_LAYOUT_COUNT - (meter_submode != 0);
+    unsigned v=meter_view_order[i];
+    return v==METER_LAYOUT_FUSE ? meter_submode==0 :
+           v!=METER_LAYOUT_AUDIO || audio_supported(meter_submode);
 }
 
 static unsigned picker_index(uint8_t choice)
@@ -1330,7 +1334,7 @@ static unsigned picker_index(uint8_t choice)
 }
 
 bool meter_picker_active(void) { return picker_choice != 0; }
-void meter_picker_cancel(void) { picker_choice = 0; }
+void meter_picker_cancel(void) { picker_choice = 0; monitor_cancel(); }
 
 /* AUTO can still be restoring the original function when View opens. */
 bool meter_picker_needs_refresh(void)
@@ -1347,7 +1351,7 @@ static void skp_function(void)
 static void skp_view(void)
 {
     ui_popup_overlay_cancel();
-    unsigned n = view_choices(), i = 0;
+    unsigned n = METER_LAYOUT_COUNT, i = 0;
     while (i < n && meter_view_order[i] != meter_layout) ++i;
     picker_choice = PICK_VIEW | (i < n ? i + 1 : 1);
 }
@@ -1355,6 +1359,7 @@ static void skp_view(void)
 static void apply_view(uint8_t layout)
 {
     if (layout == meter_layout) return;
+    if (layout==METER_LAYOUT_AUDIO && meter_rel_enabled) meter_toggle_relative();
     meter_layout = layout;
     if (layout == METER_LAYOUT_LIMITS) {
         meter_ext_t *e = meter_ext();
@@ -1368,7 +1373,7 @@ void meter_picker_key(button_id_t button)
     if (!choice) return;
     bool view = choice & PICK_VIEW;
     unsigned rows = picker_rows(view);
-    unsigned count = view ? view_choices() : METER_SUBMODE_COUNT;
+    unsigned count = view ? METER_LAYOUT_COUNT : METER_SUBMODE_COUNT;
     unsigned m = picker_index(choice);
     unsigned first = m < rows ? 0 : rows;
     unsigned last = first ? count - 1 : rows - 1;
@@ -1382,7 +1387,7 @@ void meter_picker_key(button_id_t button)
         break;
     case BTN_OK:
         if (meter_autoselect_is_running()) return; /* AUTO is restoring the previous mode */
-        if (m >= count) return;
+        if (m >= count || (view && !view_allowed(m))) return;
         if (view) apply_view(meter_view_order[m]);
         else if (m != meter_submode) meter_function_set((uint8_t)m);
         meter_picker_cancel();
@@ -1395,6 +1400,10 @@ void meter_picker_key(button_id_t button)
         return;
     default:
         return; /* never operate a hidden meter control */
+    }
+    while (view && !view_allowed(m)) {
+        if (button!=BTN_DOWN) m=m==rows ? count-1 : m-1;
+        else m=m>=count-1 ? rows : m+1;
     }
     picker_choice = (choice & PICK_VIEW) | (m + 1);
 }
@@ -1418,13 +1427,13 @@ static void picker_cell(bool view, unsigned m, bool selected, const theme_t *th)
     const unsigned w = LCD_WIDTH / 2 - 10;
     const unsigned x = 6 + (m / rows) * (LCD_WIDTH / 2 - 2);
     const unsigned y = PICK_TOP + (m % rows) * step;
-    const bool disabled = view && m >= view_choices();
+    const bool disabled = view && !view_allowed(m);
     const char *label = view ? meter_view_names[meter_view_order[m]] : picker_name(m);
     if (disabled) selected = false;
     uint16_t bg = selected ? th->highlight : th->status_bar_bg;
     uint16_t fg = selected ? th->background : th->text_primary;
     lcd_fill_rect(x, y, 9, step - 3, bg);
-    draw_band_text(x + 9, y, w - 9, step - 3, disabled ? "Fuse (DC V only)" : label,
+    draw_band_text(x + 9, y, w - 9, step - 3, disabled ? (meter_view_order[m]==METER_LAYOUT_FUSE?"Fuse (DC V only)":"Audio (V/Ohm)") : label,
                    disabled ? th->text_secondary : fg, bg, &font_medium, FONT_ALIGN_LEFT);
 }
 
@@ -1588,6 +1597,14 @@ static void skp_cont(void)
     scope_show_popup(t);
 }
 
+static void clear_peak(void) { audio_reset_peak(); scope_show_popup("Peak reset"); }
+static void peak_label(char *b,uint8_t n) { snprintf(b,n,"Reset"); }
+static const softkey_bar_t meter_bar_audio = {{
+    { "Function", skv_function, skp_function, NULL },
+    { "Options", monitor_span, monitor_edit, NULL },
+    { "Peak", peak_label, clear_peak, NULL },
+    { "View", skv_view, skp_view, NULL },
+}};
 static const softkey_bar_t meter_bar_cont = {{
     { "Function", skv_function,  skp_function, NULL },
     { "Reset",    skv_reset,     skp_reset,    NULL },
@@ -1628,6 +1645,7 @@ static const softkey_bar_t meter_bar_fuse_scan = {{
 
 const softkey_bar_t *meter_softkey_bar(uint8_t layout, uint8_t submode)
 {
+    if (layout == METER_LAYOUT_AUDIO) return &meter_bar_audio;
     if (layout == METER_LAYOUT_LIMITS) return &meter_bar_limits;
     if (layout == METER_LAYOUT_FUSE)
         return fuse_view == FUSE_VIEW_SCAN  ? &meter_bar_fuse_scan
@@ -1753,7 +1771,7 @@ void draw_meter_screen(void)
     /* A repaint, popup dismissal or view change can present the same
      * meter frame again. Only advance history for a new observation. */
 #ifdef DISPLAY_PIPELINE
-    if (layout == METER_LAYOUT_BIG || layout == METER_LAYOUT_STATS || layout == METER_LAYOUT_CHART)
+    if (layout == METER_LAYOUT_AUDIO || layout == METER_LAYOUT_BIG || layout == METER_LAYOUT_STATS || layout == METER_LAYOUT_CHART)
         filtered_reading(&reading);
 #else
     bool new_sample = !meter_stats_valid || last_sample != reading.update_count ||
@@ -1774,6 +1792,17 @@ void draw_meter_screen(void)
     }
 
 #ifndef DISPLAY_PIPELINE
+    /* Builds without the history consumer (including the web simulator)
+     * still feed one observation per new decoded meter report. */
+    audio_context(true,mode,layout==METER_LAYOUT_AUDIO,meter_hold_is_on(),xTaskGetTickCount());
+    if (has_live_reading && new_sample && reading.unit_suffix) {
+        if (reading.result_class==METER_RESULT_NORMAL && str_is_number(value_str)) {
+            float scale=meter_unit_scale(reading.unit_suffix);
+            float count=scale;
+            for (int i=str_decimals(value_str);i>0;i--) count*=.1f;
+            audio_report(mode,current_val*scale,current_val*scale,count,xTaskGetTickCount());
+        } else audio_invalid(mode,reading.result_class==METER_RESULT_OVERLOAD);
+    }
     if (mode == 6 && has_live_reading && reading.result_class == METER_RESULT_NORMAL)
         history_units(reading.unit_suffix, str_decimals(value_str));
 #endif
@@ -1914,6 +1943,9 @@ void draw_meter_screen(void)
         draw_fuse_screen(mv, dec, steady, full_clear);
         break;
     }
+    case METER_LAYOUT_AUDIO:
+        monitor_draw(mode,value_str,display_unit(m,&reading,mode),repaint);
+        break;
     case METER_LAYOUT_LIMITS:
         draw_meter_limits(m, mode, &reading, has_live_reading, value_str);
         break;

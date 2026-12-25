@@ -8,6 +8,7 @@
  */
 
 #include "ui.h"
+#include "audio_ui.h"
 #include "presenter.h"
 #include "stream.h"
 #include "lcd.h"
@@ -172,7 +173,7 @@ static void draw_settings_top(void)
 #ifdef DISPLAY_PIPELINE
         if (i==SET_RENDER) value=display_quality ? "Quality" : "Performance";
 #endif
-        if (i == 0) value = ">";        /* Has sub-menu */
+        if (i == 0 || i == SET_SOUND) value = ">";        /* Has sub-menu */
         if (i == 2) value = auto_off_label();  /* Auto Shutdown */
         if (i == 3) value = th->name;   /* Display Mode: theme name */
         if (i == 4) value = ">";        /* Math/Persist: sub-menu */
@@ -342,6 +343,7 @@ void draw_settings_screen(void)
     }
 #endif
     switch (settings_depth) {
+    case SOUND_MENU: case SOUND_EFFECTS: case SOUND_PREVIEW: sound_draw(); break;
     case 1:  draw_settings_osc();              break;
     case 2:  draw_settings_about();            break;
     case 3:  draw_settings_math();             break;

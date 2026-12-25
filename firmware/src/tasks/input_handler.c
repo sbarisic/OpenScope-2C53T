@@ -17,6 +17,7 @@
 #include "instrument_menu.h"
 #include "acquire_rate.h"
 #include "settings_apps.h"
+#include "audio_ui.h"
 #include "stream.h"
 #ifdef CAN_LISTEN
 #include "can_listen.h"
@@ -128,6 +129,10 @@ void input_handle_settings_ok(void)
             settings_depth = 1;
             settings_sub_selected = 0;
             break;
+        case SET_SOUND:
+            settings_depth=SOUND_MENU;
+            settings_sub_selected=0;
+            break;
         case SET_SHUTDOWN: /* Auto Shutdown -- cycle Off/5/10/15/30/60 min */
             auto_off_step(1);
             break;
@@ -178,6 +183,8 @@ void input_handle_settings_ok(void)
                 /* Deliberate boundary: we are about to reboot, so anything
                  * still inside the settle window would be lost. */
                 (void)settings_store_flush(settings_now_ms());
+                save_audio(true);
+                audio_shutdown(false);
                 dfu_request_reboot();
             }
             break;
@@ -563,7 +570,9 @@ static void input_power_off(void)
     lcd_fill_rect(60, 80, 200, 80, bg);
     font_draw_string_center(160, 110, "Goodbye!",
                             th->success, bg, &font_large);
+    audio_shutdown(true);
     vTaskDelay(pdMS_TO_TICKS(500));
+    save_audio(true);
 
     /* Last chance to persist: an orderly power-off is the one place we
      * KNOW the settings are about to stop existing in RAM. Runs behind
@@ -858,6 +867,14 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
         cmd=open?DCMD_MENU_CHANGED:DCMD_REDRAW_ALL;
         send_cmd(dq,cmd);
         return cmd;
+    }
+    if (current_mode==MODE_SETTINGS && sound_key(button)) {
+        send_cmd(dq,DCMD_DRAW_SETTINGS);
+        return DCMD_DRAW_SETTINGS;
+    }
+    if (current_mode==MODE_MULTIMETER && monitor_key(button)) {
+        send_cmd(dq,DCMD_DRAW_METER);
+        return DCMD_DRAW_METER;
     }
     /* Meter softkeys and the two pickers own their input. */
     if (current_mode == MODE_MULTIMETER) {
@@ -1433,6 +1450,7 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
                 /* Reboot boundary — same reasoning as the DFU entry above. */
                 (void)settings_store_flush(settings_now_ms());
                 if (!button_scan_power_pair()) break;
+                audio_shutdown(false);
                 __DSB();
                 NVIC_SystemReset();
                 while (1) { }
@@ -1522,14 +1540,14 @@ static key_policy_t key_policy(void)
         if (m.root!=IM_MODES && m.root!=IM_RETURN) p.context|=KEY_MENU_BACK;
         return p;
     }
-    if (exclusive || settings_app_active() || meter_picker_active() ||
+    if (exclusive || settings_app_active() || meter_picker_active() || monitor_editing() ||
         (current_mode==MODE_SETTINGS && settings_depth)) context|=KEY_MENU_BACK;
     if (exclusive) context |= 1u << 12;
     else if (settings_app_active()) {
         p.layer = APP_KEYS;
         p.horizontal = p.vertical = ONCE;
     } else if (current_mode == MODE_MULTIMETER) {
-        if (!meter_picker_active()) {
+        if (!meter_picker_active() && !monitor_editing()) {
             p.layer = METER_KEYS;
             p.horizontal = ONCE;
         }
@@ -1612,6 +1630,21 @@ void input_key_resync(uint16_t held, QueueHandle_t dq)
     update_guide(dq);
 }
 
+static void accepted_key(button_id_t b,QueueHandle_t dq,bool recovery,bool repeat)
+{
+    unsigned before=meter_submode;
+    bool held=meter_hold_is_on();
+    bool preview=current_mode==MODE_SETTINGS &&
+        (settings_depth==SOUND_PREVIEW ||
+         (settings_depth==SOUND_MENU && settings_sub_selected<3 && b==BTN_OK));
+    uint8_t cmd=input_handle_button(b,dq,recovery);
+    if (preview || repeat || b==BTN_POWER || !cmd) return;
+    if (current_mode==MODE_MULTIMETER && before!=meter_submode) audio_cue(FX_FUNCTION);
+    else if (current_mode==MODE_MULTIMETER && held!=meter_hold_is_on())
+        audio_cue(held?FX_LIVE:FX_HOLD);
+    else audio_cue(b==BTN_MENU ? FX_BACK : b==BTN_OK ? FX_ACCEPT : FX_CLICK);
+}
+
 void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
 {
 #ifdef CH1_STREAM
@@ -1620,7 +1653,7 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
     key_policy_t policy = key_policy();
     if (e && e->tap) {
         if (!input_auto_off_activity(dq))
-            input_handle_button((button_id_t)e->tap, dq, false);
+            accepted_key((button_id_t)e->tap, dq, false,false);
         if (key_policy().context != policy.context) input_key_resync(keys.held, dq);
         return;
     }
@@ -1632,6 +1665,8 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
     }
     update_guide(dq);
     if (a.long_menu) {
+        monitor_cancel();
+        audio_preview(-1);
 #ifdef CH1_STREAM
 #ifdef CAN_LISTEN
         if (cl_active()) cl_key(CL_KEY_EXIT);
@@ -1649,7 +1684,7 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
     }
     for (unsigned i = 1; i <= BTN_POWER; ++i) {
         if (a.chord & KEY(i)) shortcut((button_id_t)i, &a, dq);
-        else if (a.press & KEY(i)) input_handle_button((button_id_t)i, dq, a.recovery);
+        else if (a.press & KEY(i)) accepted_key((button_id_t)i, dq, a.recovery,a.repeated & KEY(i));
         else continue;
         if (key_policy().context != policy.context) {
             input_key_resync(keys.held, dq);

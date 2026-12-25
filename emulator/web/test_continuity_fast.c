@@ -7,6 +7,8 @@
 
 volatile device_mode_t current_mode = MODE_MULTIMETER;
 volatile uint8_t meter_submode = 7;
+static unsigned breaks;
+void audio_break(void) { ++breaks; }
 static bool busy, fast = true;
 static unsigned reads;
 static meter_reading_t frame = {
@@ -44,8 +46,12 @@ int main(void)
     assert(sample(2, 2));                  /* start despite stale high reading */
     for (unsigned t = 3; t <= 1500; ++t)
         assert(sample(t, 2));              /* no reading-based veto */
-    assert(sample(1604, 0));
-    assert(!sample(1605, 0));              /* release after 105 ms */
+    assert(sample(1506,0));
+    assert(sample(1508,2));
+    for (unsigned t=1509;t<=1515;t++) assert(sample(t,2));
+    assert(breaks==1);
+    assert(sample(1619, 0));
+    assert(!sample(1620, 0));              /* release after 105 ms */
     busy = true;
     assert(!sample(1606, 8));
     busy = false;

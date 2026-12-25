@@ -255,12 +255,54 @@ and an arrow together, release and press the arrow again to move.
 | --- | --- |
 | Big | Limits |
 | Graph | Fuse (DC V only) |
-| Stats | |
+| Stats | Audio (DC V, AC V, resistance) |
 
 Outside DC voltage the picker dims and skips Fuse. To use it, choose
 **DC Voltage** in **Function** first. The meter keeps measuring while
-you browse. Changing the view preserves HOLD, the relative reference,
-history and any limits set for the current function.
+you browse. Changing the view preserves HOLD, history and the current
+function's limits. Audio turns Relative off so the tone and digits both
+follow the measured value.
+
+### Audio view
+
+Choose **MOVE → DC Voltage, AC Voltage or Resistance → OK**, then
+**PRM → Audio → OK**. The meter starts with pitch on. Limit alarms and
+new peak alerts start off. Leaving Audio stops monitoring.
+
+- **SELECT** opens Options. Use UP/DOWN to select a row and LEFT/RIGHT
+  to edit. **Adjust by** sets the step for both limits. **OK** saves the
+  changes and **MENU** cancels. Set Low below High.
+- **TRIGGER** resets the peak. The next valid report sets a silent baseline.
+- **OK** outside Options holds the digits and mutes measurement sounds.
+  Press again to resume with the next reading.
+- **MOVE** and **PRM** open Function and View. Switching to an unsupported
+  function returns to Big.
+
+Voltage pitch rises with magnitude. Choose 2, 5, 12 or 24 V for the top
+of the pitch scale. Negative DC pulses at four beats per second. Positive
+DC and AC are steady. Pitch is silent from −5 mV through +5 mV. A floating
+voltage input may still report a value.
+
+Resistance pitch rises as resistance falls. Log covers 1 Ω to 10 MΩ with
+equal pitch intervals per decade. Fixed spans are 10 Ω, 100 Ω, 1 kΩ,
+10 kΩ, 100 kΩ and 1 MΩ. Open resistance probes (OL) are silent. A valid
+reading above the pitch span gives a single warning and silences pitch
+until the reading comes back in range. For example, 220 Ω exceeds the
+100 Ω span but sounds normally on 1 kΩ. The setting affects sound only.
+
+Enable low, high and new peak alerts independently, even with pitch off.
+DC limits use signed volts. AC limits and voltage peaks use magnitude.
+Limit alarms can sound once, every second, every five seconds or
+continuously. Recovery includes a small margin to prevent chatter. Peak
+sensitivity is 0.1%, 0.5%, 1%, 5% or 10% above the last announced peak.
+Pitch follows the filtered digits. Alarms and peaks use individual valid
+reports, so they can react before the digits settle. A transient between
+reports can go undetected.
+
+Fast continuity counts brief breaks in the contact signal after stable
+contact. Its normal tone takes priority. A break chirp waits until the
+tone ends. These counts describe the meter chip's signal and cannot
+measure the physical duration of a contact bounce.
 
 ### Other buttons
 
@@ -367,11 +409,28 @@ Sine -> Square -> Triangle -> Sawtooth -> Full-Rect Sine -> Half-Rect Sine -> Pu
 
 ## Settings Mode
 
+### Sound and Light
+
+Select **Interface**, **Alerts / pitch** or **Continuity**. LEFT/RIGHT
+adjust the level in 10% steps. OK plays an example. The initial levels
+are 50%, 50% and 80% respectively. The last setting preserves the existing
+2.7 kHz continuity tone at 40% duty.
+
+**Effects** lets you toggle individual interface and warning sounds.
+**Preview** plays examples even for disabled effects, respecting the
+volume controls. Use UP/DOWN to browse, OK to play and MENU to stop
+and return. All examples use the onboard piezo.
+
+The streaming build saves these preferences and separate DC, AC and
+resistance options after about two seconds of inactivity. It uses the
+internal startup settings page. Older builds can read the original startup
+mode but may refuse changes to that page after audio preferences are saved.
+
 ### Top-Level Menu
 
 ```
 > Oscilloscope Settings    [sub-menu]
-  Sound and Light
+  Sound and Light          [sub-menu]
   Auto Shutdown            [Off / 5 / 10 / 15 / 30 / 60 min]
   Display Mode             [cycles theme]
   Math / Persist           [sub-menu]

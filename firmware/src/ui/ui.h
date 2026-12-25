@@ -146,7 +146,8 @@ enum { DEPTH_FLIGHT = 7, DEPTH_TEAPOT };
 #define METER_SUBMODE_COUNT     11
 /* PRM opens the meter view picker. Numbering keeps saved settings
  * meaningful: 0 was "Full", now the big reading that replaced it. */
-#define METER_LAYOUT_COUNT      5
+#define METER_LAYOUT_COUNT      6
+#define METER_LAYOUT_AUDIO      5
 #define METER_LAYOUT_BIG        0
 #define METER_LAYOUT_FULL       METER_LAYOUT_BIG   /* old name */
 #define METER_LAYOUT_CHART      1   /* "Graph" */

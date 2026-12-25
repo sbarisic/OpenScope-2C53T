@@ -13,7 +13,7 @@ B     = build
 FW_C  = $(filter-out %/charge_screen.c,$(wildcard $(SRC)/ui/*.c)) \
         $(filter-out %/font.c,$(wildcard $(SRC)/fonts/*.c)) $(wildcard $(SRC)/dsp/*.c) $(wildcard $(SRC)/tasks/*.c) \
         $(SRC)/util/auto_off.c \
-        $(addprefix $(SRC)/drivers/,meter_data.c meter_auto.c meter_autoselect.c fpga_meter_plan.c)
+        $(addprefix $(SRC)/drivers/,audio_service.c buzzer_pwm.c meter_data.c meter_auto.c meter_autoselect.c fpga_meter_plan.c)
 SIM_C = sim_main.c sim_rtos.c sim_lcd.c sim_text.c sim_hw.c
 
 # The release image's flags (guest-coldtrace in firmware/Makefile), plus
@@ -39,6 +39,8 @@ $(B)/main_ui.c: $(SRC)/main.c Makefile | $(B)/web $(B)/native
 
 $(B)/web/%.o: %.c $(B)/main_ui.c Makefile
 	emcc -c $(CF) -MMD $< -o $@
+$(B)/native/buzzer_pwm.o $(B)/web/buzzer_pwm.o: CF += -DEMULATOR_BUILD
+
 $(B)/native/%.o: %.c $(B)/main_ui.c Makefile
 	$(CC) -c $(CF) -g -MMD $< -o $@
 
@@ -100,7 +102,11 @@ $(B)/trace_present: $(filter-out $(B)/native/shots.o $(B)/native/scope_ui.o $(B)
 $(B)/keys_ui: $(filter-out $(B)/native/shots.o,$(NATIVE_O)) $(B)/native/test_keys_ui.o
 	$(CC) $^ $(LIBS) -o $@
 
-test: $(B)/keys_ui $(B)/trace_present native $(B)/routing $(B)/meter_refresh $(B)/continuity_fast $(B)/meter_picker $(B)/instrument_menu $(B)/tool_picker
+$(B)/audio: $(B)/native/test_audio.o $(B)/native/audio_service.o
+	$(CC) $^ $(LIBS) -o $@
+
+test: $(B)/audio $(B)/keys_ui $(B)/trace_present native $(B)/routing $(B)/meter_refresh $(B)/continuity_fast $(B)/meter_picker $(B)/instrument_menu $(B)/tool_picker
+	$(B)/audio
 	$(B)/tool_picker
 	$(B)/instrument_menu
 	$(B)/keys_ui

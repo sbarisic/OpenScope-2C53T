@@ -741,6 +741,8 @@ bool fw_loader_install_slot(uint8_t slot)
         }
     }
 #ifndef FW_LOADER_HOST_TEST
+    extern void audio_shutdown(bool);
+    audio_shutdown(false);
     fwl_ram_install(data, m.size);
     /* not reached */
 #endif

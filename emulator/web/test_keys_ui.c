@@ -3,6 +3,7 @@
 #include "ui.h"
 #include "keys.h"
 #include "settings_apps.h"
+#include "audio_ui.h"
 #include "scope_state.h"
 #include "fpga.h"
 #include "shared_mem.h"
@@ -105,12 +106,46 @@ int main(void)
     press(BTN_RIGHT);
     press(BTN_OK);
     assert(meter_layout == METER_LAYOUT_LIMITS && meter_submode == 1);
+    press(BTN_PRM);
+    press(BTN_UP);
+    press(BTN_OK);
+    assert(meter_layout==METER_LAYOUT_AUDIO);
+    shot("build/audio.rgba");
+    press(BTN_SELECT);
+    assert(monitor_editing());
+    shot("build/audio-options.rgba");
+    press(BTN_MENU);
+    assert(!monitor_editing());
     press(BTN_MENU);
     press(BTN_DOWN);
     press(BTN_RIGHT);
     press(BTN_OK);
     assert(current_mode == MODE_SETTINGS);
-    for (int i=0; i<SET_FLIGHT; ++i) press(BTN_DOWN);
+    press(BTN_DOWN);
+    press(BTN_OK);
+    assert(settings_depth==SOUND_MENU);
+    press(BTN_LEFT);
+    assert(audio_dirty && audio_config.ui==4);
+    press(BTN_RIGHT);
+    assert(audio_config.ui==5);
+    shot("build/sound.rgba");
+    press(BTN_UP);
+    press(BTN_OK);
+    assert(settings_depth==SOUND_PREVIEW);
+    press(BTN_OK);
+    shot("build/preview.rgba");
+    press(BTN_MENU);
+    assert(settings_depth==SOUND_MENU && settings_sub_selected==4);
+    press(BTN_UP);
+    press(BTN_OK);
+    assert(settings_depth==SOUND_EFFECTS);
+    press(BTN_OK);
+    assert(!(audio_config.enabled&1));
+    press(BTN_OK);
+    press(BTN_MENU);
+    press(BTN_MENU);
+    assert(settings_depth==0 && settings_selected==SET_SOUND);
+    for (int i=SET_SOUND; i<SET_FLIGHT; ++i) press(BTN_DOWN);
     assert(settings_selected == SET_FLIGHT);
     shot("build/apps.rgba");
     /* An unavailable workspace must leave the original owner untouched. */

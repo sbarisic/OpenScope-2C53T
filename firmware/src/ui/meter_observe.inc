@@ -98,7 +98,8 @@ bool meter_observe(void)
         }
         previous = h.update_count;
         if (h.submode != meter_submode || h.result_class != METER_RESULT_NORMAL ||
-            !str_is_number(h.display_str)) {
+            !str_is_number(h.display_str) || !h.unit_suffix) {
+            audio_invalid(meter_submode,h.submode==meter_submode && h.result_class==METER_RESULT_OVERLOAD);
             smoothing.valid = false;
             gap = true;
             hold_stable_count = 0;
@@ -119,6 +120,15 @@ bool meter_observe(void)
         float old = filtered_value;
         filtered_value = meter_filter(&smoothing, h.value, places, h.received);
         filtered_seq = h.update_count;
+        if (meter_layout==METER_LAYOUT_AUDIO &&
+            (fpga_meter_transition_busy() || meter_autoselect_is_running()))
+            audio_invalid(mode,false);
+        else {
+            float scale=meter_unit_scale(h.unit_suffix);
+            float count=scale;
+            for (unsigned j=0;j<places;j++) count*=.1f;
+            audio_report(mode,h.value*scale,filtered_value*scale,count,h.received);
+        }
         if (gap) {
             /* Never draw a connecting segment across lost observations.
              * Keep accumulated statistics, restart the visible trace. */
