@@ -9,9 +9,9 @@ from scipy import signal
 from scipy.io import wavfile
 
 if __package__:
-    from .check_ch1_recording import check
+    from .check_ch1_recording import check_analog
 else:
-    from check_ch1_recording import check
+    from check_ch1_recording import check_analog
 
 OUT = 48000
 
@@ -84,11 +84,7 @@ def demod(iq, mode):
 
 def preview(path, center, cutoff, search=0, seconds=3, *, longest=False):
     """Select a complete run in file order. Never mix across a gap."""
-    meta = check(path, require_continuous=not longest)
-    if meta['source'] != 0:
-        raise ValueError("select an analog CH1 recording")
-    if meta["interrupted"] or meta["queue_drops"] > meta["missing"]:
-        raise ValueError("interrupted recording or unindexed queue losses")
+    meta = check_analog(path, longest)
     if not 0 < seconds <= 60:
         raise ValueError("preview length must be in (0, 60] seconds")
     run = meta["longest"]

@@ -82,3 +82,45 @@ The fixed correction improved all five range 4 cases here. Some other
 combinations got worse, especially 32 MHz on range 5. Use the original
 lanes to check a different range or board. The 32 MHz source also has
 strong additional lines, and the results include the entire probe path.
+
+## Continuous square waves
+
+For a continuous analog CH1 recording, keep the `.u8` file and its
+`.jsonl` index together. Pass the nominal frequency in Hz. The tool uses
+NumPy and writes JSON to stdout.
+
+```sh
+python scripts/ch1_square.py capture.u8 10000
+python scripts/ch1_square.py capture.jsonl 20000 --low 130 --high 132
+python scripts/ch1_square.py capture.u8 20000 --longest
+```
+
+By default any indexed loss invalidates the run. With `--longest`, the
+tool analyzes only the longest uninterrupted section. Check
+`recording_missing` even if the frequency looks right. The report gives
+the selected source position (`input_first`), byte offset and sample
+count. Add `first_rise` and `last_rise` to `input_first` for the two
+absolute positions bounding the measured cycles. Neither mode accepts
+interrupted sessions, synthetic sources or unindexed queue losses.
+
+- Use a steady tone with at least eight samples per cycle and enough
+  samples on each plateau to cross both thresholds. The tool chooses
+  thresholds inside the 3rd to 97th percentile span. For very narrow
+  pulses or less than four counts of spread, supply both raw ADC
+  thresholds. A code at either ADC rail rejects the analysis.
+- A rising edge requires a sample at or below the low threshold followed
+  by one at or above the high threshold. The tool uses the latter
+  sample's position. It discards incomplete cycles and requires at least
+  four full cycles. Any rising period more than 25% from nominal stops
+  the fit. Check the shortest high and low times for narrow glitches.
+- Frequency uses a least-squares line through rising edges. Duty is
+  total high time divided by total time between the first and last
+  rise. The RMS phase residual includes sampling granularity, threshold
+  noise and relative drift between the two clocks. It cannot isolate
+  generator jitter.
+
+On a 6.25 MS/s recording of ESP32 GPIO18 at 10 kHz, the tool found
+50,262 complete cycles in 31,413,760 samples with no indexed losses.
+With thresholds 130 and 133, periods ranged from 624 to 626 samples.
+The fit gave 10,000.197 Hz, 49.998% duty and 0.310 samples RMS.
+The frequency assumes the scope's nominal sample clock.

@@ -893,7 +893,13 @@ python3 scripts/check_ch1_recording.py capture.u8 --continuous
 
 The checker verifies offsets and the generated pattern when applicable. It
 rejects an incomplete index or a truncated raw file. Omit `--continuous` to
-inspect a file with known gaps.
+inspect a file with known gaps. The monitor counts losses from stream
+start. The index covers only the time from the recording's `start` to
+its final `next` position. A gap before you press Record can therefore
+appear only in the monitor totals.
+
+For a known square wave, [measure frequency, duty and edge timing](ch1_response.md#continuous-square-waves)
+directly from the saved ADC samples.
 
 Audio uses a DC blocker and a 128-phase low-pass resampler to 48 kHz.
 The 192 taps at 250 kS/s scale with the source rate.

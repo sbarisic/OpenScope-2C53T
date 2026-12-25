@@ -88,6 +88,16 @@ def check(path: Path, require_continuous=False):
                              duration_s=best_count/header["rate"]))
 
 
+def check_analog(path: Path, longest=False):
+    """Validate a recording before analyzing one contiguous run of ADC data."""
+    meta = check(path, require_continuous=not longest)
+    if meta['source'] != 0:
+        raise ValueError("select an analog CH1 recording")
+    if meta["interrupted"] or meta["queue_drops"] > meta["missing"]:
+        raise ValueError("interrupted recording or unindexed queue losses")
+    return meta
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", type=Path, help="Either member of a .u8 and .jsonl pair")
