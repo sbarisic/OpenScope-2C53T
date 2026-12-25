@@ -159,7 +159,7 @@ public partial class MainWindow : Window
         if (SnapshotMode) { if (!rendering) DrawSnapshot(); return; }
         Level.Text = $"{Volume.Value:P0}";
         var l = link;
-        if (l == null) { Draw([]); if (!testing) Preview(); return; }
+        if (l == null) { displayHistory = []; Draw([]); if (!testing) Preview(); return; }
         l.AudioEnabled = Listen.IsChecked == true;
         l.TraceEnabled = ShowTrace.IsChecked == true;
         if (!testing) ShowQualification(l);
@@ -186,21 +186,30 @@ public partial class MainWindow : Window
         if (!rendering && WindowState!=WindowState.Minimized) DrawLatest(l);
     }
 
+    // The UI consumes these immutable block references synchronously.
+    // Once the quarter-second history fills, its length stays constant.
+    Block[] displayHistory = [];
+
     void DrawLatest(Link l)
     {
-        Block[] data;
         uint session;
         double? factoryZero;
         long snapshotStamp;
         lock (l.Gate)
         {
-            data = l.Running && l.TraceEnabled ? l.Trace.ToArray() : [];
+            int count = l.Running && l.TraceEnabled ? l.Trace.Count : 0;
+            if (count == 0) displayHistory = [];
+            else
+            {
+                if (displayHistory.Length != count) displayHistory = new Block[count];
+                l.Trace.CopyTo(displayHistory, 0);
+            }
             session = l.Session;
             factoryZero = l.FactoryZero;
             snapshotStamp = l.LatestTrace;
         }
-        Draw(data, session, factoryZero);
-        if (testing && l.Running && l.TraceEnabled && data.Length != 0)
+        Draw(displayHistory, session, factoryZero);
+        if (testing && l.Running && l.TraceEnabled && displayHistory.Length != 0)
             pendingTrace = snapshotStamp;
     }
 
@@ -241,10 +250,17 @@ public partial class MainWindow : Window
         return scale;
     }
 
+    (Ch1Scale Upper, bool Analog, int Width, int Height, Ch1Scale? Lower) traceAxis;
+
     // Keep ticks anchored to zero even with an asymmetric input span.
     // The full converter range stays visible, including both clipping rails.
     void DrawAxis(Ch1Scale scale, bool analog, int w, int h, Ch1Scale? second = null)
     {
+        // Spectrum replaces the grid and hides Axis. Always restore it
+        // on the first frame back, even with the same voltage scale.
+        var key = (scale, analog, w, h, second);
+        if (Axis.Visibility == Visibility.Visible && traceAxis == key) return;
+        traceAxis = key;
         CarrierLine.Visibility=Visibility.Hidden;
         SpectrumAxis.Visibility=Visibility.Hidden;
         Axis.Visibility=Visibility.Visible;
