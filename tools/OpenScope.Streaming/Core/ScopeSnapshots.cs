@@ -16,6 +16,16 @@ public sealed record ScopeSnapshot(uint Id, int Channel, uint Rate, double Milli
     public ScopeSnapshot? Second { get; init; }
     public ScopeSnapshot? RawLanes { get; internal init; }
 
+    // Match firmware/src/dsp/adc_rail.h. Only instrument records have
+    // the -28 offset. Interpolation can mask a rail on the second lane
+    // or create overshoot, so inspect the actual captured conversions.
+    public bool AtRail => RawLanes is { } pair
+        ? OnRail(pair.Samples) || (pair.Second!=null && OnRail(pair.Second.Samples))
+        : OnRail(Samples);
+
+    static bool OnRail(byte[] samples) =>
+        samples.AsSpan().IndexOfAnyExceptInRange((byte)4,(byte)226)>=0;
+
     public static ScopeSnapshot Parse(ReadOnlySpan<byte> payload, int channel)
     {
         if (payload.Length < 24 || channel is < 0 or > 1 || payload[4]!=channel)

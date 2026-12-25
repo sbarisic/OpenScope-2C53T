@@ -114,6 +114,12 @@ public class SnapshotTests
             Assert.Equal(2046,capture.Samples.Length);
             Assert.All(capture.Samples,x=>Assert.Equal(101,x));
             Assert.Equal(137,capture.RawLanes!.Second!.Samples[0]);
+            Assert.False(capture.AtRail);
+            capture.Samples[1]=227; // Derived overshoot alone is not a railed ADC.
+            Assert.False(capture.AtRail);
+            capture.Samples[1]=101;
+            capture.RawLanes.Second.Samples[100]=227;
+            Assert.True(capture.AtRail);
         }
         else
         {

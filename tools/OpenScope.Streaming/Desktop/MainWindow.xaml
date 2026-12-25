@@ -47,7 +47,7 @@
    <StackPanel Name="CouplingGroup" Grid.Column="3" Margin="0,0,12,0"><TextBlock Text="Coupling"/><ComboBox Name="Coupling" SelectedIndex="1"><ComboBoxItem>DC</ComboBoxItem><ComboBoxItem>AC</ComboBoxItem></ComboBox></StackPanel>
    <StackPanel Name="SnapshotOptions" Grid.Column="2" Grid.ColumnSpan="2" Margin="0,0,12,0" Visibility="Collapsed">
     <TextBlock Text="Snapshot view"/>
-    <ComboBox Name="SnapshotZoom" SelectedIndex="0" ToolTip="Zoom around the record center or fold one stable waveform by phase. Folding uses only the measured points in one record. Aliases can appear stable.">
+    <ComboBox Name="SnapshotZoom" SelectedIndex="0" ToolTip="Zoom, fold a stable waveform or show a Hann spectrum of one capture. Spectral peaks may include harmonics and aliases.">
      <ComboBoxItem>Full record</ComboBoxItem>
      <ComboBoxItem>2x  /  512 samples</ComboBoxItem>
      <ComboBoxItem>4x  /  256 samples</ComboBoxItem>
@@ -55,6 +55,7 @@
      <ComboBoxItem>16x  /  64 samples</ComboBoxItem>
      <ComboBoxItem>32x  /  32 samples</ComboBoxItem>
      <ComboBoxItem>Fold one cycle</ComboBoxItem>
+     <ComboBoxItem>Spectrum (FFT)</ComboBoxItem>
     </ComboBox>
    </StackPanel>
    <StackPanel Grid.Column="4" Margin="0,0,12,0"><TextBlock Text="Source"/><ComboBox Name="Source" SelectedIndex="0"><ComboBoxItem>Analog input</ComboBoxItem><ComboBoxItem>FPGA test</ComboBoxItem><ComboBoxItem>MCU test</ComboBoxItem><ComboBoxItem>MCU +20%</ComboBoxItem><ComboBoxItem>FPGA runs</ComboBoxItem><ComboBoxItem>FPGA triangle</ComboBoxItem><ComboBoxItem>Packed ramp</ComboBoxItem><ComboBoxItem>Scope CH1</ComboBoxItem><ComboBoxItem>Scope CH2</ComboBoxItem><ComboBoxItem>CH1 + CH2</ComboBoxItem><ComboBoxItem>CH1 250 MS/s</ComboBoxItem></ComboBox></StackPanel>
@@ -82,6 +83,7 @@
     </DockPanel>
     <Grid Grid.Row="1" Margin="0,0,0,8">
      <Canvas Name="Axis" Width="83" HorizontalAlignment="Left" TextBlock.Foreground="#A4B8CA" TextBlock.FontSize="13"/>
+     <Canvas Name="SpectrumAxis" Margin="96,0,0,0" TextBlock.Foreground="#A4B8CA" TextBlock.FontSize="13" Visibility="Hidden" IsHitTestVisible="False"/>
      <Canvas Name="Plot" Margin="96,0,0,0" ClipToBounds="True">
       <Path Name="GridLines" Stroke="#1F3041" StrokeThickness="1"/>
       <Line Name="ZeroLine" Stroke="#609E9C" StrokeDashArray="5,4" Visibility="Hidden"/>
@@ -101,7 +103,7 @@
   <TextBlock Grid.Row="4" Name="Stats" TextWrapping="Wrap" Margin="0,14" FontFamily="Consolas" Foreground="#B2C7D9" Text="Waiting for live samples"/>
   <DockPanel Name="CaptureControls" Grid.Row="5" Visibility="Collapsed">
    <Button Name="RecordCaptures" DockPanel.Dock="Right" Content="Record captures" Background="#963D4B" Click="ToggleCaptures" IsEnabled="False"
-           ToolTip="Save each new capture to JSON Lines. Zoom and folding only affect the display."/>
+           ToolTip="Save each new capture to JSON Lines. Snapshot views only affect the display."/>
    <StackPanel VerticalAlignment="Center" Margin="0,0,15,0">
     <TextBlock Text="Independent captures · Gaps between records · No audio" Foreground="#E8EFF5"/>
     <TextBlock Name="CaptureFile" Foreground="#9BB2C7" TextTrimming="CharacterEllipsis"/>

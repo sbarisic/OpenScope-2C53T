@@ -117,6 +117,14 @@ public partial class MainWindow
         int zoom=Math.Max(SnapshotZoom.SelectedIndex,0);
         if (w<10 || h<10 || (frame==drawn && drawnWidth==w && drawnHeight==h && drawnZoom==zoom)) return;
         drawn=frame; drawnWidth=w; drawnHeight=h; drawnZoom=zoom;
+        bool spectrum=zoom==7;
+        if (spectrum && SnapshotSpectrum.Supports(frame) &&
+            (frame.Second==null || (frame.Second.Rate==frame.Rate && SnapshotSpectrum.Supports(frame.Second))))
+        {
+            DrawSpectrum(frame,w,h);
+            return;
+        }
+        if (spectrum) zoom=0;
         int n=frame.Samples.Length;
         Block[] history=[new(0,frame.Samples,0,0)];
         bool volts=frame.MillivoltsPerCode>0;
@@ -131,6 +139,7 @@ public partial class MainWindow
             ? $"One cycle folded on CH{frame.Channel+1} · Measured points from one capture. Empty spaces have no samples. Aliases can look stable."
             : $"No stable CH{frame.Channel+1} reference · Showing the full time record. Folding needs at least 16 cycles and a verified sample rate."
             : $"Capture ID {frame.Id} · {n} usable samples per channel. Skipped counts missed records. There is dead time even when zero were skipped.";
+        if (spectrum) Footer.Text="FFT needs an ordered capture with a verified sample rate. Showing the full time record.";
         Rate.Text=frame.Rate==0 ? "Timebase unverified" :
             $"{frame.Rate/1e6:0.######} MS/s    ·    {TimeLabel(span/(double)frame.Rate/10)}/div";
         if (cycle.HasValue)
@@ -155,7 +164,7 @@ public partial class MainWindow
         string label=frame.Provisional ? "Approx. Vpp" : "Vpp";
         Readings.Text=frame.RawLanes!=null ? "CH1    Interleaved snapshots" : $"CH{frame.Channel+1}    Scope snapshots";
         if (volts) Readings.Text+=$"     {label}  {Ch1Scale.Format(scale.Span(max-min))}";
-        if (min==0 || max==255) Readings.Text+="    At rail";
+        if (frame.AtRail) Readings.Text+="    At rail";
         Reference.Text=volts ? "Relative to record mean at BNC (1\u00d7)" : "Relative scale";
         Frequency.Text=hz.HasValue ? "\u2248 " + TraceFrequency.Format(hz.Value) : "";
     }
@@ -168,7 +177,7 @@ public partial class MainWindow
         string label=record.MillivoltsPerCode<=0 ? "Relative" :
             (record.Provisional ? "Approx. Vpp " : "Vpp ")+vpp;
         if (hz.HasValue) label+="   ≈ "+TraceFrequency.Format(hz.Value);
-        if (lo==0 || hi==255) label+="   At rail";
+        if (record.AtRail) label+="   At rail";
         return label;
     }
 

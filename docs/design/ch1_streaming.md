@@ -252,6 +252,35 @@ cannot establish a stable reference it shows the full time record with
 an explanation below the plot. A stable alias can still pass these checks.
 Use the normal time view for transients.
 
+### Snapshot spectrum on Windows
+
+Choose **Snapshot view → Spectrum (FFT)** with any scope source. The
+plot spans zero through half the sample rate. The monitor removes the
+weighted mean, applies a Hann window and transforms one record at a time.
+With both channels selected, CH1 is yellow and CH2 is blue. If the time
+order or sample clock is unknown the app shows the full time record.
+Recording always keeps the original samples.
+
+The strongest peak is labeled in dBFS, relative to a sine spanning 255
+ADC codes peak to peak. For a single channel, up to two other peaks
+are shown in dBc relative to the strongest one. Labels omit the ends
+of the band and peaks below −48 dBFS or 16 times the mean bin power.
+The graph still shows these bins. A peak can be a harmonic or an alias.
+Zero padding and interpolation refine the label, but the record duration
+still limits how close two distinguishable tones can be. At 250 MS/s
+the 2,046 usable samples cover 8.184 µs.
+
+**At rail** follows the [instrument thresholds](../../firmware/src/dsp/adc_rail.h)
+of 3 and 227 in stored scope records. On interleaved CH1 the check uses
+both original lanes before filtering. The continuous stream uses raw
+codes and keeps its 0 and 255 thresholds.
+
+The strongest peak was within 0.025% of the requested frequency across
+270 saved interleaved captures from 1 to 40 MHz. All 45 captures at
+32 MHz also showed peaks near 16 and 48 MHz. On a live 10 MHz test,
+225 displayed records gave peaks from 9.99992 to 10.00071 MHz. These
+are comparisons with one ESP32 generator on a 10× probe.
+
 ## Factory zero in guest-stream
 
 At boot the MCU reads the signature and position endpoints in place from

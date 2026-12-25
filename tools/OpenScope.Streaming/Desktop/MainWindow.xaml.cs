@@ -237,6 +237,8 @@ public partial class MainWindow : Window
     // The full converter range stays visible, including both clipping rails.
     void DrawAxis(Ch1Scale scale, bool analog, int w, int h, Ch1Scale? second = null)
     {
+        SpectrumAxis.Visibility=Visibility.Hidden;
+        Axis.Visibility=Visibility.Visible;
         int visible = 0;
         var grid = new StreamGeometry();
         using (var c = grid.Open())
