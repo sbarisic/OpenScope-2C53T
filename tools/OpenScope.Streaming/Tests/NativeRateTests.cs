@@ -20,6 +20,18 @@ public class NativeRateTests
                 {
                     if (cmd==Wire.Group)
                     {
+                        if (received==10)
+                        {
+                            var moving=Assert.Single(timeline.AcceptGroup(p,11));
+                            for (int i=0;i<512;i++)
+                            {
+                                int sample=i==47 ? 127 : i==511 ? 255 :
+                                    (i<256 ? 128 : i<384 ? 135 : 0)+(i&1);
+                                Assert.Equal(sample,moving.Samples[i]);
+                            }
+                            received++;
+                            return;
+                        }
                         if (received==8)
                         {
                             var pair=timeline.AcceptGroup(p,4);
@@ -70,8 +82,8 @@ public class NativeRateTests
                     }
                     received++;
                 });
-            Assert.Equal(10, received);
-            Assert.Equal(5120ul,timeline.Next);
+            Assert.Equal(11, received);
+            Assert.Equal(5632ul,timeline.Next);
         }
     }
 

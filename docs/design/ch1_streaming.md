@@ -509,10 +509,11 @@ session ID, source, coupling, range and codec before it accepts samples.
 | 35 | Request counters with session u32. |
 | A4 | Eleven u32 fields in the order below. |
 
-For analog D=2, the monitor first sends CAPS `02 03`. Compared with `02 02`
-the reply adds a format mask before the build token. A value of 1 offers
-binary banks and 3 offers both binary and ternary banks. If rejected,
-retry `02 02`. To enable grouping append the chosen mask (1 or 3) to the
+For analog D=2, the monitor first sends CAPS `02 05`. Compared with `02 02`
+the reply adds a format mask before the build token. A value of 11 offers
+binary, ternary and moving-pair banks. On rejection retry `02 03` for
+binary (1) or binary and ternary (3), then `02 02` without grouping.
+To enable grouping append the chosen mask (1, 3 or 11) to the
 nine-byte V2 START payload with codec mask 255. STATE echoes the chosen
 group format mask as byte 50, zero-based.
 For D=5…11 the analog monitor probes with `02 04`. The reply follows
@@ -635,6 +636,24 @@ in sample order, LSB first. For each bit b the ordinary code is
 (bits 0–8) and the upper seven bits of the original code (bits 9–15).
 Replace those upper bits at the indicated indices. Require strictly
 increasing indices, an exact length and a valid CRC for the whole group.
+
+**Moving-pair banks** require format mask 11 and E = 0x21…0x32.
+Start with B ≤ 254. After the same low-bit plane as binary banks, read
+E − 0x20 bytes of changes. Start the previous index at zero. Indices must
+increase strictly within 1…511. Each change moves the pair [B, B+1] by
+a distance d, beginning at the indicated sample. The next code is either
+B−d or B+1+d. Their low bits differ, so the bit plane selects exactly one.
+Move B down by d or up by d accordingly. Reject movement outside 0…254.
+
+| First byte t | Index | Distance |
+| --- | --- | --- |
+| 1…127 | Previous index + t | 1 |
+| 128…255 | Bit 0 of t is index bit 8, followed by the low index byte | 1 + ((t >> 1) & 63) |
+| 0 | Next two bytes are a binary exception word | For the recovered code X, move B to X−1 if X > B, otherwise X |
+
+Require the shortest representation. The zero prefix only applies to
+moves larger than 64. Each bank starts afresh. With more than 18 bytes
+of changes the encoder keeps the original FPGA block for A5 packing.
 
 **Ternary banks** use E = `0x80` and require format mask 3. Read a 64-bit
 little-endian presence map, then one nonzero byte per set bit. Each byte
@@ -781,6 +800,29 @@ connection setup and shutdown. Recording starts after the link opens.
 | Open CH1, AC, ranges 7, 8 and 9 | 6.25 MS/s | Combined, 11, 14 and 11 s respectively. Verified 225,595,904 recorded samples across three files with no gaps. |
 | FPGA triangle | 4.167 MS/s | Combined, 23 s, 96,325,120 received. Verified 95,872,512 recorded bytes against the pattern. |
 | Open CH1, AC, range 8 | 4.167 MS/s | Combined, 26 s, 108,533,248 received. Verified the file length and index for 108,495,872 recorded bytes. |
+
+### D=2 with a driven input
+
+With a 10× probe on ESP32 GPIO18, DC coupling and range 7, a 10 kHz
+square wave occupied roughly five ADC counts. On one short run the
+previous Windows receiver delivered 3.79 MS/s and lost samples to the
+USB queue. Moving-pair grouping reduced the average DATA cost from about
+137 to 79.5 bytes per 512 samples. A ten-second combined run at 6.25 MS/s
+verified 62,715,904 samples on disk without gaps or playback underruns.
+The file contained 100,347 rising edges with spacings of 624…626 samples.
+A linear fit gave 10,000.195 Hz and the measured duty was 49.98%.
+
+The same range passed at 1 kHz with the combined workload and at 10 kHz
+with 25% duty and recording alone. At 20 kHz, the average cost rose to
+86.4 bytes and the USB queue lost 1,399,808 samples in three seconds.
+Range 9 also lost samples at 10 kHz. Range choice affects analog resolution
+and compressibility. Choose the sensitivity you need before testing the
+rate. A different signal or more noise can exceed the link capacity.
+Offline replay through the C encoder and Windows decoder matched all
+28,727,808 samples in 56,109 eligible banks. This tests reconstruction
+separately from live USB throughput.
+
+### Earlier rate experiments
 
 An early D=2 test dropped 5,120 samples in 6 s, in bursts about 0.5 or
 1 s apart. Moving diagnostic stack scans out of the timer task allowed the

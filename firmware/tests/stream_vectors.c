@@ -37,6 +37,30 @@ static void grouped_vector(void)
     puts("");
 }
 
+/* Moving pairs with a nearby excursion, a long hop and both rails. */
+static void moving_vector(void)
+{
+    uint8_t f[STREAM_BYTES]={0}, p[512]={0}, work[512];
+    str_put(f+4,123,4);
+    str_put(f+8,10*512,8);
+    unsigned n=128, prev=0;
+    for (unsigned i=0;i<512;i++) {
+        unsigned sample=i==47 ? 127 : i==511 ? 255 :
+            (i<256 ? 128 : i<384 ? 135 : 0)+(i&1);
+        unsigned delta=(sample-prev)&255;
+        unsigned code=(!i || (delta>1 && delta!=255)) ? 3 : delta==255 ? 2 : delta;
+        p[i/4]|=code<<(2*(i&3));
+        if (code==3) p[n++]=(uint8_t)sample;
+        prev=sample;
+    }
+    unsigned bytes=str_binary(p,n,work,f+16,11);
+    assert(bytes && f[17]>=0x21 && f[17]<=0x32);
+    str_put(f+16+bytes,str_crc(f+4,12+bytes),4);
+    unsigned total=str_wrap(f,STR_GROUP,16+bytes);
+    for (unsigned i=0;i<total;i++) printf("%02x",f[i]);
+    puts("");
+}
+
 static void predictor_vector(void)
 {
     uint8_t f[STREAM_BYTES]={0}, p[256];
@@ -123,4 +147,5 @@ int main(void)
     }
     grouped_vector();
     predictor_vector();
+    moving_vector();
 }

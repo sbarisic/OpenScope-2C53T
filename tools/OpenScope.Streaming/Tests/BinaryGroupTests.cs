@@ -12,6 +12,78 @@ public class BinaryGroupTests
     }
 
     [Fact]
+    public void MovingPairsTrackBothEdgesOnlyWhenNegotiated()
+    {
+        Assert.Equal(Wire.Wrap(Wire.Caps,[2,5]),Wire.Request(Wire.Caps,1,version:2,divisor:2,grouped:true,groupFormats:11));
+        Assert.Equal(Wire.Wrap(Wire.Caps,[2,3]),Wire.Request(Wire.Caps,1,version:2,divisor:2,grouped:true,groupFormats:3));
+        var body=new byte[16+72];
+        body[12]=129;
+        body[13]=0x26;
+        body.AsSpan(14,64).Fill(255);
+        body[14]=0xdf;
+        body[15]=0xfd;
+        new byte[]{134,5,136,9,0x8f,255}.CopyTo(body,78);
+        int received=0;
+        void Check(byte[] payload)
+        {
+            var reader=new FrameReader();
+            reader.Feed(Packet(payload),(_,p)=>{
+                var t=new Timeline(0);
+                Assert.Throws<InvalidDataException>(()=>t.AcceptGroup(p,3));
+                var block=Assert.Single(t.AcceptGroup(p,11));
+                var expected=Enumerable.Repeat((byte)129,512).ToArray();
+                expected[5]=134;
+                expected[6]=expected[7]=expected[8]=133;
+                expected[9]=128;
+                expected[511]=137;
+                Assert.Equal(expected,block.Samples);
+                received++;
+            });
+        }
+        Check(body);
+        foreach (var (index,value) in new[]{ (12,255),(13,32),(13,51),(78,0),(79,0),(81,5),(81,3),(82,0) })
+        {
+            var malformed=body.ToArray();
+            malformed[index]=(byte)value;
+            Check(malformed);
+        }
+        Check(body[..^1]);
+        Assert.Equal(1,received);
+    }
+
+    [Fact]
+    public void MovingPairShortAndLiteralTokensStayInsideAdcRails()
+    {
+        // Start at zero, step up at 127, then jump to 255 at 256.
+        byte[] body=new byte[16+70];
+        body[13]=0x24;
+        body[14+32]=1;
+        new byte[]{127,0,0,255}.CopyTo(body,78);
+        int accepted=0;
+        void Check()
+        {
+            new FrameReader().Feed(Packet(body),(_,p)=>{
+                var samples=Assert.Single(new Timeline(0).AcceptGroup(p,11)).Samples;
+                Assert.Equal(0,samples[126]);
+                Assert.Equal(2,samples[127]);
+                Assert.Equal(255,samples[256]);
+                Assert.Equal(254,samples[511]);
+                accepted++;
+            });
+        }
+        Check();
+        body[14+15]=128; // moving down at index 127 would wrap
+        Check();
+        body[14+15]=0;
+        body[81]=3; // unnecessary long literal
+        Check();
+        body[81]=255;
+        body[78]=0; // truncated second token
+        Check();
+        Assert.Equal(1,accepted);
+    }
+
+    [Fact]
     public void PredictorRequiresExactLengthsAndNegotiation()
     {
         Assert.Equal(Wire.Wrap(Wire.Caps,[2,4]),Wire.Request(Wire.Caps,1,version:2,divisor:5,grouped:true));

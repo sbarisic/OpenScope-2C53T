@@ -45,7 +45,15 @@ internal static class BinaryGroups
                 offset=end;
                 continue;
             }
-            int extra=p[offset+1], next=offset+66+2*extra;
+            int extra=p[offset+1];
+            if (extra is >=0x21 and <=0x32)
+            {
+                int length=66+extra-0x20;
+                if (offset+length>p.Length-4 || !Moving(p.Slice(offset,length),default)) return false;
+                offset+=length;
+                continue;
+            }
+            int next=offset+66+2*extra;
             if (extra>9 || next>p.Length-4) return false;
             int previous=-1;
             for (int j=offset+66;j<next;j+=2)
@@ -104,6 +112,54 @@ internal static class BinaryGroups
         return pos==bank.Length && bits<8 && word==0;
     }
 
+    // Validate without allocating. On the second pass emit runs up to
+    // each change. The two possible new edge codes have opposite parity.
+    static bool Moving(ReadOnlySpan<byte> bank, Span<byte> output)
+    {
+        int basis=bank[0], previous=0;
+        if (basis==255) return false;
+        int pos=66;
+        while (pos<bank.Length)
+        {
+            int token=bank[pos++], index, distance=1, upper=0;
+            if (token==0)
+            {
+                if (pos+2>bank.Length) return false;
+                index=bank[pos++] | ((bank[pos]&1)<<8);
+                upper=bank[pos++]&254;
+            }
+            else if (token>=128)
+            {
+                if (pos==bank.Length) return false;
+                index=bank[pos++] | ((token&1)<<8);
+                distance=1+((token>>1)&63);
+                if (distance==1 && index-previous<=127) return false;
+            }
+            else index=previous+token;
+            if (index<=previous || index>=512) return false;
+            if (!output.IsEmpty) Run(bank,output,previous,index,basis);
+            int bit=(bank[2+index/8]>>(index&7))&1;
+            if (token==0)
+            {
+                int code=upper|bit;
+                int next=code>basis ? code-1 : code;
+                if (Math.Abs(next-basis)<=64) return false;
+                basis=next;
+            }
+            else basis+=((basis-distance)&1)==bit ? -distance : distance;
+            if ((uint)basis>254) return false;
+            previous=index;
+        }
+        if (!output.IsEmpty) Run(bank,output,previous,512,basis);
+        return true;
+
+        static void Run(ReadOnlySpan<byte> bank,Span<byte> dest,int start,int end,int basis)
+        {
+            for (int j=start;j<end;j++)
+                dest[j]=(byte)(basis+(((bank[2+j/8]>>(j&7))^basis)&1));
+        }
+    }
+
     internal static Block[] Decode(ReadOnlySpan<byte> p, ulong first, ulong gap, byte formats)
     {
         var blocks = new Block[1+(p[4]>>4)];
@@ -119,6 +175,13 @@ internal static class BinaryGroups
             {
                 if (!Predict(body[..exceptions],samples)) throw new InvalidDataException("Invalid predictor bank");
                 body=body[exceptions..];
+            }
+            else if (exceptions is >=0x21 and <=0x32)
+            {
+                int length=66+exceptions-0x20;
+                if ((formats&8)==0 || !Moving(body[..length],samples))
+                    throw new InvalidDataException("Invalid or unnegotiated moving pair");
+                body=body[length..];
             }
             else if (exceptions==0x80)
             {

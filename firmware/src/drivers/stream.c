@@ -85,7 +85,7 @@ unsigned stream_caps(uint8_t *p, unsigned ver, unsigned mode, unsigned extended)
     uint32_t token=0;
     for (unsigned i=0;i<sizeof build;i++) token=token*33u+(unsigned char)build[i];
     unsigned end=14+p[13];
-    if (extended>=3) p[end++]=p[12]==255 ? (extended==4 ? 4 : 3) : 0;
+    if (extended>=3) p[end++]=p[12]==255 ? (extended==5 ? 11 : extended==4 ? 4 : 3) : 0;
     str_put(p+end,token,4);
     return end+4;
 }
@@ -318,7 +318,7 @@ static bool crc_check(void)
 static void command(request_t r)
 {
     uint32_t id = str_get(r.data);
-    unsigned extended=r.n==2 && r.data[0]==2 && r.data[1]<=4 ? r.data[1] : 0;
+    unsigned extended=r.n==2 && r.data[0]==2 && r.data[1]<=5 ? r.data[1] : 0;
     if (r.cmd == STR_CAPS && (extended || (r.n==1 && (r.data[0]==1 || r.data[0]==2)))) {
         uint8_t *f = queue[head].bytes;
         submit(str_wrap(f, STR_CAPS_R, stream_caps(f+4,r.data[0],view.mode,extended)));
@@ -340,7 +340,7 @@ static void command(request_t r)
         if (d<2 || d>50 || (d==2 && !(mask&64)) || !mask || (mask & (mask+1u))) { nak(13); return; }
         uint8_t src = r.data[6]; /* 0 ADC, 1 FPGA, 2 MCU, 3 MCU +20%, 4 runs, 5 triangle, 6 packed ramp */
         uint8_t grouped=r.n==10 ? r.data[9] : 0;
-        bool group_rate=grouped==4 ? d>=5 && d<=11 : (grouped==1 || grouped==3) && d==2;
+        bool group_rate=grouped==4 ? d>=5 && d<=11 : (grouped==1 || grouped==3 || grouped==11) && d==2;
         if (r.n==10 && (!group_rate || mask!=255 || src!=0)) {
             nak(13);
             return;

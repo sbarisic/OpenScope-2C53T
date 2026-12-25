@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stdbool.h>
 #include <string.h>
 
 /* Narrow signals often alternate between adjacent ADC codes. Keep every
@@ -101,14 +102,21 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
         }
     }
     if (src!=n) return 0;
-    unsigned base=sum>>9, bytes=66;
+    /* D=2, explicitly negotiated. A square wave often occupies two
+     * adjacent codes per plateau, but a different pair after each edge.
+     * Each exception moves the lower bound just enough to include the
+     * actual sample. The index and original code stay lossless. */
+    bool moving=(formats&8)!=0;
+    unsigned base=sum>>9, bytes=66, last=0;
     /* A large fractional mean usually indicates dense alternation,
      * where the one-bit plane is cheaper and faster. */
     unsigned part=sum&511;
-    if ((formats&2) && (part<=102 || part>=410)) {
+    if ((!moving || n==129) && (formats&2) && (part<=102 || part>=410)) {
         unsigned length=str_ternary(samples,(sum+256)>>9,out);
         if (length) return length;
     }
+    if (moving && (base==255 || (unsigned)samples[0]-base>1))
+        base=samples[0]==255 ? 254 : samples[0];
     out[0]=(uint8_t)base;
     for (unsigned i=0;i<512;i+=8) {
         uint32_t a,b;
@@ -122,10 +130,31 @@ static inline unsigned str_binary(const uint8_t *p, unsigned n,
         for (unsigned j=i;j<i+8;j++) {
             if ((unsigned)samples[j]-base<=1) continue;
             if (bytes==STR_PAIR_MAX) return 0;
+            if (moving) {
+                unsigned next=samples[j]-(samples[j]>base);
+                unsigned distance=next>base ? next-base : base-next;
+                base=next;
+                /* The parity bit selects which side of the previous
+                 * pair moved. Short hops need only an index delta. */
+                unsigned gap=j-last;
+                last=j;
+                if (distance==1 && gap<=127) {
+                    out[bytes++]=(uint8_t)gap;
+                    continue;
+                }
+                if (distance<=64) {
+                    if (bytes+2>STR_PAIR_MAX) return 0;
+                    out[bytes++]=(uint8_t)(128 | ((distance-1)<<1) | (j>>8));
+                    out[bytes++]=(uint8_t)j;
+                    continue;
+                }
+                if (bytes+3>STR_PAIR_MAX) return 0;
+                out[bytes++]=0;
+            }
             out[bytes++]=(uint8_t)j;
             out[bytes++]=(uint8_t)((j>>8) | (samples[j]&254));
         }
     }
-    out[1]=(uint8_t)((bytes-66)/2);
+    out[1]=(uint8_t)(moving && bytes>66 ? 0x20+bytes-66 : (bytes-66)/2);
     return bytes;
 }

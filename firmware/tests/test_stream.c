@@ -3,6 +3,7 @@
 #include <string.h>
 #include "stream_wire.h"
 #include "stream_pack.h"
+#include "stream_binary.h"
 
 uint32_t ticks;
 static bool connected = true, pending, blocked;
@@ -102,8 +103,37 @@ static void sample(void)
     pump();
 }
 
+static void test_moving(void)
+{
+    uint8_t input[512], scratch[512], packed[STR_PAIR_MAX+2];
+    for (unsigned n=1;n<=10;n++) {
+        memset(input,0,sizeof input);
+        input[0]=3; input[128]=17;
+        for (unsigned i=1;i<=n;i++) {
+            unsigned k=511*i/n;
+            input[k/4]|=3u<<(2*(k&3));
+            input[128+i]=(i&1)?255:0;
+        }
+        packed[0]=packed[STR_PAIR_MAX+1]=0x55;
+        unsigned old=str_binary(input,129+n,scratch,packed+1,3);
+        assert(old==0 || packed[2]<10 || packed[2]==0x80);
+        unsigned len=str_binary(input,129+n,scratch,packed+1,11);
+        assert(packed[0]==0x55 && packed[STR_PAIR_MAX+1]==0x55);
+        if (n>6) { assert(len==0); continue; }
+        assert(len==66+3*n && packed[1]==17 && packed[2]==0x20+3*n);
+        for (unsigned i=1;i<=n;i++) {
+            unsigned k=511*i/n;
+            assert(!packed[64+3*i]);
+            assert(packed[65+3*i]==(uint8_t)k);
+            assert(packed[66+3*i]==((k>>8)|((i&1)?254:0)));
+            assert(((packed[3+k/8]>>(k&7))&1)==(i&1));
+        }
+    }
+}
+
 static void test_repack(void)
 {
+    test_moving();
     uint8_t bytes[514], original[512], *p=bytes+1;
     bytes[0]=bytes[513]=0xae;
     for (int bits=2; bits<=4; bits+=2) {
@@ -430,6 +460,14 @@ int main(int argc, char **argv)
     request(STR_STOP,clustered,4);
     assert(size==31+56 && bytes[1]==STR_GROUP && bytes[16]==17 && bytes[17]==128);
     predict=false;
+    ext[1]=5;
+    request(STR_CAPS,ext,2);
+    assert(size==73 && bytes[67]==11);
+    clustered[0]++;
+    clustered[9]=11;
+    request(STR_START,clustered,10);
+    assert(size==56 && bytes[54]==11);
+    request(STR_STOP,clustered,4);
     ext[1]=4;
     request(STR_CAPS,ext,2);
     assert(size==73 && bytes[67]==4);

@@ -10,7 +10,7 @@ public sealed class SessionTests
     sealed class FakeScope : IMonitor
     {
         public int Opens, Starts, GroupProbes;
-        public bool GroupSupport;
+        public bool GroupSupport, LegacyGroups;
         public byte StartError;
         public volatile ushort ZeroQ8;
         public volatile byte NativeDivisor, ImageMode = 1;
@@ -38,14 +38,19 @@ public sealed class SessionTests
                     {
                         byte d = owner.NativeDivisor;
                         byte[] caps = [2,owner.ImageMode,1,3,0,0,0,0,0,2,255,3,1,2,50,d,d,0,0,0];
-                        if (owner.GroupSupport && count==7 && data[5] is 3 or 4)
+                        if (owner.GroupSupport && count==7 && data[5] is 3 or 4 or 5)
                         {
                             owner.GroupProbes++;
+                            if (data[5]==5 && owner.LegacyGroups)
+                            {
+                                frames.Enqueue(Wire.Wrap(0x82,[13]));
+                                return;
+                            }
                             Array.Resize(ref caps,68);
                             caps[12]=255;
                             caps[13]=49;
                             for (int i=0;i<49;i++) caps[14+i]=(byte)(50-i);
-                            caps[63]=data[5];
+                            caps[63]=data[5]==5 ? (byte)11 : data[5];
                             WriteUInt32LittleEndian(caps.AsSpan(64),d);
                         }
                         WriteUInt32LittleEndian(caps.AsSpan(4),Wire.Clock);
@@ -183,18 +188,19 @@ public sealed class SessionTests
     }
 
     [Theory]
-    [InlineData(2)]
-    [InlineData(5)]
-    public async Task AutoCanLeaveGroupedCapabilityLayout(byte previous)
+    [InlineData(2,false)]
+    [InlineData(2,true)]
+    [InlineData(5,false)]
+    public async Task AutoCanLeaveGroupedCapabilityLayout(byte previous, bool legacy)
     {
-        var scope = new FakeScope { NativeDivisor = 13, GroupSupport = true };
+        var scope = new FakeScope { NativeDivisor = 13, GroupSupport = true, LegacyGroups = legacy };
         var link = new Link(scope, 3, 0, 0, previous) { AudioEnabled = false, AutoDivisor = fw => (byte)fw };
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var job = Task.Run(() => link.Run(cancel.Token));
         try
         {
             await Until(() => link.Running && link.Received>0);
-            Assert.Equal(1,scope.GroupProbes);
+            Assert.Equal(legacy ? 2 : 1,scope.GroupProbes);
             Assert.Equal(1,scope.Starts);
             Assert.Equal(Wire.Clock/13d,link.Rate);
         }
