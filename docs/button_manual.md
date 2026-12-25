@@ -353,7 +353,7 @@ also signal on resistors such as 47 Ohm. Silence alone cannot confirm an
 open circuit. Check with the tips together first. If you hear nothing,
 press **TRIGGER** once from Fast to try the 10 Ohm setting.
 
-### 5 Views
+### 6 Views
 
 - **Big** — the reading in 70 px digits, unit underneath, one line of min/max (or the relative reference, or SHORT/OPEN). Readable across the bench.
 - **Graph** — compact reading, scrolling strip chart with an auto-scaled Y axis.
@@ -377,6 +377,7 @@ press **TRIGGER** once from Fast to try the 10 Ohm setting.
   - **Types**: "which fuse is this?" — the five types to scale, front and top,
     and the common rating colours. The number on top of the fuse is what
     counts; colours vary.
+- **[Audio](#audio-view)** — hear DC voltage, AC voltage or resistance as pitch. Set independent limits and peak alerts.
 
 ---
 

@@ -10,8 +10,8 @@ A normal power-on still uses your saved startup setting.
 Entering Multimeter selects the
 requested function on the meter chip, as in `guest-coldtrace-meter`. Allow a
 few seconds for the reading to settle. Leaving restores the scope input ranges.
-This guest disables the signal generator because its DAC supplies the
-CH1 offset reference. Use an external signal source for analog checks.
+The instrument image uses DAC channel 2 for the signal generator. Use an
+external signal source for analog checks in the separate streaming image.
 
 In the scope time view, each vertical division spans 32 ADC counts at the
 selected range. With a valid factory table, the center of **each channel's
@@ -447,7 +447,7 @@ real CH1 measurements.
 ## Reproduce the build
 
 Use a Linux checkout with LF line endings for the FPGA and embedded build.
-Install the normal [OpenScope dependencies](../../README.md) and follow the
+Install the normal [OpenScope dependencies](../building.md#prerequisites) and follow the
 [FPGA toolchain instructions](../../fpga/README.md). Run from the repository root.
 
 ```sh
@@ -468,7 +468,8 @@ power. Switching images only rewrites volatile FPGA configuration.
 
 **Startup on Boot** saves Scope or Meter in the dedicated 2 KiB internal
 flash page at `0x080FF800`. The selection changes only after readback succeeds.
-The streaming build keeps other settings in RAM. Its W25Q write policy allows
+The rendering profile and audio preferences share that page.
+The W25Q write policy allows
 only slot A (0xD00000–0xDFFFFF) and B (0xE00000–0xEFFFFF). Requests must
 fit in one slot. Both slots occupy space inside the stock user volume.
 Verify that this space is unallocated on a new unit or after returning to

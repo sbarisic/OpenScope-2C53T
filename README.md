@@ -1,166 +1,124 @@
-# OpenScope 2C53T
+# OpenScope for the FNIRSI 2C53T
 
-**Experimental streaming branch** · [Build and install](docs/design/ch1_streaming.md#reproduce-the-build) · [Windows receiver](docs/design/ch1_streaming.md#try-the-receiver) · [Bench results](docs/design/ch1_streaming.md#d2-with-a-driven-input)
+**Continuous CH1 recording over USB, a Windows signal monitor and a multimeter you can use by ear.** This is the experimental `continuous-streaming` branch of [David Clawson’s OpenScope](https://github.com/DavidClawson/OpenScope-2C53T). The firmware runs on the original hardware with the case closed.
 
-The `guest-stream` build adds two ways to get samples onto a PC.
-The upstream release images below do not include these extensions.
+[Build and install](#getting-started) · [Windows monitor](#record-and-listen-on-windows) · [Meter audio](#meter-audio) · [Button manual](docs/button_manual.md) · [Bench results](docs/design/ch1_streaming.md#dual-image-bench-results)
 
-| Goal | Select on the 2C53T | Select in the Windows monitor |
-| --- | --- | --- |
-| Record raw samples, listen or [demodulate AM/NFM](docs/design/ch1_streaming.md#live-am-and-narrowband-fm) | MENU → USB Streaming | Analog input |
-| Inspect fast signals on one or both channels | Oscilloscope, Normal acquisition | Scope CH1, Scope CH2 or CH1 + CH2 |
-| [Interleave both ADCs on CH1](docs/design/ch1_streaming.md#fast-ch1-and-the-frequency-counter) | Oscilloscope, CH1 alone, Normal, 256 ns/div | CH1 250 MS/s |
-
-**Continuous streaming** starts at 250 kS/s in Auto until you qualify
-a faster rate. Short tests on one scope reached 961.5 kS/s raw and
-6.25 MS/s with lossless compression on selected signals. Input noise,
-range and duty cycle all affect compression. Check for gaps before
-relying on a recording. Entering or leaving USB Streaming restarts the
-scope to load the corresponding FPGA image.
-
-**Scope captures** run at up to 125 MS/s per ADC or 250 MS/s on
-interleaved CH1. Each capture covers a short interval with gaps between
-records. The monitor can record these snapshots, zoom up to 32×, fold
-a stable waveform into one cycle or show its spectrum. On the scope,
-**SELECT → Readout → Counter** counts CH1 crossings independently of
-the displayed waveform.
-
-**Open-source firmware for the FNIRSI 2C53T, a $76 handheld oscilloscope, multimeter and signal generator.**
-
-| Scope | Spectrum | Multimeter |
+| Two channels | Spectrum | Audible resistance |
 |---|---|---|
-| ![Two live channels with measurements and softkeys](docs/screenshots/readme-scope.png) | ![FFT of the live signal](docs/screenshots/readme-fft.png) | ![Multimeter with softkeys](docs/screenshots/readme-meter.png) |
+| ![10 kHz square and triangle waves on CH1 and CH2](docs/screenshots/readme-scope.png) | ![FFT of the CH1 square wave with the fundamental and odd harmonics marked](docs/screenshots/readme-fft.png) | ![Audio view showing 9.775 kΩ and a steady 1452 Hz tone](docs/screenshots/readme-meter.png) |
 
-<p align="center">
-  <b><a href="#getting-started">Install</a></b> ·
-  <b><a href="docs/status.md">What works</a></b> ·
-  <b><a href="docs/button_manual.md">Manual</a></b> ·
-  <b><a href="docs/building.md">Build</a></b> ·
-  <b><a href="docs/fpga_guide.md">FPGA</a></b> ·
-  <b><a href="docs/devlog/README.md">Devlog</a></b> ·
-  <b><a href="https://github.com/DavidClawson/OpenScope-2C53T/discussions">Discussions</a></b>
-</p>
+*Firmware simulator captures. The first two screens show the same 10 kHz signal in the time and frequency domains.*
 
 > [!WARNING]
-> **For the 2C53T only.** Don't flash it to a 2C23T, a 2C53P or any other model ([why, and what to use instead](docs/install.md)).
->
-> **Back up your factory calibration first.** Flashing overwrites it, and it can't be recovered afterwards ([how](docs/install.md#back-up-your-factory-calibration-first)).
->
-> **This is development firmware.** Don't rely on its readings for anything that matters.
+> **FNIRSI 2C53T only.** Check the exact model and [back up your unit’s factory calibration](docs/install.md#back-up-your-factory-calibration-first) before installing. Keep a recovery image. Treat readings from this experimental build as provisional.
 
-## What it does
+## Choose a capture mode
 
-**Oscilloscope**
-- Two live channels with AUTO, NORMAL and SINGLE triggering, edge, level and position
-- Live measurements for both channels under the trace, plus cursors
-- FFT, waterfall and X-Y views of the live signal
-- Pass/fail masks that learn from good captures and stop on a bad one
+For a recording you can play back, use **USB Streaming**. For a close look at fast edges, use **Oscilloscope**. The highest sample rate on the display applies to short captures.
 
-**Multimeter**
-- Volts, amps, resistance, continuity and diode, with Hold and Relative
-- Big, Limits, Graph, Stats and Fuse views
+| Goal | On the 2C53T | Source in CH1 Monitor |
+|---|---|---|
+| Record or listen continuously | MENU → USB Streaming | Analog input |
+| Inspect one channel at up to 125 MS/s | Oscilloscope → Normal acquisition | Scope CH1 or Scope CH2 |
+| Compare synchronized records at up to 125 MS/s per channel | Enable both channels in Normal | CH1 + CH2 |
+| Interleave both converters at 250 MS/s | Enable only CH1, select Normal and 256 ns/div | CH1 250 MS/s |
 
-**Everywhere**
-- Keys labelled on screen with what they do
-- Four color themes, and settings that survive a power cycle
-- Installs over USB with the case closed
+**Continuous rates depend on the signal.** Auto starts at 250 kS/s on an unqualified setup. One unit sustained 961.5 kS/s for 11 seconds with a raw FPGA test pattern while recording, plotting and playing audio. At 6.25 MS/s, a [ten-second test with a 10 kHz square wave](docs/design/ch1_streaming.md#d2-with-a-driven-input) recorded 62,715,904 samples without gaps. Increasing the input frequency to 20 kHz at the same range caused losses. Noise, gain and signal shape all affect lossless compression.
 
-**Not there yet:** math channels, protocol decoders, the Bode plot and saving screenshots on the device. The signal generator works, but its output has only been checked with the scope itself. [The status page](docs/status.md) says how far each feature has been tested.
+**Scope captures have gaps between records.** The PC can save these records, zoom up to 32×, fold a periodic waveform into one cycle or plot its spectrum. [Interleaving](docs/design/ch1_streaming.md#fast-ch1-and-the-frequency-counter) improves time resolution. The analog front end still limits the usable bandwidth.
 
-## New
+## Record and listen on Windows
 
-**Our own FPGA design.** We wrote a replacement for the design FNIRSI loads into the scope's FPGA. It's experimental and a separate build, and it can do things the original can't. [How it works, how to try it, and ideas to pick up](docs/fpga_guide.md).
+![CH1 Monitor plotting a simulated 500 Hz waveform over a 10 ms window at 250 kS/s](docs/screenshots/readme-monitor.png)
 
-*Peak detect* catches pulses shorter than the sample rate. Both halves show the same signal:
+*The Windows application rendered this example with simulated input.*
 
-<p align="center">
-  <img src="docs/screenshots/scope-peak-detect.gif" width="480" alt="Ten captures of the same signal: pulses mostly missing, then all visible">
-</p>
+1. Connect the scope by USB. Choose **MENU → USB Streaming** and wait for **Waiting for PC**. The scope briefly disconnects as it restarts with the streaming FPGA image.
+2. Open **OpenScope.Monitor.exe**, scan for the scope and select **Analog input**. Choose the CH1 scale, coupling and **Auto** rate. Leave **Include disk** checked if you plan to record.
+3. Choose **Direct** for a microphone or piezo pickup. For a modulated signal, choose [AM or narrowband FM](docs/design/ch1_streaming.md#live-am-and-narrowband-fm) and enter the carrier in kHz. Enable **Listen**, start at low volume and click **Connect**.
+4. Click **Record raw**. The [recording](docs/design/ch1_streaming.md#files-and-audio) contains unsigned 8-bit samples in `.u8` and timing, scale and gap information in `.jsonl`. Listening and demodulation leave those samples unchanged.
+5. Stop recording and disconnect in the app. Press **OK** on the scope to restart into the instrument image and return to the mode picker.
 
-*Averaging* pulls small signals out of the noise. This is the same 100 mV sine, without and with it:
+The monitor keeps the recording rate fixed and marks lost samples. After a cable interruption, start a new recording manually. For higher rates, [benchmark the workload](docs/design/ch1_streaming.md#rate-qualification) with the features you intend to use. A 30-second check is useful for screening. Auto qualification uses the 30-minute FPGA test.
 
-| Normal | Average |
+## On the handheld
+
+| MENU · choose an instrument | CH1 / CH2 · acquisition | SELECT · measurements |
+|---|---|---|
+| ![Mode picker with Oscilloscope, Multimeter, Signal Generator, CAN Monitor, USB Streaming and Settings](docs/screenshots/readme-modes.png) | ![Channel menu with Normal, Peak Detect and Averaging](docs/screenshots/readme-acquire.png) | ![Measure menu with the Levels readout highlighted](docs/screenshots/readme-readout.png) |
+
+*Mode picker captured over USB from a 2C53T. Scope menus shown with simulator inputs.*
+
+- **Oscilloscope** — Choose **Levels** for DC measurements or **Counter** for independent CH1 edge counting. The trigger level is shown in volts. Use **PRM** for FFT, Split, Waterfall and X-Y. [Display settings](docs/design/display_refresh.md) cover persistence, envelopes and the Performance and Quality profiles.
+- **[Signal generator](docs/button_manual.md#signal-generator-mode)** — SELECT cycles waveforms. OK toggles the GEN output.
+- **[Passive CAN monitor](docs/design/can_monitor.md)** — Switch between live IDs and rolling history, filter frames and inspect bytes in hex, decimal or binary. Classical CAN and CAN FD decoding still need validation against a reference bus.
+- **[Multimeter](docs/button_manual.md#multimeter-mode)** — MOVE opens the function picker. PRM opens Big, Graph, Stats, Limits, Fuse and Audio. Fuse is available in DC voltage. Fast continuity follows the meter chip’s dedicated contact signal and counts brief interruptions.
+
+## Meter audio
+
+Choose **MOVE → DC Voltage, AC Voltage or Resistance → OK**, then **PRM → Audio → OK**. Press **SELECT** to edit options, **TRIGGER** to reset the peak and **OK** to hold the reading and mute monitoring.
+
+| Choose a function | Choose Audio | Set the pitch span and alarms |
+|---|---|---|
+| ![Meter function picker with Resistance selected](docs/screenshots/readme-function.png) | ![View picker with Audio selected and Fuse disabled for resistance](docs/screenshots/readme-views.png) | ![Audio options with logarithmic pitch and independent low and high alarm settings](docs/screenshots/readme-options.png) |
+
+*These three screens came from the connected 2C53T over USB.*
+
+- **Voltage** rises in pitch with magnitude. Choose a 2, 5, 12 or 24 V span. Negative DC produces a pulsing tone. Positive DC and AC produce steady tones. Pitch is silent within ±5 mV.
+- **Resistance** uses a higher pitch for lower readings. Choose a logarithmic scale or a fixed span from 10 Ω to 1 MΩ. Open probes are silent. A valid reading above the pitch span produces one warning.
+- **Alerts** work independently of pitch. Set high and low limits, a repeat interval and peak sensitivity. Alerts can only catch values the meter chip reports.
+
+| Settings → Sound and Light | Preview |
 |---|---|
-| ![A ragged staircase](docs/screenshots/scope-average-off.png) | ![A smooth sine](docs/screenshots/scope-average-on.png) |
+| ![Separate levels for interface sounds, notifications and continuity](docs/screenshots/readme-sound.png) | ![Sound preview list with key click, confirm, back, function, hold, release and startup](docs/screenshots/readme-preview.png) |
 
-You can also *move the trigger* along the time axis, to see more of what came before it or wait for what comes long after.
+*Simulator captures. In [Preview](docs/button_manual.md#sound-and-light), use the arrows to browse 20 examples and OK to hear one.*
 
-**A bigger trace, when you want it.** The softkey bar can hide until you press a key. One user asked for it, and it's a setting you can turn on ([v0.6.0-rc2](https://github.com/DavidClawson/OpenScope-2C53T/releases/tag/v0.6.0-rc2), a pre-release; [tell us how it feels](https://github.com/DavidClawson/OpenScope-2C53T/issues/146)).
-
-<p align="center">
-  <img src="docs/screenshots/scope-softkeys-autohide.gif" width="320" alt="The softkey bar appearing over a full-height trace, then going away">
-</p>
-
-**Also recent**
-- **A faster screen with softkey menus.** Opening a menu went from 444 ms to 61 ms ([v0.6.0-rc1](https://github.com/DavidClawson/OpenScope-2C53T/releases/tag/v0.6.0-rc1), a pre-release).
-- **A meter checked against a reference.** DC volts, AC volts and resistance agree within 0.35% on one unit ([v0.5.0](https://github.com/DavidClawson/OpenScope-2C53T/releases/tag/v0.5.0)).
-
-Every step, wrong turns included, is in the [devlog](docs/devlog/README.md).
+The [audio controller](firmware/src/drivers/audio_service.c) gives continuity priority over every effect. [TMR11 drives the piezo on PB9](firmware/src/drivers/buzzer_pwm.c) for both steady tones and sampled effects. TMR6 runs at 8 kHz only during a sampled cue. The separate [Doom branch](https://github.com/sbarisic/OpenScope-2C53T/tree/doom#architecture) uses the same piezo for music and effects.
 
 ## Getting started
 
 <a id="first-time-hardware-setup"></a>
 
-1. **[Back up your factory calibration](docs/install.md#back-up-your-factory-calibration-first).** You do this once, and it can't be done later.
-2. **[Download a release](https://github.com/DavidClawson/OpenScope-2C53T/releases).** `coldtrace` starts in the scope, and its meter reads DC volts only. `coldtrace-meter` starts in the meter with every function.
-3. **Start upgrade mode.** Unplug USB, hold **MENU** and tap **Power**, then plug USB in. A drive named `IAP` appears.
-4. **Copy the firmware over.**
-   - Windows: drag the `.bin` onto the `IAP` drive.
-   - macOS and Linux: run `python3 scripts/iap_flash.py flash <file.bin>`. Don't drag it in Finder, which corrupts the write.
+Build **`guest-stream`** from this branch. The [upstream releases](https://github.com/DavidClawson/OpenScope-2C53T/releases) have different feature sets. Use a Linux x86-64 checkout with LF line endings for the firmware and FPGA build.
 
-FNIRSI's bootloader stays in place, so you can put the original firmware back the same way. The [install guide](docs/install.md) has the details and the recovery steps.
+1. Install the [ARM toolchain and firmware libraries](docs/building.md#prerequisites) and [FPGA prerequisites](fpga/README.md#build). From the repository root, build both FPGA images and the application.
 
-To build it yourself, see [Building OpenScope](docs/building.md). To try the interface without a scope, open the [simulator in your browser](https://davidclawson.github.io/OpenScope-2C53T/sim/). You can also use it to [translate the screens](translations/README.md). There's a fuller [emulator](emulator/README.md) for development.
+   ```sh
+   bash fpga/setup.sh
+   bash fpga/build.sh
+   make -C firmware guest-stream
+   python3 scripts/test_ramfunc_isolated.py --check-bin firmware/build/firmware.bin
+   ```
 
-## Help wanted
+2. Follow the [build checks](docs/design/ch1_streaming.md#reproduce-the-build) and [factory IAP instructions, Path A](docs/install.md#first-time-hardware-setup). Install **`firmware/build/firmware.bin`**. Leave the factory bootloader and option bytes alone. For [later USB updates](docs/design/ch1_streaming.md#subsequent-usb-updates), check that the cache slots are free on your unit before writing them.
+3. Build the Windows x64 receiver with the .NET 10 SDK. Run the published executable with the .NET 10 Desktop Runtime.
 
-You don't need to write code.
-
-- **Run it on your scope and tell us what happens.** Most of it has been tested on only one or two.
-- **[Say how the new scope menus feel](https://github.com/DavidClawson/OpenScope-2C53T/issues/146).**
-- **[Suggest what the FPGA should do next](https://github.com/DavidClawson/OpenScope-2C53T/discussions/150).**
-
-[More ways to help](docs/help_wanted.md) covers measurements, board photos, translations and open puzzles. To send code, start with [CONTRIBUTING.md](CONTRIBUTING.md).
+   ```powershell
+   Set-Location tools/OpenScope.Streaming
+   dotnet build -c Release
+   dotnet test -c Release
+   dotnet publish Desktop/Desktop.csproj -c Release -r win-x64 --self-contained false
+   ```
 
 ## How it works
 
-| | |
-|---|---|
-| [Architecture](reverse_engineering/ARCHITECTURE.md) | How the hardware fits together. Start here |
-| [The FPGA guide](docs/fpga_guide.md) | What the FPGA does and how to change it |
-| [Pinout](reverse_engineering/HARDWARE_PINOUT.md) | Every processor pin |
-| [FPGA protocol](reverse_engineering/FPGA_PROTOCOL_COMPLETE.md) | Commands and data between processor and FPGA |
-| [Stock bitstream](reverse_engineering/fpga-bitstream/README.md) | FNIRSI's FPGA design, decoded |
-| [Board revisions](docs/board_revisions.md) | The two known boards and their parts |
-| [All documentation](docs/README.md) | The full index |
-
 <a id="hardware"></a>
-<details>
-<summary><b>Hardware at a glance</b></summary>
 
-| Part | Details |
-|---|---|
-| Processor | Artery AT32F403A, Cortex-M4F at 240 MHz, 1 MB flash, 224 KB RAM |
-| FPGA | Gowin GW1N-UV2, 2304 LUTs |
-| Scope converter | AD9288, two 8-bit channels |
-| Display | ST7789V, 320×240 |
-| Storage | Winbond W25Q128, 16 MB |
-| Signal generator | The processor's 12-bit DAC |
-| Keys | 15 buttons |
+The AT32F403A runs at 240 MHz with 224 KiB of SRAM. It loads one of two designs into the Gowin FPGA at boot. The instrument design handles triggered capture and measurement. The streaming design spends the same FPGA resources on continuous sampling and lossless compression. Both ship in one firmware file.
 
-The processor's markings are sanded off. We identified it by probing its registers.
-
-</details>
+- [Streaming design, USB protocol and measurements](docs/design/ch1_streaming.md)
+- [Factory zero references and calibration limits](docs/design/ch1_streaming.md#factory-zero-in-guest-stream)
+- [FPGA guide](docs/fpga_guide.md) · [RTL and testbenches](fpga/) · [Hardware pinout](reverse_engineering/HARDWARE_PINOUT.md)
+- [Windows receiver source](tools/OpenScope.Streaming/) · [Firmware simulator](emulator/web/) · [Development log](docs/devlog/README.md)
 
 <a id="reverse-engineering"></a>
-The original firmware was reverse-engineered from its binary, and this one is written from scratch. The repository contains none of FNIRSI's source code ([method and legal basis](reverse_engineering/README.md)).
 
-## Thanks
+## Credits
 
-[@maksidze](https://github.com/maksidze) and [@Stlkv](https://github.com/Stlkv) cracked the FPGA's startup, the problem that blocked this project for four months ([the story](docs/devlog/2026-08-13-cold-boot-to-scope.md)). Many others have sent measurements, board photos, fixes and features.
-
-Related projects: [OpenScope-2C23T](https://github.com/rosenrot00/OpenScope-2C23T) for the 2C23T, [FNIRSI_1013D_Firmware](https://github.com/pecostm32/FNIRSI_1013D_Firmware) and [Fnirsi1013D](https://github.com/Atlan4/Fnirsi1013D) for the 1013D, [1013D/1014D hardware notes](https://github.com/pecostm32/FNIRSI-1013D-1014D-Hack), and [radpro](https://github.com/Gissio/radpro) for Geiger counters.
+This fork builds on [David Clawson’s OpenScope](https://github.com/DavidClawson/OpenScope-2C53T). Thanks to [@maksidze](https://github.com/maksidze) and [@Stlkv](https://github.com/Stlkv) for [getting the FPGA to start](docs/devlog/2026-08-13-cold-boot-to-scope.md), and to everyone who shared measurements, calibration dumps and fixes. See the [reverse engineering notes](reverse_engineering/README.md) and [contribution guide](CONTRIBUTING.md).
 
 ## License
 
-[GPL v3](LICENSE)
+[GNU General Public License v3](LICENSE)
