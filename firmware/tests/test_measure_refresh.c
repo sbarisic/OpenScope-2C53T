@@ -19,7 +19,6 @@ static bool gap, reading_expired;
 static int history_decimals;
 static uint32_t now = 400;
 static uint32_t xTaskGetTickCount(void) { return now; }
-static void meter_screen_invalidate(void) {}
 static int hold_stable_count, meter_submode, meter_layout, meter_rel_enabled;
 enum { METER_LAYOUT_CHART=1, METER_LAYOUT_STATS };
 static unsigned chart_head, chart_count;
@@ -77,6 +76,48 @@ static void test_meter(void)
     assert(changes<100);
 }
 
+static void test_resistance(void)
+{
+    /* Measured EXP-71 frames on opposite sides of the display boundary. */
+    const uint8_t low[] = {0x5A,0xA5,0xA4,0xAD,0xED,0x4B,0x4E,0x20,0x80,0,1,0x3C};
+    const uint8_t high[] = {0x5A,0xA5,0xEC,0x0B,0xEA,0x8B,0x4F,0x20,0x80,0,1,0x1B};
+    meter_submode = 6;
+    meter_avg_accum = 0;
+    meter_reading_t r;
+    meter_data_process_at(low,6,now);
+    assert(meter_observe() && meter_data_snapshot(&r));
+    filtered_reading(&r);
+    format_resistance(&r);
+    assert(!strcmp(r.display_str, "220.4") && !strcmp(r.unit_suffix, "Ohm"));
+    assert(!strcmp(history_unit, "Ohm") && history_decimals == 1);
+    assert(meter_data_snapshot(&r) && !strcmp(r.display_str,"0.2204") &&
+           !strcmp(r.unit_suffix,"kOhm"));
+    meter_rel_enabled = 1;
+    meter_rel_reference = chart_buf[0] = 220.4f;
+    chart_count = 1;
+    now += 180;
+    meter_data_process_at(high,6,now);
+    assert(meter_observe() && meter_data_snapshot(&r));
+    format_resistance(&r);
+    assert(!strcmp(r.display_str,"1.0103") && !strcmp(history_unit, "kOhm"));
+    assert(history_decimals == 4 && fabsf(meter_rel_reference-.2204f)<1e-6f);
+    assert(fabsf(chart_buf[0]-.2204f)<1e-6f && fabsf(meter_avg_accum-1.2307f)<1e-6f);
+    now += 180;
+    meter_data_process_at(low,6,now);
+    assert(meter_observe() && fabsf(meter_avg_accum-1451.1f)<.001f);
+    assert(fabsf(meter_rel_reference-220.4f)<.001f);
+    r.value = 1;
+    strcpy(r.display_str,"1.0000");
+    format_resistance(&r);
+    assert(!strcmp(r.unit_suffix,"kOhm") && !strcmp(r.display_str,"1.0000"));
+    r.value = 0;
+    r.result_class = METER_RESULT_OVERLOAD;
+    strcpy(r.display_str,"OL");
+    format_resistance(&r);
+    assert(!strcmp(r.display_str,"OL"));
+    puts("Resistance units, raw snapshot, history and relative scaling OK");
+}
+
 static void test_scope(void)
 {
     timing_clock_t c={0};
@@ -128,6 +169,6 @@ static void test_preview(void)
 
 int main(void)
 {
-    test_meter(); test_scope(); test_preview();
+    test_meter(); test_resistance(); test_scope(); test_preview();
     puts("Measurement replay OK");
 }

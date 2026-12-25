@@ -235,6 +235,17 @@ switches in the background (~1.5 s in the `-meter` image). In the plain
 5: AC Current (A)
 ```
 
+### Resistance
+
+Choose **MOVE → Resistance → OK**. The meter selects the range automatically.
+Below 1 kΩ the display shows ohms and keeps the available precision, so
+0.223 kΩ reads **223 Ω** and 0.2203 kΩ reads **220.3 Ω**. Big, Graph, Stats
+and Limits use the same conversion. Limits keep the units they were set in.
+The raw meter frame and USB report retain the meter chip's original units.
+
+**OL** can mean an open connection or a resistance above the meter's range.
+Check probe contact before treating a component as open.
+
 ### Fast continuity
 
 Continuity starts in **Fast** after power-up. **TRIGGER** under **Beep**

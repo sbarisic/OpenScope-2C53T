@@ -26,6 +26,37 @@ static void history_rescale(float factor)
     if (meter_rel_enabled) meter_rel_reference *= factor;
 }
 
+/* Only scale UI copies. Keep filtering, USB and raw diagnostics in the
+ * meter's native units. 0.223 kOhm -> 223 Ohm, 0.2203 kOhm -> 220.3 Ohm. */
+static bool resistance_in_ohms(uint8_t mode, const char **unit, float *value, int *places)
+{
+    if (mode != 6 || !*unit || strcmp(*unit, "kOhm") || *value <= -1 || *value >= 1)
+        return false;
+    *unit = "Ohm";
+    *value *= 1000;
+    *places = *places > 3 ? *places - 3 : 0;
+    return true;
+}
+
+static void format_resistance(meter_reading_t *r)
+{
+    if (r->submode != 6 || !r->valid || r->result_class != METER_RESULT_NORMAL ||
+        !str_is_number(r->display_str)) return;
+    int dec = str_decimals(r->display_str);
+    if (resistance_in_ohms(r->submode, &r->unit_suffix, &r->value, &dec))
+        fmt_float(r->display_str, sizeof r->display_str, r->value, dec);
+}
+
+static void history_units(const char *unit, int places)
+{
+    history_decimals = places > 6 ? 6 : places;
+    if (history_unit && !strcmp(history_unit, unit)) return;
+    if (history_unit)
+        history_rescale(meter_unit_scale(history_unit) / meter_unit_scale(unit));
+    history_unit = unit;
+}
+
+#ifdef DISPLAY_PIPELINE
 static void filtered_reading(meter_reading_t *r)
 {
     /* A new frame may have arrived after the drain. Never combine its
@@ -50,6 +81,7 @@ bool meter_observe(void)
 {
     static uint32_t previous, dropped;
     static uint8_t mode, range, decimals;
+    static const char *source_unit;
     bool changed = false;
     meter_frame_history_t h;
     uint32_t skipped;
@@ -73,20 +105,16 @@ bool meter_observe(void)
             continue;
         }
         unsigned places = str_decimals(h.display_str);
-        history_decimals = places > 6 ? 6 : (int)places;
         reading_expired = false;
         if (mode != h.submode || decimals != places || range != h.range ||
-            !history_unit || strcmp(history_unit,h.unit_suffix)) {
-            if (history_unit && mode == h.submode)
-                history_rescale(meter_unit_scale(history_unit)/meter_unit_scale(h.unit_suffix));
-            if (!history_unit || strcmp(history_unit,h.unit_suffix))
-                meter_screen_invalidate();
+            !source_unit || strcmp(source_unit, h.unit_suffix)) {
             smoothing.valid = false;
             hold_stable_count = 0;
+            if (mode != h.submode) history_unit = NULL;
             mode = h.submode;
             range = h.range;
             decimals = places;
-            history_unit = h.unit_suffix;
+            source_unit = h.unit_suffix;
         }
         float old = filtered_value;
         filtered_value = meter_filter(&smoothing, h.value, places, h.received);
@@ -97,7 +125,13 @@ bool meter_observe(void)
             chart_count = chart_head = 0;
             gap = false;
         }
-        meter_update_stats(filtered_value);
+        float value = filtered_value;
+        int dec = (int)places;
+        const char *unit = h.unit_suffix;
+        resistance_in_ohms(mode, &unit, &value, &dec);
+        changed |= !history_unit || strcmp(history_unit, unit);
+        history_units(unit, dec);
+        meter_update_stats(value);
         ++measure_stats.accepted;
         changed |= old != filtered_value || meter_layout == METER_LAYOUT_CHART ||
                    meter_layout == METER_LAYOUT_STATS;
@@ -114,3 +148,4 @@ bool meter_observe(void)
     }
     return changed;
 }
+#endif

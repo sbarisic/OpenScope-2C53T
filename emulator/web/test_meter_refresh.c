@@ -127,11 +127,45 @@ static void test_history(uint8_t layout)
     check_history_update(false);
 }
 
+static void test_resistance(void)
+{
+    static uint16_t ohms[LCD_HEIGHT][LCD_WIDTH];
+    unsigned views[] = {METER_LAYOUT_BIG, METER_LAYOUT_CHART, METER_LAYOUT_STATS,
+                        METER_LAYOUT_LIMITS};
+    meter_submode = 6;
+    for (unsigned i = 0; i < sizeof views / sizeof views[0]; i++) {
+        meter_layout = views[i];
+        meter_reading = (meter_reading_t){.valid=true, .result_class=METER_RESULT_NORMAL,
+                                          .unit_suffix="Ohm", .submode=6};
+        meter_reset_minmaxavg();
+        meter_screen_invalidate();
+        render("223", 223, false);
+        memcpy(ohms, sim_panel, sizeof ohms);
+        meter_reading.unit_suffix = "kOhm";
+        meter_reset_minmaxavg();
+        meter_screen_invalidate();
+        render("0.223", .223f, false);
+        assert(!memcmp(ohms, sim_panel, sizeof ohms));
+        assert(!strcmp(meter_reading.display_str, "0.223"));
+        render("0.9999", .9999f, false);
+        render("1.0000", 1, false);
+        render("0.2203", .2203f, false);
+        meter_hold_toggle_now();
+        assert(meter_hold_is_on() && meter_hold_value > 220 && meter_hold_value < 221);
+        render("1.2000", 1.2f, false);
+        meter_hold_release();
+        meter_reading.result_class = METER_RESULT_OVERLOAD;
+        render("OL", 0, false);
+    }
+    puts("Resistance 0.223 kOhm matches 223 Ohm in all four views");
+}
+
 int main(void)
 {
     sim_boot();
     sim_step(2500);
     current_mode = MODE_MULTIMETER;
+    test_resistance();
     meter_submode = 0;
     test_history(METER_LAYOUT_CHART);
     test_history(METER_LAYOUT_STATS);

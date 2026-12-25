@@ -79,7 +79,7 @@ static const meter_mode_info_t meter_modes[METER_SUBMODE_COUNT] = {
     /* 5: AC Current (large) */
     { "AC Current",  "A",    "AC", "Auto 10A",    "1.832",  0.18f,  10.0f,   "10A",   "~" },
     /* 6: Resistance */
-    { "Resistance",  "kOhm", "",   "Auto 20kOhm",  "4.700",  0.24f,  20.0f,   "20kOhm", ""  },
+    { "Resistance",  "Ohm",  "",   "Auto resistance",  "4.700",  0.24f,  20.0f,   "20kOhm", ""  },
     /* 7: Continuity */
     { "Continuity",  "Ohm",  "",   "200 Ohm",       "0.3",    0.002f, 200.0f,  "200Ohm",  ""  },
     /* 8: Diode */
@@ -104,10 +104,10 @@ static float meter_avg_accum, meter_avg_error;
 static uint32_t report_cursor, filtered_seq;
 static float filtered_value;
 static meter_filter_t smoothing;
-static const char *history_unit;
 static bool gap, reading_expired;
-static int history_decimals;
 #endif
+static const char *history_unit;
+static int history_decimals = 3;
 static uint32_t meter_avg_count;
 static uint8_t meter_stats_valid;
 
@@ -214,9 +214,10 @@ void meter_reset_minmaxavg(void)
 #ifdef DISPLAY_PIPELINE
     report_cursor = meter_report_count;
     smoothing.valid = false;
-    history_unit = NULL;
     gap = reading_expired = false;
 #endif
+    history_unit = NULL;
+    history_decimals = 3;
     meter_stats_valid = 0;
     meter_min_val = 0.0f;
     meter_max_val = 0.0f;
@@ -539,6 +540,9 @@ static void meter_field(unsigned id, unsigned x, unsigned y, bool right,
     }
 }
 
+static const char *display_unit(const meter_mode_info_t *m,
+                                const meter_reading_t *r, uint8_t mode);
+
 static void compact_reading(const meter_mode_info_t *m, uint8_t mode,
                             const meter_reading_t *reading, const char *value,
                             bool repaint)
@@ -547,7 +551,7 @@ static void compact_reading(const meter_mode_info_t *m, uint8_t mode,
     const char *ac = live_ac_dc(m, reading, mode);
     const char *wave = ac[0] && live_symbol(m, reading, mode)[0] == '~' ? "~" : "";
     meter_field(FIELD_VALUE, 240, METER_TOP + 2, true, value, th->text_primary, &font_large, repaint);
-    meter_field(FIELD_UNIT, UNIT_X, METER_TOP + 4, false, live_unit(m, reading, mode),
+    meter_field(FIELD_UNIT, UNIT_X, METER_TOP + 4, false, display_unit(m, reading, mode),
                 th->ch1, &font_medium, repaint);
     meter_field(FIELD_ACDC, UNIT_X, METER_TOP + 20, false, ac, th->text_secondary, &font_small, repaint);
     meter_field(FIELD_WAVE, UNIT_X + 20, METER_TOP + 20, false, wave, th->ch1, &font_small, repaint);
@@ -632,10 +636,11 @@ static void draw_meter_chart(float current_val, bool repaint)
                 th->text_secondary, &font_small, repaint);
     meter_field(FIELD_MAX_LABEL, 120, METER_TOP + 54, false, meter_stats_valid ? "Max:" : "",
                 th->text_secondary, &font_small, repaint);
-    fmt_float(buf, sizeof buf, meter_min_val, 2);
+    int digits = meter_submode == 6 ? history_decimals : 2;
+    fmt_float(buf, sizeof buf, meter_min_val, digits);
     meter_field(FIELD_MIN, 44, METER_TOP + 54, false, meter_stats_valid ? buf : "",
                 th->ch2, &font_small, repaint);
-    fmt_float(buf, sizeof buf, meter_max_val, 2);
+    fmt_float(buf, sizeof buf, meter_max_val, digits);
     meter_field(FIELD_MAX, 152, METER_TOP + 54, false, meter_stats_valid ? buf : "",
                 th->ch1, &font_small, repaint);
 
@@ -690,24 +695,16 @@ static void draw_meter_stats(const meter_mode_info_t *m, bool repaint)
         font_draw_string(16, y + 36, "AVG", th->text_secondary, th->background, &font_small);
         font_draw_string(170, y + 36, "P-P", th->text_secondary, th->background, &font_small);
         font_draw_string(16, y + 72, "Samples:", th->text_secondary, th->background, &font_small);
-#ifdef DISPLAY_PIPELINE
-        const char *unit = history_unit ? history_unit : m->unit;
-#else
-        const char *unit = m->unit;
-#endif
-        font_draw_string(170, y + 72, unit, th->text_secondary, th->background, &font_small);
     }
+    meter_field(FIELD_RANGE, 170, y + 72, false, history_unit ? history_unit : m->unit,
+                th->text_secondary, &font_small, repaint);
     bool valid = meter_stats_valid && meter_avg_count;
     float values[] = { meter_min_val, meter_max_val,
                        valid ? meter_avg_accum / (float)meter_avg_count : 0,
                        meter_max_val - meter_min_val };
     uint16_t colors[] = { th->ch2, th->ch1, th->highlight, th->text_primary };
     for (unsigned i = 0; i < 4; i++) {
-#ifdef DISPLAY_PIPELINE
         fmt_float(buf, sizeof buf, values[i], history_decimals);
-#else
-        fmt_float(buf, sizeof buf, values[i], 3);
-#endif
         meter_field(FIELD_MIN + i, (i & 1) ? 170 : 16, y + 14 + (i / 2) * 36,
                     false, valid ? buf : "---", valid ? colors[i] : th->text_secondary,
                     &font_medium, repaint);
@@ -795,6 +792,13 @@ typedef struct {
 
 static meter_ext_t *mx;
 
+static const char *display_unit(const meter_mode_info_t *m,
+                                const meter_reading_t *r, uint8_t mode)
+{
+    if (meter_hold_is_on() && mx && mx->held_unit) return mx->held_unit;
+    return live_unit(m, r, mode);
+}
+
 static meter_ext_t *meter_ext(void)
 {
     if (!mx) {
@@ -836,9 +840,15 @@ static bool str_is_number(const char *s)
     return digit;
 }
 
-#ifdef DISPLAY_PIPELINE
 #include "meter_observe.inc"
-#endif
+
+/* Live history can change prefixes while the held number is frozen. */
+static float displayed_reference(uint8_t mode, const char *unit)
+{
+    if (mode == 6 && history_unit && unit)
+        return meter_rel_reference * (meter_unit_scale(history_unit) / meter_unit_scale(unit));
+    return meter_rel_reference;
+}
 
 static float pow10_neg(int dec)
 {
@@ -900,6 +910,7 @@ void meter_hold_toggle_now(void)
     filtered_reading(&r);
     if (!str_is_number(r.display_str)) { scope_show_popup("HOLD: no reading"); return; }
 #endif
+    format_resistance(&r);
     strncpy(e->held, r.display_str, sizeof(e->held) - 1);
     e->held[sizeof(e->held) - 1] = '\0';
     e->held_unit = live_unit(&meter_modes[mode], &r, mode);
@@ -935,6 +946,7 @@ static bool limits_init_from_reading(meter_ext_t *e)
     if (!meter_data_snapshot(&r) || !live_reading_for_mode(&r, mode) ||
         !str_is_number(r.display_str))
         return false;
+    format_resistance(&r);
     int dec = str_decimals(r.display_str);
     float v = r.value;
     float a = (v < 0 ? -v : v) * 0.05f;
@@ -978,6 +990,13 @@ void meter_limits_nudge(int8_t dir)
     e->verdict = 0;
 }
 
+/* Limits stay in the unit used to set them even across a prefix change. */
+static float limit_value(const meter_reading_t *r, const meter_ext_t *e)
+{
+    if (r->submode != 6) return r->value;
+    return r->value * (meter_unit_scale(r->unit_suffix) / meter_unit_scale(e->lim_unit));
+}
+
 static void limit_press(uint8_t which)
 {
     meter_ext_t *e = meter_ext();
@@ -1003,6 +1022,7 @@ static void limit_press(uint8_t which)
         scope_show_popup("Limits: no reading");
         return;
     }
+    r.value = limit_value(&r, e);
     if (which) { e->hi = r.value; if (e->lo > e->hi) e->lo = e->hi; }
     else       { e->lo = r.value; if (e->hi < e->lo) e->hi = e->lo; }
     e->pass = e->fail = 0;
@@ -1018,19 +1038,20 @@ static void limits_judge(const meter_reading_t *r, bool live, const char *unit)
     meter_ext_t *e = mx;
     if (!limits_valid_now(e)) return;
     if (!live || meter_hold_is_on() || !str_is_number(r->display_str) ||
-        unit != e->lim_unit) {
+        (r->submode != 6 && unit != e->lim_unit)) {
         e->verdict = 0;
         return;
     }
     if (r->display_update_count == e->counted_update) return;
     e->counted_update = r->display_update_count;
-    if (r->value >= e->lo && r->value <= e->hi) {
+    float value = limit_value(r, e);
+    if (value >= e->lo && value <= e->hi) {
         e->verdict = 1;
         if (e->pass < 0xFFFF) e->pass++;
     } else {
         e->verdict = 2;
         if (e->fail < 0xFFFF) e->fail++;
-        e->last_fail = r->value;
+        e->last_fail = value;
         e->has_fail = true;
     }
 }
@@ -1110,8 +1131,7 @@ static void draw_meter_big(const meter_mode_info_t *m, uint8_t mode,
     const theme_t *th = theme_get();
     uint16_t fg = (bg == th->background) ? th->text_primary : th->background;
     uint16_t secondary = (bg == th->background) ? th->text_secondary : th->background;
-    const char *unit = (meter_hold_is_on() && mx && mx->held_unit)
-                       ? mx->held_unit : live_unit(m, r, mode);
+    const char *unit = display_unit(m, r, mode);
     const char *acdc = live_ac_dc(m, r, mode);
     char sub[sizeof last.sub];
 
@@ -1146,9 +1166,13 @@ static void draw_meter_big(const meter_mode_info_t *m, uint8_t mode,
     /* One quiet line: relative reference, continuity verdict, or min/max. */
     sub[0] = '\0';
     int dec = str_decimals(live ? r->display_str : value_str);
-    if (meter_rel_enabled) {
+    if (mode == 6 && meter_stats_valid) dec = history_decimals;
+    if (mode == 6 && meter_hold_is_on()) dec = str_decimals(value_str);
+    if (mode == 6 && live && r->result_class == METER_RESULT_OVERLOAD && !meter_hold_is_on()) {
+        snprintf(sub, sizeof sub, "Open or over range");
+    } else if (meter_rel_enabled) {
         char v[16];
-        fmt_float(v, sizeof v, meter_rel_reference, dec);
+        fmt_float(v, sizeof v, displayed_reference(mode, unit), dec);
         snprintf(sub, sizeof sub, "Relative to %s %s", v, unit);
     } else if (mode == 7 && meter_continuity_fast()) {
         /* No pulses can also mean an absent BUZ connection. Never infer
@@ -1159,6 +1183,8 @@ static void draw_meter_big(const meter_mode_info_t *m, uint8_t mode,
         snprintf(sub, sizeof sub, "%s  (beeps below %d Ohm)",
                  meter_screen_last_continuity_flash ? "SHORT" : "OPEN",
                  (int)meter_continuity_threshold());
+    } else if (mode == 6 && meter_hold_is_on()) {
+        snprintf(sub, sizeof sub, "Press OK to resume");
     } else if (meter_stats_valid) {
         char a[16], b[16];
         fmt_float(a, sizeof a, meter_min_val, dec);
@@ -1192,7 +1218,7 @@ static void draw_meter_limits(const meter_mode_info_t *m, uint8_t mode,
 {
     const theme_t *th = theme_get();
     uint16_t bg = th->background;
-    const char *unit = live_unit(m, r, mode);
+    const char *unit = display_unit(m, r, mode);
     meter_ext_t *e = mx;
     bool ok = limits_valid_now(e);
     char t[40], a[16], b[16];
@@ -1228,9 +1254,8 @@ static void draw_meter_limits(const meter_mode_info_t *m, uint8_t mode,
         int hi_x = (int)((e->hi - x0) / (x1 - x0) * LIM_BAR_W);
         int mk = -10;
         if (live && str_is_number(r->display_str) && !meter_hold_is_on()) {
-            mk = (int)((r->value - x0) / (x1 - x0) * LIM_BAR_W);
-            if (mk < 0) mk = 0;
-            if (mk > LIM_BAR_W - 3) mk = LIM_BAR_W - 3;
+            float pos = (limit_value(r, e) - x0) / (x1 - x0) * LIM_BAR_W;
+            mk = pos < 0 ? 0 : pos > LIM_BAR_W - 3 ? LIM_BAR_W - 3 : (int)pos;
         }
         for (int i = 0; i < LIM_BAR_W; i++) {
             uint16_t c = (i >= mk && i < mk + 3) ? th->text_primary
@@ -1265,7 +1290,7 @@ static void draw_meter_limits(const meter_mode_info_t *m, uint8_t mode,
     lcd_fill_rect(0, LIM_CNT_Y + font_medium.height, LCD_WIDTH, LIM_LAST_Y - (LIM_CNT_Y + font_medium.height), bg);
 
     t[0] = '\0';
-    if (ok && unit != e->lim_unit && live)
+    if (ok && strcmp(unit, e->lim_unit) && live)
         snprintf(t, sizeof t, "Range changed: limits are in %s", e->lim_unit);
     else if (ok && e->has_fail) {
         fmt_float(a, sizeof a, e->last_fail, e->lim_dec);
@@ -1609,6 +1634,7 @@ void meter_toggle_relative(void)
             filtered_reading(&reading);
             if (!str_is_number(reading.display_str)) return;
 #endif
+            format_resistance(&reading);
             meter_rel_reference = reading.value;
         } else {
             meter_rel_reference = 0.0f;
@@ -1691,6 +1717,8 @@ void draw_meter_screen(void)
 #endif
     meter_screen_last_reading_display_update = reading.display_update_count;
 
+    const char *decoded_unit = reading.unit_suffix;
+    format_resistance(&reading);
     bool has_live_reading = live_reading_for_mode(&reading, mode);
     meter_screen_last_live = has_live_reading ? 1U : 0U;
     if (has_live_reading) {
@@ -1700,6 +1728,11 @@ void draw_meter_screen(void)
         current_val = 0.0f;
         value_str = "---";
     }
+
+#ifndef DISPLAY_PIPELINE
+    if (mode == 6 && has_live_reading && reading.result_class == METER_RESULT_NORMAL)
+        history_units(reading.unit_suffix, str_decimals(value_str));
+#endif
 
     /* Apply relative offset if enabled */
     float display_val = current_val;
@@ -1711,14 +1744,15 @@ void draw_meter_screen(void)
     if (meter_hold_enabled && meter_hold_locked) {
         display_val = meter_hold_value;
         if (meter_rel_enabled) {
-            display_val = meter_hold_value - meter_rel_reference;
+            display_val = meter_hold_value - displayed_reference(mode, mx ? mx->held_unit : NULL);
         }
     }
 
 #ifndef DISPLAY_PIPELINE
     if (has_live_reading && new_sample) {
         last_sample = reading.update_count;
-        meter_update_stats(current_val);
+        if (mode != 6 || reading.result_class == METER_RESULT_NORMAL)
+            meter_update_stats(current_val);
     }
 #endif
 
@@ -1792,8 +1826,8 @@ void draw_meter_screen(void)
     } else if ((meter_rel_enabled && has_live_reading && str_is_number(value_str)) ||
                meter_hold_is_on()) {
         static char adjusted_str[16];
-        int decimals = str_decimals(has_live_reading ? reading.display_str
-                                    : (mx && mx->held[0] ? mx->held : "0.00"));
+        int decimals = str_decimals(meter_hold_is_on() && mx && mx->held[0]
+                                    ? mx->held : reading.display_str);
         fmt_float(adjusted_str, sizeof(adjusted_str), display_val, decimals);
         value_str = adjusted_str;
     }
@@ -1936,7 +1970,7 @@ void draw_meter_screen(void)
             db2[j++] = 'p';
             db2[j++] = '0' + (reading.decimal_pos & 7);
             db2[j++] = ' ';
-            const char *us = reading.unit_suffix;
+            const char *us = decoded_unit;
             if (us != NULL) {
                 while (*us && j < (int)sizeof(db2) - 1) db2[j++] = *us++;
             }
