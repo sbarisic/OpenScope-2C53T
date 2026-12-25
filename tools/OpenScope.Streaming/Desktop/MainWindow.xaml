@@ -84,7 +84,7 @@
     <Grid Grid.Row="1" Margin="0,0,0,8">
      <Canvas Name="Axis" Width="83" HorizontalAlignment="Left" TextBlock.Foreground="#A4B8CA" TextBlock.FontSize="13"/>
      <Canvas Name="SpectrumAxis" Margin="96,0,0,0" TextBlock.Foreground="#A4B8CA" TextBlock.FontSize="13" Visibility="Hidden" IsHitTestVisible="False"/>
-     <Canvas Name="Plot" Margin="96,0,0,0" ClipToBounds="True">
+     <Canvas Name="Plot" Background="Transparent" MouseLeftButtonDown="TuneFromSpectrum" Margin="96,0,0,0" ClipToBounds="True">
       <Path Name="GridLines" Stroke="#1F3041" StrokeThickness="1"/>
       <Line Name="ZeroLine" Stroke="#609E9C" StrokeDashArray="5,4" Visibility="Hidden"/>
       <Image Name="Dense" SnapsToDevicePixels="True" IsHitTestVisible="False"/>
@@ -121,7 +121,7 @@
      <ComboBoxItem>Direct</ComboBoxItem><ComboBoxItem>AM</ComboBoxItem><ComboBoxItem>NFM</ComboBoxItem>
     </ComboBox>
     <StackPanel Name="CarrierGroup" Orientation="Horizontal" Visibility="Collapsed" VerticalAlignment="Center">
-     <TextBox Name="Carrier" Text="100" Width="74" Padding="4,3" Margin="8,0,4,0" MaxLength="14" ToolTip="Carrier frequency in kHz. Leave at least 12 kHz from zero and half the sample rate."/>
+     <TextBox Name="Carrier" KeyDown="CarrierKey" Text="100" Width="74" Padding="4,3" Margin="8,0,4,0" MaxLength="14" ToolTip="Carrier in kHz. Press Enter to retune or Esc to restore. You can also click the live spectrum. Keep 12 kHz clear of DC and Nyquist."/>
      <TextBlock Text="kHz" VerticalAlignment="Center"/>
     </StackPanel>
    </StackPanel>

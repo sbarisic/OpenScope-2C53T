@@ -11,7 +11,30 @@ public interface IMonitor
 
 public sealed class Link(IMonitor device, byte range, byte coupling, byte source, byte divisor = 50)
 {
-    public RadioTuning Tuning { get; init; }
+    RadioTuning tuning;
+    public RadioTuning Tuning
+    {
+        get { lock (Gate) return tuning; }
+        init => tuning=value;
+    }
+
+    public bool TryTune(double carrierHz)
+    {
+        lock (Gate)
+        {
+            var next=tuning with { CarrierHz=carrierHz };
+            // Auto can return to 250 kS/s on reconnect.
+            if (!Running || tuning.Mode==AudioMode.Direct ||
+                !next.ValidFor(AutoDivisor!=null ? Wire.Rate : Rate)) return false;
+            if (next!=tuning)
+            {
+                Monitor?.Retune(next);
+                tuning=next;
+            }
+            return true;
+        }
+    }
+
     public volatile string Status = "Connecting";
     public volatile string AudioError = "";
     public volatile string FileStatus = "";
@@ -346,9 +369,15 @@ public sealed class Link(IMonitor device, byte range, byte coupling, byte source
                     Monitor = null;
                     if (!desired) return;
                     AudioError = "";
-                    var monitor = new AudioMonitor(Rate,Tuning);
+                    var initial=Tuning;
+                    var monitor = new AudioMonitor(Rate,initial);
                     sound = device.Listen(monitor, () => Volume, message => AudioError = "Audio stopped · " + message);
-                    Monitor = monitor;
+                    lock (Gate)
+                    {
+                        // The carrier can change while Listen starts the endpoint.
+                        if (initial!=tuning) monitor.Retune(tuning);
+                        Monitor = monitor;
+                    }
                 }
                 catch (Exception ex) { AudioError = "Audio unavailable · " + ex.Message; }
             }

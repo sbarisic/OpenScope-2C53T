@@ -81,7 +81,8 @@ public partial class MainWindow : Window
         if (!CheckTuning()) return;
         cancel = new();
         link = NewLink(port, false);
-        TuningControls.IsEnabled = Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = false;
+        tuneError="";
+        Detector.IsEnabled = Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = false;
         Scan.IsEnabled = Devices.IsEnabled = Ranges.IsEnabled = Coupling.IsEnabled = Source.IsEnabled = false;
         Connect.Content = "Disconnect";
         var token = cancel.Token;
@@ -91,7 +92,8 @@ public partial class MainWindow : Window
         finally
         {
             Footer.Text = link.FileStatus;
-            TuningControls.IsEnabled = Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = true;
+            tuneError="";
+            Detector.IsEnabled = Benchmark.IsEnabled = Rates.IsEnabled = PlanDisk.IsEnabled = true;
             cancel.Dispose();
             cancel = null;
             link = null;
@@ -169,7 +171,7 @@ public partial class MainWindow : Window
         // arrive a status interval later. Keep them separate from Lost.
         string cause = l.Version == 2 && (l.SourceLoss > 0 || l.QueueLoss > 0)
             ? $"Device losses    FPGA {l.SourceLoss:N0}    USB queue {l.QueueLoss:N0}" : "";
-        Footer.Text = string.Join("    ", new[] { l.AudioError, cause, l.FileStatus }.Where(s => s.Length > 0));
+        Footer.Text = string.Join("    ", new[] { tuneError, l.AudioError, cause, l.FileStatus }.Where(s => s.Length > 0));
         Footer.ToolTip = Footer.Text;
         Stats.ToolTip = l.Counters is {Length: >= 8} c
             ? $"Blocks read {c[0]:N0}    FPGA compressed {c[4]:N0}    Peak queue {c[3]:N0} slots\n" +

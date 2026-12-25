@@ -69,10 +69,25 @@ and updates the qualification warning when you switch.
 Choose **Analog input** in the Windows monitor, enable **Listen**, then
 choose **AM** or **NFM** before connecting. Enter the carrier in kHz.
 For example, enter `100` for a 100 kHz carrier at 250 kS/s. Start with
-low volume. Disconnect before changing the tuning. **Direct** remains
+low volume. Disconnect to change detector mode. **Direct** remains
 the default for microphones and other audio signals. Only the listening
 path uses the receiver. The trace, voltage readings and raw recording
 still represent the original input.
+
+To retune during playback, type the new kHz value and press **Enter**.
+**Esc** restores the active value. In **View → Spectrum**, click a
+frequency to tune to the nearest labeled peak within eight pixels.
+**Shift + click** bypasses snapping. The dashed marker follows the
+accepted carrier. The audio path discards the old I/Q buffer and waits
+about 115 ms for new samples. The raw recorder and USB clock keep running.
+Tuning stays fixed during benchmarks.
+
+On the bench, three retunes per run (98 → 100 → 102 → 100 kHz) kept the
+same audio endpoint and recording open. With the spectrum running, AM at
+250 kS/s recorded 1,261,568 samples and NFM at 2.5 MS/s recorded 12,563,456.
+Both files passed index and length checks without gaps. Fits to their
+raw rising edges gave 100,002 Hz to the nearest hertz on the same ESP32
+input. These were five-second runs with the volume at zero.
 
 Allow at least 12 kHz between the carrier and both DC and half the input
 sample rate. Auto must work at its 250 kS/s compatibility rate, so use a

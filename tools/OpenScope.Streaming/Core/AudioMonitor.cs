@@ -16,11 +16,13 @@ public sealed class AudioMonitor
     readonly float[][] Kernel;
     readonly float[] ring;
 
-    readonly RadioReceiver? radio;
+    RadioReceiver? radio;
+    readonly double inputRate;
     readonly float[]? quadrature;
 
     public AudioMonitor(double rate = Wire.Rate, RadioTuning tuning = default)
     {
+        inputRate=rate;
         if (tuning.Mode!=AudioMode.Direct)
         {
             radio=new RadioReceiver(tuning,rate);
@@ -44,6 +46,21 @@ public sealed class AudioMonitor
     public long Underruns { get; private set; }
     public long Overruns { get; private set; }
     public int Buffered { get { lock (gate) return (int)(head - pos); } }
+
+    // The sample clock, CIC divisor and sinc kernel stay the same.
+    // Drop old I/Q history before the new oscillator reaches playback.
+    internal void Retune(RadioTuning tuning)
+    {
+        lock (gate)
+        {
+            if (radio==null || tuning.Mode==AudioMode.Direct)
+                throw new InvalidOperationException("Retuning requires a radio receiver");
+            radio=new RadioReceiver(tuning,inputRate);
+            head=0;
+            pos=Radius;
+            primed=false;
+        }
+    }
 
     float[][] BuildKernel()
     {

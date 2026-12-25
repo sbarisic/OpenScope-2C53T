@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Input;
 
 namespace OpenScope.Streaming;
 
@@ -9,6 +10,59 @@ public partial class MainWindow
     readonly SnapshotSpectrum upperSpectrum=new(), lowerSpectrum=new();
     int spectrumWidth, spectrumHeight;
     double spectrumRate;
+
+    string tuneError="";
+
+    void CarrierKey(object sender,KeyEventArgs e)
+    {
+        if (testing || link==null || e.Key is not (Key.Enter or Key.Escape)) return;
+        e.Handled=true;
+        if (e.Key==Key.Escape)
+        {
+            tuneError="";
+            Carrier.Text=(link.Tuning.CarrierHz/1000).ToString("0.######");
+        }
+        else ApplyCarrier(Tuning.CarrierHz);
+    }
+
+    void TuneFromSpectrum(object sender,MouseButtonEventArgs e)
+    {
+        if (testing || SnapshotMode || chart!=Workload.Spectrum || SpectrumAxis.Visibility!=Visibility.Visible ||
+            link is not { Running:true, TraceEnabled:true } stream || stream.Tuning.Mode==AudioMode.Direct ||
+            Trace.Data==null || spectrumRate!=stream.Rate || spectrumWidth<2) return;
+        var point=e.GetPosition(Plot);
+        if (point.Y>spectrumHeight) return;
+        double scale=stream.Rate/(2*(spectrumWidth-1));
+        double hz=point.X*scale;
+        if ((Keyboard.Modifiers & ModifierKeys.Shift)==0)
+        {
+            // Snap to the closest labeled peak within eight pixels.
+            double nearest=8*scale;
+            foreach (var peak in upperSpectrum.Peaks)
+            {
+                double d=Math.Abs(peak.Hertz-point.X*scale);
+                if (d>nearest) continue;
+                nearest=d;
+                hz=peak.Hertz;
+            }
+        }
+        ApplyCarrier(Math.Round(hz));
+        e.Handled=true;
+    }
+
+    void ApplyCarrier(double hz)
+    {
+        if (link==null) return;
+        if (!link.TryTune(hz))
+        {
+            tuneError=link.Running
+                ? $"Carrier must be 12 to {Wire.Clock/(2000.0*Requested)-12:0.###} kHz"
+                : "Wait for the stream to start before tuning";
+            return;
+        }
+        Carrier.Text=(hz/1000).ToString("0.######");
+        tuneError="";
+    }
 
     static string SpectrumLabel(SnapshotSpectrum spectrum,ScopeSnapshot record)
         => SpectrumLabel(spectrum,$"CH{record.Channel+1}"+(record.AtRail ? "   At rail" : ""));

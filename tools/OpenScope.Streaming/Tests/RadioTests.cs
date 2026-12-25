@@ -87,6 +87,53 @@ public class RadioTests
         Assert.InRange(audio.Max(x=>Math.Abs(x)),0,.015);
     }
 
+    [Theory]
+    [InlineData(AudioMode.AM)]
+    [InlineData(AudioMode.NarrowFM)]
+    public void RetuningFlushesOldAudioButKeepsTheEndpointAndRawClock(AudioMode mode)
+    {
+        const double rate=250000;
+        var start=new RadioTuning(mode,100000);
+        var audio=new AudioMonitor(rate,start);
+        var link=new Link(null!,4,0,0) { Tuning=start, Monitor=audio, Running=true };
+        byte[] old=Modulate(mode,rate,100000);
+        audio.Add(new(0,old,0,0));
+        int buffered=audio.Buffered;
+        Assert.False(link.TryTune(113001));
+        Assert.False(link.TryTune(double.NaN));
+        Assert.True(link.TryTune(100000));
+        Assert.Equal(start,link.Tuning);
+        Assert.Equal(buffered,audio.Buffered);
+        Assert.True(link.TryTune(61000));
+        Assert.Same(audio,link.Monitor);
+        Assert.Equal(61000,link.Tuning.CarrierHz);
+        Assert.Equal(rate,link.Rate);
+        float[] output=new float[4800];
+        audio.Read(output,1);
+        Assert.All(output,x=>Assert.Equal(0,x));
+        byte[] next=Modulate(mode,rate,61000,1500);
+        audio.Add(new((ulong)old.Length,next,0,0));
+        audio.Read(output,1);
+        Assert.InRange(Tone(output,1500),.17,.26);
+        Assert.InRange(Tone(output,1000),0,.005);
+        Assert.Equal(0,audio.Underruns+audio.Overruns);
+    }
+
+    [Fact]
+    public void GuardRetunesDuringReconnectAndAutoRateChanges()
+    {
+        var link=new Link(null!,4,0,0,2) { Tuning=new(AudioMode.AM,100000) };
+        Assert.False(link.TryTune(102000));
+        link.Running=true;
+        link.AutoDivisor=_=>2;
+        Assert.False(link.TryTune(114000));
+        Assert.True(link.TryTune(113000));
+        link.AutoDivisor=null;
+        Assert.True(link.TryTune(3000000));
+        Assert.Equal(3000000,link.Tuning.CarrierHz);
+        Assert.False(new Link(null!,4,0,0) { Running=true }.TryTune(98000));
+    }
+
     [Fact]
     public void RefuseAliasesAndInvalidTuning()
     {
