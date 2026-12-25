@@ -42,6 +42,46 @@ def edge_widths(x, low, high):
     return widths
 
 
+def reconstruct(a, b):
+    """Match ch1_pair_build on the two lanes after the initial byte skip."""
+    a, b = np.asarray(a), np.asarray(b, dtype=np.int64)
+    if a.shape != (1023,) or b.shape != a.shape:
+        raise ValueError("expected two 1023-sample ADC lanes")
+    taps = [11, -67, 211, -609, 15975, 666, -221, 69, -11]
+    delta = int(a.sum())*16384 - int(b.sum())*16024
+    bias = (abs(delta)//len(a)) * (-1 if delta < 0 else 1)
+    acc = b*16024
+    acc[4:-4] = np.correlate(b, taps, mode="valid")
+    corrected = np.clip((acc + bias + 8192) >> 14, 0, 227)
+    return np.column_stack((a, corrected)).astype(np.uint8).ravel()
+
+
+def image_levels(a, b, fs, hz):
+    """Image level at fs-hz, including real signals there. fs is per lane."""
+    # The image must be separated from the test tone by at least
+    # four unpadded bins. The taps are for 125 MS/s per lane only.
+    if fs != 125000000 or len(a) != 1023 or (fs-2*hz)*len(a)/fs < 4:
+        return {}
+    raw = np.column_stack((a, b)).ravel()
+    fixed = reconstruct(a, b)
+    w = np.hanning(len(raw))
+    k = (2/w.sum())*w*np.exp(-1j*np.pi*hz*np.arange(len(raw))/fs)
+    # Multiplication by (-1)^n moves the conjugate tone to fs-hz.
+    image = k.copy()
+    image[1::2] *= -1
+    result = {}
+    for name, samples in (("raw_image_dbc", raw), ("corrected_image_dbc", fixed)):
+        centered = samples - samples.mean()
+        reference = abs(centered@k)
+        if reference < 1:
+            return {}
+        leak = abs(centered@image)
+        if leak == 0:
+            return {}
+        result[name] = float(20*np.log10(leak/reference))
+    return result
+
+
 def measure(x, fs, hz, other=None):
     """One capture. Never infer continuity between frames."""
     x = np.asarray(x, dtype=float)
@@ -60,7 +100,10 @@ def measure(x, fs, hz, other=None):
         y = np.asarray(other, dtype=float)
         if x.shape != y.shape or min(y) <= 3 or max(y) >= 227:
             raise ValueError("invalid or clipped second ADC")
-        ratio = ((y-y.mean())@kernel)/z
+        other_tone = (y-y.mean())@kernel
+        if abs(other_tone) < 1:
+            raise ValueError("second ADC tone below one count")
+        ratio = other_tone/z
         result.update(gain_b_a=float(abs(ratio)), offset_counts=float((y-x).mean()),
                       delay_ns=float(np.angle(ratio)*1e9/(2*np.pi*hz)))
     if fs/hz < 8:
@@ -123,6 +166,10 @@ def archive(path, hz, lanes, limit=500):
                 break
             if r['type']!='capture' or r['first']['channel']!=1:
                 raise ValueError("select a CH1 capture")
+            if r.get('ordered', True) is not True:
+                raise ValueError("need a time-ordered record")
+            if lanes and r.get('pairedCh1', True) is not True:
+                raise ValueError("independent channels cannot be analyzed as paired CH1")
             if not r['rate']>0 or not 4<=hz*1023/r['rate']<1023/2:
                 raise ValueError("need four or more cycles below Nyquist")
             if r['id']==previous:
@@ -131,11 +178,14 @@ def archive(path, hz, lanes, limit=500):
             previous=r['id']
             a, b = r['first'], r['second']
             settings=(r['rate'],r['timebase'],a['range'],a['headSkip'])
+            if lanes:
+                if (r['rate']!=125000000 or not b or b['channel']!=2 or
+                        a['headSkip']!=1 or b['headSkip']!=1 or not 0<=r['timebase']<=4):
+                    raise ValueError("expected aligned 125 MS/s lanes on a fast timebase")
+                settings += (b['range'],)
             if key is not None and key!=settings:
                 raise ValueError("analyze one rate and range at a time")
             key=settings
-            if not r['rate'] or lanes and (r['rate']!=125000000 or not b or b['channel']!=2):
-                raise ValueError("missing rate or expected 125 MS/s pair")
             def samples(ch):
                 data=base64.b64decode(ch['samples'],validate=True)
                 if len(data)+ch['headSkip']!=1024:
@@ -143,7 +193,10 @@ def archive(path, hz, lanes, limit=500):
                 return np.frombuffer(data, np.uint8)
             x, y = samples(a), samples(b) if lanes else None
             try:
-                rows.append(measure(x,r['rate'],hz,y))
+                row=measure(x,r['rate'],hz,y)
+                if lanes:
+                    row.update(image_levels(x,y,r['rate'],hz))
+                rows.append(row)
             except ValueError:
                 invalid+=1
             if invalid+len(rows)>=limit:
