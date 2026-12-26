@@ -1195,10 +1195,15 @@ static void vDisplayTask(void *pvParameters)
             if (readout_due && !scope_popup_active()) aux_readout();
 #endif
         } else if (current_mode == MODE_SIGNAL_GEN) {
-            /* Siggen UI is static: no animation, no live data. It is
-             * drawn only from queue commands, and those are gated on the
-             * siggen epoch above, so a settled generator screen costs
-             * zero LCD writes per tick. */
+#if defined(RESIDENT) && defined(CH1_STREAM) && !defined(SDR_GUEST)
+            /* The USB burst changes state independently of the UI epoch. */
+            static bool tx_visible;
+            bool tx = gen_fsk_active();
+            if (tx != tx_visible) {
+                tx_visible = tx;
+                draw_siggen_screen(frame);
+            }
+#endif
         } else if (current_mode == MODE_MULTIMETER) {
             /* Redraw the meter when the visible reading changes, when the
              * submode changes, or when a debug/animated panel explicitly

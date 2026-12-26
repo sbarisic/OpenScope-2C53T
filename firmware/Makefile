@@ -1125,9 +1125,13 @@ $(BUILD_DIR)/test_siggen: tests/test_siggen.c src/dsp/signal_gen.c src/dsp/signa
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -DEMULATOR_BUILD -Isrc/dsp \
 	    $< src/dsp/signal_gen.c -lm -o $@
 
+$(BUILD_DIR)/test_gen_fsk: tests/test_gen_fsk.c src/drivers/gen_fsk.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc/drivers $< -o $@
+
 .PHONY: test-siggen
-test-siggen: $(BUILD_DIR)/test_siggen
+test-siggen: $(BUILD_DIR)/test_siggen $(BUILD_DIR)/test_gen_fsk
 	$<
+	$(BUILD_DIR)/test_gen_fsk
 
 # Signal generator screen: every line of text stays inside the panel and off
 # the other lines, for every waveform.

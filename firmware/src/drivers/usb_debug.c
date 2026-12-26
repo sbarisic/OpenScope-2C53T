@@ -8505,6 +8505,26 @@ static void cmd_fwload(const char *args)
 #include "meter_interlock.h"
 #include "meter_log.h"
 #include "signal_gen.h"
+#if defined(CH1_STREAM) && !defined(SDR_GUEST)
+static void cmd_genfsk(const char *args)
+{
+    taskENTER_CRITICAL();
+    bool ok = current_mode == MODE_SIGNAL_GEN && !menu_current().root &&
+              stream_usb_online() && gen_fsk_start(args);
+    taskEXIT_CRITICAL();
+    if (!ok) { usb_send_str("FSK REJECT\r\n"); return; }
+    TickType_t start = xTaskGetTickCount();
+    usb_send_str("FSK START\r\n");
+    while (gen_fsk_active()) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+        if (!stream_usb_online() || current_mode != MODE_SIGNAL_GEN ||
+            xTaskGetTickCount() - start > pdMS_TO_TICKS(25000))
+            gen_fsk_cancel();
+    }
+    unsigned r = gen_fsk_result();
+    usb_send_str(r == 0 ? "FSK END 0\r\n" : r == 1 ? "FSK END 1\r\n" : "FSK END 2\r\n");
+}
+#endif
 extern void rs_park(void);
 static bool rs_idle(void) {
     return !stream_active() && !meter_log_active() && !guard_active() &&
@@ -8840,6 +8860,9 @@ static const shell_cmd_t shell_cmds[] = {
           "usbstat heal on|off             Self-heal a wedged CDC IN endpoint (soft reconnect)\r\n"),
 #ifdef RESIDENT
     CMD_V("rsradio confirm",cmd_radio_start,SC_EXACT,"rsradio confirm                 Restart idle scope into receiver\r\n"),
+#if defined(CH1_STREAM) && !defined(SDR_GUEST)
+    CMD_A("genfsk",cmd_genfsk,SC_NEEDARGS,"genfsk <center Hz> <bps> <repeat> <bits>  GEN sine OFF, max 24 s\r\n"),
+#endif
     CMD_V("rsmaint",cmd_maintenance,SC_EXACT,"rsmaint                         Restart for component service\r\n"),
 #else
     CMD_A("fwload", cmd_fwload, SC_NEEDARGS,

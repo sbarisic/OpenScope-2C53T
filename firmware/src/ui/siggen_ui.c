@@ -32,6 +32,16 @@ void draw_siggen_screen(uint32_t frame)
 
     const siggen_config_t *cfg = siggen_get_config();
 
+#if defined(RESIDENT) && defined(CH1_STREAM) && !defined(SDR_GUEST)
+    if (gen_fsk_active()) {
+        font_draw_string_box(0, 82, LCD_WIDTH, "FSK TX", th->highlight,
+                             th->background, &font_small, FONT_ALIGN_CENTER);
+        font_draw_string_box(0, 115, LCD_WIDTH, "Press any key to stop", th->ch1,
+                             th->background, &font_small, FONT_ALIGN_CENTER);
+        draw_gen_sign();
+        return;
+    }
+#endif
     /* Waveform preview: generate samples and plot */
     static int16_t preview_buf[280];
     float preview_rate = cfg->frequency_hz * 280.0f / 2.5f;

@@ -137,7 +137,10 @@ static void scope_status_draw(void)
 void draw_gen_sign(void)
 {
     const theme_t *th = theme_get();
-    const bool on = siggen_get_config()->output_enabled;
+    bool on = siggen_get_config()->output_enabled;
+#if defined(RESIDENT) && defined(CH1_STREAM) && !defined(SDR_GUEST)
+    on |= gen_fsk_active();
+#endif
     const bool scope = (current_mode == MODE_OSCILLOSCOPE);
     font_draw_string_box(scope ? SB_GEN_X : 200, SB_Y, scope ? SB_BADGE_W : 26,
                          !on ? "" : scope ? "G" : "GEN", th->background,

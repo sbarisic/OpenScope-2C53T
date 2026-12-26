@@ -1721,6 +1721,13 @@ void input_meter_remote(QueueHandle_t dq, bool local)
 void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
 {
 #ifdef CH1_STREAM
+#if defined(RESIDENT) && !defined(SDR_GUEST)
+    if (gen_fsk_active() && e && (e->tap || e->held)) {
+        gen_fsk_cancel();
+        input_key_resync(e->held, dq);
+        return;
+    }
+#endif
     check_tool_exit(dq);
 #endif
 #ifdef PAIRED_APPS

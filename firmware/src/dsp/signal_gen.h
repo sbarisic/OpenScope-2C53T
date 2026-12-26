@@ -69,4 +69,10 @@ float siggen_amplitude_down(void);
 uint8_t siggen_duty_cycle_up(void);
 uint8_t siggen_duty_cycle_down(void);
 
+#if defined(RESIDENT) && defined(CH1_STREAM) && !defined(SDR_GUEST)
+bool gen_fsk_active(void);
+bool gen_fsk_start(const char *args);
+void gen_fsk_cancel(void);
+unsigned gen_fsk_result(void);
+#endif
 #endif

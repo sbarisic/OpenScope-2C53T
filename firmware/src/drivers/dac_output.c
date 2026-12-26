@@ -88,3 +88,71 @@ uint16_t *dac_output_get_buffer(void)
 {
     return dac_buffer;
 }
+
+#if defined(RESIDENT) && defined(CH1_STREAM) && !defined(SDR_GUEST)
+#include "gen_fsk.h"
+#include "signal_gen.h"
+_Static_assert(DAC_BUFFER_SIZE == 256, "FSK requires two 1 ms halves");
+static gen_fsk_t tx;
+static uint16_t sine_codes[256];
+static volatile unsigned halves, result;
+static unsigned expected;
+
+bool gen_fsk_active(void) { return halves != 0; }
+unsigned gen_fsk_result(void) { return result; }
+
+/* AT32F403A DMA2 channel 4 uses status bits 12..15 (global, full,
+ * half, error). Leave channel 5 on the shared vector untouched. */
+static void finish_fsk(unsigned status)
+{
+    dac_output_stop();
+    DMA2_CHANNEL4->ctrl &= ~14u;
+    DMA2->clr = 0xf000u;
+    result = status;
+    halves = 0;
+}
+
+void gen_fsk_cancel(void)
+{
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    if (halves) finish_fsk(1);
+    __set_PRIMASK(mask);
+}
+
+/* No RTOS calls. Each released half has 240,000 core cycles to refill.
+ * Stop on missing, coalesced or erroneous transfers instead of replaying
+ * a stale block. The hardware count bounds TX even if USB stops polling. */
+void DMA2_Channel4_5_IRQHandler(void)
+{
+    unsigned flags = DMA2->sts & 0xe000u;
+    if (!flags || !halves) return;
+    if (flags != expected) { finish_fsk(2); return; }
+    DMA2->clr = flags;
+    if (halves == 1) { finish_fsk(0); return; }
+    halves--;
+    expected ^= 0x6000u;
+    gen_fsk_fill(&tx, dac_buffer + (flags == 0x4000u ? 0 : 128), sine_codes);
+}
+
+/* Called with task switching inhibited while acquiring the idle DAC. */
+bool gen_fsk_start(const char *args)
+{
+    const siggen_config_t *cfg = siggen_get_config();
+    if (halves || cfg->output_enabled || cfg->waveform != SIGGEN_SINE ||
+        !gen_fsk_plan(&tx, args)) return false;
+    siggen_fill_dac(sine_codes, 256);
+    unsigned count = tx.total / 128;
+    gen_fsk_fill(&tx, dac_buffer, sine_codes);
+    gen_fsk_fill(&tx, dac_buffer + 128, sine_codes);
+    expected = 0x4000u;
+    DMA2->clr = 0xf000u;
+    NVIC_ClearPendingIRQ(DMA2_Channel4_5_IRQn);
+    NVIC_SetPriority(DMA2_Channel4_5_IRQn, 5);
+    NVIC_EnableIRQ(DMA2_Channel4_5_IRQn);
+    halves = count;
+    DMA2_CHANNEL4->ctrl |= 14u;
+    dac_output_start(256, 0, 1874);
+    return true;
+}
+#endif
