@@ -44,6 +44,7 @@ typedef enum {
     SHMEM_OWNER_TRACE,
     SHMEM_OWNER_APP,
     SHMEM_OWNER_STREAM,   /* exclusive until the USB queue has drained */
+    SHMEM_OWNER_SDR,
     SHMEM_OWNER_COUNT
 } shmem_owner_t;
 

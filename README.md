@@ -1,10 +1,12 @@
 # OpenScope for the FNIRSI 2C53T
 
-> **Meter validation build.** The new [live voltage interlock](docs/design/live_voltage_interlock.md) is awaiting independent low-voltage bench tests. This `guest-stream` image permits DC and AC voltage only. It checks requests for the other nine functions but inhibits entry. The existing resistance and continuity screenshots show earlier builds. Keep your working image if you need those functions.
+> **Meter safety.** [Automatic voltage checks](docs/design/live_voltage_interlock.md) default to Off. Turning them on enables validation mode and blocks the nine non-voltage functions pending reference measurements. Current and capacitance still require confirmation on the handheld when checks are off.
+
+[Resident OpenScope and SDR](docs/design/resident.md) is an experimental two-application build with separate FPGA packages. Switching applications restarts the scope without reflashing it. Follow the resident installation and update instructions for that layout. The legacy guest instructions below are for instruments without the resident pair.
 
 **Log a multimeter session, capture both scope channels or stream CH1 to Windows.** This is the experimental `continuous-streaming` branch of [David Clawson’s OpenScope](https://github.com/DavidClawson/OpenScope-2C53T). The firmware runs on the original hardware with the case closed.
 
-[Build and install](#getting-started) · [Windows monitor](#record-and-listen-on-windows) · [Meter audio](#meter-audio) · [Button manual](docs/button_manual.md) · [Bench results](docs/design/ch1_streaming.md#dual-image-bench-results)
+[Build and install](#getting-started) · [Windows monitor](#record-and-listen-on-windows) · [Meter audio](#meter-audio) · [Standalone SDR](docs/design/sdr.md) · [Button manual](docs/button_manual.md) · [Bench results](docs/design/ch1_streaming.md#dual-image-bench-results)
 
 | Two channels | Spectrum | Audible resistance |
 |---|---|---|

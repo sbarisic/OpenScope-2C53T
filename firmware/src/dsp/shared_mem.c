@@ -28,6 +28,7 @@ static const char *const owner_names[SHMEM_OWNER_COUNT] = {
     "Time traces",
     "Settings app",
     "USB streaming",
+    "Radio",
 };
 
 /* RAM needs per owner */
@@ -44,6 +45,7 @@ static const uint32_t owner_needs[SHMEM_OWNER_COUNT] = {
     SHMEM_POOL_SIZE,
     SHMEM_NEED_TRACE,
     APP_RAM,
+    SHMEM_POOL_SIZE,
     SHMEM_POOL_SIZE,
 };
 

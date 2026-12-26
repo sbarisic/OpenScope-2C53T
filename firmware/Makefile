@@ -17,6 +17,12 @@ HOST_CC ?= gcc
 # Project paths
 ######################################################################
 BUILD_DIR  = build
+ifneq (,$(filter guest-sdr,$(MAKECMDGOALS)))
+BUILD_DIR = build-sdr
+endif
+ifneq (,$(filter guest-instrument,$(MAKECMDGOALS)))
+BUILD_DIR = build-instrument
+endif
 AT32_LIB   = at32f403a_lib/libraries
 AT32_DRV   = $(AT32_LIB)/drivers
 AT32_CMSIS = $(AT32_LIB)/cmsis/cm4
@@ -254,6 +260,15 @@ LDSCRIPT = ld/at32f403a_app.ld
 
 LDFLAGS  = $(MCU)
 LDFLAGS += $(NANO_SPECS)
+ifeq ($(RESIDENT),1)
+ifeq (,$(filter guest-sdr guest-instrument,$(MAKECMDGOALS)))
+$(error RESIDENT requires guest-instrument or guest-sdr)
+endif
+comma := ,
+override BUILD_DIR := $(if $(filter guest-sdr,$(MAKECMDGOALS)),build-radio,build-resident)
+CFLAGS += -DRESIDENT
+LDFLAGS += $(if $(filter guest-sdr,$(MAKECMDGOALS)),-Wl$(comma)--defsym=_radio=1) -Tld/resident.ld
+endif
 LDFLAGS += -T$(LDSCRIPT)
 LDFLAGS += -Wl,--gc-sections
 LDFLAGS += -Wl,-Map=$(BUILD_DIR)/firmware.map,--cref
@@ -263,7 +278,11 @@ LDFLAGS += -lc -lm -lnosys
 # Build targets
 ######################################################################
 TARGET = firmware
-
+ifneq (,$(filter guest-sdr,$(MAKECMDGOALS)))
+C_SOURCES += src/sdr/als162.c src/sdr/receiver.c src/sdr/radio_app.c
+CFLAGS += -Isrc/sdr -I$(BUILD_DIR)
+$(BUILD_DIR)/receiver.o $(BUILD_DIR)/als162.o $(BUILD_DIR)/radio_app.o: CFLAGS += -O2
+endif
 all: $(BUILD_DIR)/$(TARGET).bin
 
 # List of C objects
@@ -282,8 +301,16 @@ vpath %.S $(sort $(dir $(ASM_SOURCES)))
 $(BUILD_DIR)/fpga_payload.o: select-fpga-payload
 $(BUILD_DIR)/fpga.o $(BUILD_DIR)/usb_debug.o: src/drivers/fpga_payload.h
 
+# The upper application lives outside the zero-wait window. Put the
+# 2048-point complex transform kernels in the startup RAM copy there only.
+ifeq ($(BUILD_DIR),build-radio)
+$(BUILD_DIR)/arm_cfft_f32.o: RADIO_RAM = arm_cfft_f32 arm_cfft_radix8by2_f32 arm_cfft_radix8by4_f32
+$(BUILD_DIR)/arm_cfft_radix8_f32.o: RADIO_RAM = arm_radix8_butterfly_f32
+endif
+
 $(BUILD_DIR)/%.o: %.c Makefile | $(BUILD_DIR)
 	$(CC) -c $(CFLAGS) $< -o $@
+	$(if $(RADIO_RAM),$(CP) $(foreach sym,$(RADIO_RAM),--rename-section .text.$(sym)=.sdr_hot) $@)
 
 $(BUILD_DIR)/%.o: %.S Makefile | $(BUILD_DIR)
 	$(AS) -c $(ASFLAGS) $< -o $@
@@ -1432,6 +1459,18 @@ guest-coldtrace: clean all
 # needs a real power cycle first (docs/fpga_guide.md).
 # Experimental, stock-IAP guest only. Generate a separate header so
 # guest-ownfpga-coldtrace retains its original bitstream.
+# Paired targets use separate objects. The normal instrument stays unchanged.
+.PHONY: guest-sdr guest-instrument sdr-header
+.NOTPARALLEL: guest-sdr guest-instrument
+guest-instrument: CFLAGS += -DPAIRED_APPS
+guest-instrument: guest-stream
+sdr-header: | $(BUILD_DIR)
+	python3 ../scripts/fs2header.py ../fpga/out/sdr.fs $(BUILD_DIR)/fpga_bitstream_sdr.h --name openscope-sdr
+guest-sdr: CFLAGS += -DGUEST_BUILD -DSDR_GUEST -DFPGA_METER_SUBMODES=1 -DCH1_STREAM -DPAIRED_APPS -DCAN_LISTEN -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_sdr.h"' -DFPGA_HW_EDGE_SELECT=1
+guest-sdr: LDSCRIPT = ld/at32f403a_guest.ld
+guest-sdr: sdr-header all
+$(BUILD_DIR)/fpga_payload.o: $(if $(filter guest-sdr,$(MAKECMDGOALS)),sdr-header)
+
 .PHONY: guest-stream stream-header
 .NOTPARALLEL: guest-stream
 stream-header:

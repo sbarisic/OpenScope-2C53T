@@ -162,7 +162,24 @@ def check_payload(raw, base, data, label, symbols, addresses, copies=1, array="f
 def audit(elf, kind=None):
     raw, base, sections, symbols, addresses = inspect(elf)
     report = dict(sha256=sha256(raw).hexdigest(), bytes=len(raw), base=base, sections=sections)
-    if base == 0x08007000:
+    if kind == "resident":
+        from resident import region, SP, seal, MAP, read_fs_bits
+        role = 0 if base==region(0)[0] else 3
+        end = sections["._user_heap_stack"]
+        margin = SP - end["addr"] - end["size"]
+        if (base!=region(role)[0] or margin<0 or (not role and addresses["_efast"]>0x08020000)
+                or addresses["running_app"]!=base+512 or
+                struct.unpack_from("<II",raw)!=(SP,addresses["Reset_Handler"]|1)):
+            raise ValueError("resident vector, header or memory boundary")
+        seal(role,raw)
+        for stem in ("scope","streaming","sdr"):
+            if read_fs_bits(ROOT/"fpga/out"/(stem+".fs"))[0] in raw:
+                raise ValueError("resident guest embeds FPGA data")
+        for sym,i in ([("fpga_payload",4)] if role else [("fpga_payload",1),("fpga_stream_payload",2)]):
+            if struct.unpack_from("<II",raw,addresses[sym]-base)!=(region(i)[0]+128,115638):
+                raise ValueError("resident payload descriptor")
+        report.update(selection=MAP[role][0],slot_free=region(role)[1]-len(raw),ram_free_below_handoff=margin)
+    elif base == 0x08007000:
         end = sections["._user_heap_stack"]
         margin = 0x20037FE0 - end["addr"] - end["size"]
         report.update(slot_free=757760-len(raw), ram_free_below_handoff=margin)
@@ -170,7 +187,7 @@ def audit(elf, kind=None):
             raise ValueError("guest exceeds stack, hot-code or slot boundary")
         if struct.unpack_from("<II", raw) != (0x20037FE0, addresses["Reset_Handler"] | 1):
             raise ValueError("guest vector mismatch")
-    if kind:
+    if kind and kind!="resident":
         data, label = payload("stock" if kind == "none" else kind)
         check_payload(raw, base, data, label, symbols, addresses, int(kind != "none"))
         if kind == "stream":
@@ -199,6 +216,6 @@ def audit(elf, kind=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
-    parser.add_argument("--expect", choices=[*SOURCES, "none"])
+    parser.add_argument("--expect", choices=[*SOURCES, "none","resident"])
     args = parser.parse_args()
     print(json.dumps(audit(args.elf, args.expect), indent=2))

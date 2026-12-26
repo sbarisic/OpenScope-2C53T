@@ -49,21 +49,24 @@ void guard_settings_draw(void)
     heading("Voltage Interlock","Left/Right adjust   MENU back");
     for (int i=0;i<2;i++) {
         snprintf(v,sizeof v,"%u mV",i ? guard_limits.ac : guard_limits.dc);
-        row(54+26*i,settings_sub_selected==i,i?"AC limit":"DC limit",v);
+        row(72+26*i,settings_sub_selected==i+1,i?"AC limit":"DC limit",v);
     }
-    row(106,settings_sub_selected==2,"Restore defaults","100 mV");
-    row(142,false,"Range","10 - 100 mV");
-    row(168,false,"Test build","Entry disabled");
+    row(46,settings_sub_selected==0,"Auto checks (OK)",guard_config_fault?"Fault":guard_enabled?"On":"Off");
+    row(124,settings_sub_selected==3,"Reset limits","100 mV");
+    row(145,false,"On blocks","non-voltage");
+    row(166,false,"Off skips","voltage tests");
 }
 static bool guard_settings_key(button_id_t b)
 {
     int sel=settings_sub_selected;
     if (b==BTN_MENU) {settings_depth=0; save_audio(true);}
-    else if (b==BTN_UP || b==BTN_DOWN) settings_sub_selected=wrap(sel+(b==BTN_UP?-1:1),3);
-    else if (b==BTN_OK && sel==2) {
+    else if (b==BTN_UP || b==BTN_DOWN) settings_sub_selected=wrap(sel+(b==BTN_UP?-1:1),4);
+    else if (b==BTN_OK && sel==0 && !guard_config_fault) {
+        guard_policy(!guard_enabled); changed(); save_audio(true);
+    } else if (b==BTN_OK && sel==3) {
         guard_limits=(guard_limits_t){GI_DEFAULT,GI_DEFAULT}; changed();
-    } else if (sel<2 && (b==BTN_LEFT || b==BTN_RIGHT)) {
-        uint16_t *value=sel ? &guard_limits.ac : &guard_limits.dc;
+    } else if (sel>=1 && sel<=2 && (b==BTN_LEFT || b==BTN_RIGHT)) {
+        uint16_t *value=sel==2 ? &guard_limits.ac : &guard_limits.dc;
         int n=*value+(b==BTN_LEFT?-GI_STEP:GI_STEP);
         if (n>=GI_MIN && n<=GI_MAX) {*value=n;changed();}
     }

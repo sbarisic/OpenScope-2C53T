@@ -38,13 +38,13 @@ static void esp_comm_send_response(uint8_t kind,uint8_t *data,unsigned len) {
 #include "../src/drivers/meter_interlock.h"
 static void fpga_request_meter_mode(uint8_t m)
 {
-    assert(m<2 && guard_allows(guard_epoch(),m));
+    assert((!guard_enabled || m<2) && guard_allows(guard_epoch(),m));
     ++writes;
     ++fpga.meter_mode_sequence_count;
     fpga.meter_mode_sequence_submode=m;
     fpga.meter_selector_confirmed=1;
 }
-void guard_commit(uint8_t m) {assert(m<2);meter_submode=m;++commits;}
+void guard_commit(uint8_t m) {assert(!guard_enabled || m<2);meter_submode=m;++commits;}
 void meter_browse(void) {browsing=true;}
 #include "../src/drivers/meter_guard.c"
 
@@ -66,7 +66,31 @@ static void recover(void) {
 }
 int main(void)
 {
-    tick=10;
+    assert(!guard_enabled);
+    for (unsigned source=0;source<11;source++) for (unsigned target=0;target<11;target++)
+        for (unsigned remote=0;remote<2;remote++) {
+            meter_submode=source;
+            last_usb=tick;
+            assert(guard_request(target,remote));
+            guard_service();
+            if (gi_needs_ok(target)) {
+                assert(state.phase==GI_CONFIRM && !guard_allows(state.epoch,target));
+                guard_ok(state.epoch-1); assert(state.phase==GI_CONFIRM);
+                guard_ok(state.epoch); guard_service();
+            }
+            report(0);
+            assert(!guard_active() && meter_submode==target);
+        }
+    meter_submode=0;
+    commits=writes=0;
+    assert(guard_request(9,0));
+    uint32_t stale=guard_epoch();
+    guard_policy(true);
+    guard_ok(stale);
+    assert(state.phase==GI_RECOVER && !guard_allows(stale,9));
+    guard_service();report(0);
+    commits=writes=0;
+    tick+=10;
     assert(guard_request(1,0));guard_service();
     assert(!guard_request(6,0));
     meter_reading.result_class=METER_RESULT_OVERLOAD;

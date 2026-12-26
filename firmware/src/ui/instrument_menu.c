@@ -38,12 +38,17 @@ void menu_cancel(void) { published=0; }
 typedef struct {
     const char *title;
     uint8_t count;
-    const char *labels[6];
-    uint8_t children[6];
+    const char *labels[7];
+    uint8_t children[7];
 } panel_t;
+#ifdef PAIRED_APPS
+#define MODE_COUNT 7
+#else
+#define MODE_COUNT 6
+#endif
 static const panel_t panels[] = {
-    [IM_MODES] = {"Select mode",6,{"Oscilloscope","Multimeter","Signal Generator","CAN Monitor","USB Streaming","Settings"}},
-    [IM_RETURN] = {"Select mode",6,{"Oscilloscope","Multimeter","Signal Generator","CAN Monitor","USB Streaming","Settings"}},
+    [IM_MODES] = {"Select mode",MODE_COUNT,{"Oscilloscope","Multimeter","Signal Generator","CAN Monitor","USB Streaming","Settings","SDR"}},
+    [IM_RETURN] = {"Select mode",MODE_COUNT,{"Oscilloscope","Multimeter","Signal Generator","CAN Monitor","USB Streaming","Settings","SDR"}},
     [IM_ARROWS] = {"Arrows",4,{"V/div & time","Trigger level","Position","Mask tolerance"}},
     [IM_MEASURE] = {"Measure",3,{"Cursors","Mask","Readout"},{IM_CURSOR,IM_MASK,IM_READOUT}},
     [IM_TRIGGER] = {"Trigger",3,{"Mode","Source / edge","Level"},{IM_MODE,IM_EDGE,IM_LEVEL}},
@@ -172,14 +177,14 @@ bool menu_key(button_id_t k)
         if (s.child) s.child=s.sub=0;
         else if (s.root!=IM_RETURN) s=(menu_state_t){0};
     } else if (modes(id) && (k==BTN_LEFT || k==BTN_RIGHT)) {
-        unsigned i=(*row+3)%6;
+        unsigned i=*row<3 ? *row+3 : (*row-3)%3;
         for (unsigned j=0;j<3;j++) {
             if (enabled(id,i)) { *row=i; break; }
             i=i/3*3+(i+1)%3;
         }
     } else if (k==BTN_DOWN || k==BTN_UP) {
-        unsigned base=modes(id)?(*row/3)*3:0;
-        if (modes(id)) n=3;
+        unsigned base=modes(id) && *row>=3 ? 3:0;
+        if (modes(id)) n=base ? MODE_COUNT-3 : 3;
         unsigned i=*row-base;
         for (unsigned j=0;j<n;j++) {
             i=(i+(k==BTN_DOWN?1:n-1))%n;
@@ -279,6 +284,34 @@ bool menu_draw(void)
         if (drawn.root) menu_uncover();
         return restore;
     }
+#ifdef PAIRED_APPS
+    if (m.root==IM_SWAP) {
+        extern volatile unsigned swap_phase;
+        m.row=swap_phase;
+        if (drawn.root!=m.root || drawn.row!=m.row) {
+            menu_uncover();
+            lcd_fill_rect(0,18,320,222,t->background);
+#ifdef RESIDENT
+            const char *msg=m.row==2?"Starting SDR...":m.row==3?"SDR unavailable":"Switch to SDR?";
+#else
+            const char *msg=m.row==2?"Checking images...":m.row==3?"SDR switch refused":"Switch to SDR?";
+#endif
+            font_draw_string_center(160,44,msg,t->ch1,t->background,&font_large);
+            font_draw_string_center(160,91,"Disconnect all leads and probes",t->text_primary,t->background,&font_medium);
+#ifdef RESIDENT
+            font_draw_string_center(160,116,"Screen goes dark during restart",t->text_primary,t->background,&font_medium);
+            font_draw_string_center(160,195,m.row==1?"MENU  Cancel     OK  Start":m.row==3?"Verify SDR    MENU  Back":"Please wait",t->ch2,t->background,&font_medium);
+#else
+            font_draw_string_center(160,116,"Rewrites flash and restarts",t->text_primary,t->background,&font_medium);
+            font_draw_string_center(160,143,"Keep power connected",t->text_primary,t->background,&font_medium);
+            font_draw_string_center(160,195,m.row==1?"MENU  Cancel     OK  Install":m.row==3?"Check caches    MENU  Back":"Please wait",t->ch2,t->background,&font_medium);
+#endif
+            lcd_protect(0,18,320,222);
+            drawn=m;
+        }
+        return restore;
+    }
+#endif
     unsigned mask=scope_mask_state();
     bool fresh=m.root!=drawn.root || m.child!=drawn.child ||
                theme_id!=theme_get_id() || mask!=mask_state;
@@ -295,14 +328,15 @@ bool menu_draw(void)
             font_draw_string_center(160,218,i<0?"Arrows  Navigate      OK  Select":
                 "MENU  Back     Arrows  Navigate     OK  Select",t->text_primary,t->status_bar_bg,&font_small);
         }
-        for (unsigned i=0;i<6;i++) {
+        for (unsigned i=0;i<MODE_COUNT;i++) {
             if (!fresh && i!=m.row && i!=drawn.row) continue;
-            unsigned x=6+i/3*158,y=44+i%3*55;
+            unsigned x=i<3?6:164, h=i>=3 && MODE_COUNT==7 ? 41:55;
+            unsigned y=44+(i<3?i:i-3)*h;
             uint16_t bg=m.row==i?t->highlight:t->status_bar_bg;
             uint16_t fg=m.row==i?t->background:enabled(m.root,i)?t->text_primary:t->text_secondary;
-            lcd_fill_rect(x,y,150,18,bg);
-            lcd_fill_rect(x,y+34,150,18,bg);
-            font_draw_string_box(x,y+18,150,panels[m.root].labels[i],fg,bg,&font_medium,FONT_ALIGN_CENTER);
+            lcd_fill_rect(x,y,150,(h-19)/2,bg);
+            lcd_fill_rect(x,y+(h-19)/2+16,150,(h-19)/2,bg);
+            font_draw_string_box(x,y+(h-19)/2,150,panels[m.root].labels[i],fg,bg,&font_medium,FONT_ALIGN_CENTER);
         }
         lcd_protect(0,18,320,222);
     } else {

@@ -149,9 +149,10 @@ static bool startup_record_valid(void)
 static audio_config_t saved_audio;
 static bool audio_written;
 #ifdef CH1_STREAM
+static bool saved_enabled;
 static guard_limits_t saved_limits={GI_DEFAULT,GI_DEFAULT};
 #define PREF_WORDS (AUDIO_WORDS+3)
-static bool limits_changed(void) {return memcmp(&guard_limits,&saved_limits,sizeof saved_limits)!=0;}
+static bool limits_changed(void) {return saved_enabled!=guard_enabled || memcmp(&guard_limits,&saved_limits,sizeof saved_limits)!=0;}
 #else
 #define PREF_WORDS AUDIO_WORDS
 static bool limits_changed(void) {return false;}
@@ -171,13 +172,15 @@ static bool program_audio(unsigned i)
     /* Repack both preferences on compaction, writing the guard checksum
      * last. A torn record must inhibit further erases. */
     uint32_t packed=guard_limits.dc|((uint32_t)guard_limits.ac<<16);
-    uint32_t tail[3]={GUARD_V1,packed,guard_check(packed)};
+    if (guard_enabled) packed|=0x80000000u;
+    uint32_t tail[3]={GUARD_V2,packed,guard_v2_check(packed)};
     for (unsigned j=0;j<3;j++) {
         unsigned index=i+AUDIO_WORDS+j;
         if (flash_word_program(STARTUP_SETTINGS_ADDR+4*index,tail[j])!=FLASH_OPERATE_DONE ||
             startup_page[index]!=tail[j]) return false;
     }
     saved_limits=guard_limits;
+    saved_enabled=guard_enabled;
 #endif
     saved_audio=r.data;
     audio_written=true;
@@ -210,6 +213,12 @@ static bool startup_mode_save(startup_mode_t mode)
         (used >= 3 && startup_page[2] >= STARTUP_COUNT) ||
         (used == 4 && !startup_record_valid())) return false;
 
+#ifdef CH1_STREAM
+    /* A power cut during single-page compaction cannot distinguish an
+     * erased page from a new device. Never compact an armed guard away.
+     * Reserve the last append for a local transition back to Off. */
+    if (used && saved_enabled) return false;
+#endif
     /* Program the checksum last so startup_mode_load ignores a torn record.
      * Lock bank 2 on every exit and verify through volatile reads. */
     flash_bank2_unlock();
@@ -229,9 +238,17 @@ static void startup_mode_load(void)
 {
 #ifdef STARTUP_SETTINGS_ADDR
     saved_audio=audio_config;
+#ifdef CH1_STREAM
+    if (!startup_record_valid()) {
+        for (unsigned j=0;j<STARTUP_PAGE_WORDS;++j)
+            if (startup_page[j]!=UINT32_MAX) guard_config_fault=guard_enabled=true;
+    }
+#endif
     if (startup_record_valid()) {
 #ifdef CH1_STREAM
-        (void)pref_scan(startup_page,STARTUP_PAGE_WORDS,&audio_config,&guard_limits);
+        if (!pref_decode(&guard_enabled,startup_page,STARTUP_PAGE_WORDS,&audio_config,&guard_limits))
+            guard_config_fault=guard_enabled=true;
+        saved_enabled=guard_enabled;
         saved_limits=guard_limits;
 #else
         (void)audio_scan(startup_page,STARTUP_PAGE_WORDS,&audio_config);
@@ -257,6 +274,9 @@ void save_audio(bool flush)
     bool ok=audio_valid(&audio_config);
     if (ok && (limits_changed() || memcmp(&saved_audio,&audio_config,sizeof saved_audio))) {
         unsigned i=audio_scan(startup_page,STARTUP_PAGE_WORDS,NULL);
+#ifdef CH1_STREAM
+        if(guard_enabled && i+2*PREF_WORDS>STARTUP_PAGE_WORDS) i=0;
+#endif
         if (i && startup_record_valid() && profile_writable(startup_page,6) &&
             i+PREF_WORDS<=STARTUP_PAGE_WORDS) {
             flash_bank2_unlock();
@@ -268,6 +288,9 @@ void save_audio(bool flush)
     (void)xTaskResumeAll();
     if (!ok) {
         failed=now;
+#ifdef CH1_STREAM
+        if(saved_enabled && !guard_enabled) guard_policy(true);
+#endif
         scope_show_popup("Preferences save failed");
     }
 #else
@@ -1385,9 +1408,16 @@ static void vOneSecondTimerCallback(TimerHandle_t xTimer)
  * Checks liveness and requests a separate stack diagnostic.
  * Only feeds the watchdog if everything is OK.
  */
+#if defined(RESIDENT) && !defined(SDR_GUEST)
+#include "resident.h"
+static bool trial_ready;
+#endif
 static void vHealthCheckCallback(TimerHandle_t xTimer)
 {
     (void)xTimer;
+#if defined(RESIDENT) && !defined(SDR_GUEST)
+    rs_health(trial_ready);
+#endif
     health_check();
 }
 
@@ -1395,6 +1425,9 @@ static void vHealthCheckCallback(TimerHandle_t xTimer)
  * Main
  * ═══════════════════════════════════════════════════════════════════ */
 
+#ifdef RESIDENT
+#include "resident.h"
+#endif
 int main(void)
 {
 #ifdef EMULATOR_BUILD
@@ -1408,12 +1441,23 @@ int main(void)
      * up means USB switched us on, and our own power-off asks for the same:
      * PC9 stays LOW and the charge screen runs once the LCD is up. See
      * drivers/power.h. */
+#ifdef RESIDENT
+    uint32_t reset_cause=CRM->ctrlsts;
+#endif
     power_boot_t boot_mode = power_boot_decide();
+#ifdef RESIDENT
+    rs_dispatch(reset_cause);
+#endif
 
     /* Set VTOR. Normal build runs at 0x08004000 under our HID bootloader;
      * GUEST_BUILD runs at 0x08007000 under the FNIRSI stock bootloader (unit #2). */
 #ifdef GUEST_BUILD
+#ifdef RESIDENT
+    extern uint8_t _resident_base[];
+    SCB->VTOR=(uintptr_t)_resident_base;
+#else
     SCB->VTOR = FLASH_BASE | 0x7000;
+#endif
 #else
     SCB->VTOR = FLASH_BASE | 0x4000;
 #endif
@@ -1520,6 +1564,11 @@ int main(void)
      * Drawing the splash HERE — not in the display task — also means the
      * multi-second FPGA config sequence below runs behind the logo instead of
      * behind garbage. The display task takes over rendering from this point. */
+#ifdef SDR_GUEST
+    extern void radio_start(void);
+    radio_start();
+    for (;;) {}
+#else
     draw_splash();
 #ifndef EMULATOR_BUILD
     GPIOB->scr = (1 << 8);  /* PB8 = backlight ON, panel already showing splash */
@@ -1597,6 +1646,9 @@ int main(void)
      * appears on the bus immediately — the debug task handles data
      * once the scheduler starts. */
     usb_debug_init();
+#ifdef RESIDENT
+    rs_prepare();
+#endif
 #ifdef STREAM_BITMAP
     unsigned image=stream_boot_image();
 #endif
@@ -1655,6 +1707,9 @@ int main(void)
     fpga_reconcile_trigger_after_arm();
 #ifdef STREAM_BITMAP
     bool image_ok=stream_check_boot(image==IMAGE_USB);
+#ifdef RESIDENT
+    trial_ready=image_ok;
+#endif
     if (!image_ok || image!=IMAGE_NORMAL) {
         current_mode=MODE_SETTINGS;
         if (!image_ok) stream_boot_failed();
@@ -1752,6 +1807,7 @@ int main(void)
 #endif
 
     vTaskStartScheduler();
+#endif /* SDR_GUEST */
 
     for (;;) {}
 }

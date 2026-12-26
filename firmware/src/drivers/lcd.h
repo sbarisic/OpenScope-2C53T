@@ -50,9 +50,16 @@
 #define LCD_EXMC_READ_TIMING 0x020F282Fu
 #ifdef DISPLAY_PIPELINE
 void lcd_dma_drain(void);
+#endif
+#ifdef SDR_GUEST
+const uint16_t *lcd_sdr_palette(void);
+#endif
+#if defined(DISPLAY_PIPELINE) || defined(SDR_GUEST)
 void lcd_index_palette(const uint16_t *colors,uint8_t *shadow);
 void lcd_index_rows(uint16_t y,uint16_t h,const uint8_t *row,
                     const uint16_t *colors,const uint8_t *shadow);
+#endif
+#ifdef DISPLAY_PIPELINE
 void lcd_dma_enable(int enabled);
 unsigned lcd_read_register(unsigned cmd, unsigned count);
 #endif

@@ -149,6 +149,11 @@ static int32_t step, slide;
 void TMR6_GLOBAL_IRQHandler(void)
 {
     TMR6->ists = 0;
+#ifdef SDR_GUEST
+    extern uint8_t radio_pcm(void);
+    TMR11_C1DT = radio_pcm();
+    return;
+#endif
     if (!remaining) return;
     uint32_t now = DWT->CYCCNT;
     if (remaining != total && now-last_cycle >= 60000u) ++late;

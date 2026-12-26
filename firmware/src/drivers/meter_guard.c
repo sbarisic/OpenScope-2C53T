@@ -13,7 +13,7 @@
 #include <string.h>
 #include <math.h>
 
-/* Validation builds may measure but must never route protected inputs.
+/* With the interlock enabled validation builds inhibit protected inputs.
  * Enabling this requires independent DC and AC reference measurements,
  * including special zero reports and cold/warm mux behavior. */
 static const bool reference_verified = false;
@@ -22,6 +22,7 @@ static const bool reference_verified = false;
 #ifdef METER_ORDER_TEST
 static uint32_t initial_blanks;
 #endif
+bool guard_enabled, guard_config_fault;
 guard_limits_t guard_limits={GI_DEFAULT,GI_DEFAULT};
 static guard_t state;
 static guard_sample_t live={.mode=GI_NONE};
@@ -77,7 +78,7 @@ bool guard_allows(uint32_t epoch,uint8_t mode)
 {
     if (current_mode!=MODE_MULTIMETER || state.epoch!=epoch) return false;
     if (mode<2) return !guard_active() || state.route==mode;
-    return reference_verified && losses()==dropped && gi_authorized(&state,epoch,mode,now_ms()) &&
+    return (state.unchecked ? !guard_enabled && !guard_config_fault : guard_enabled && reference_verified) && losses()==dropped && gi_authorized(&state,epoch,mode,now_ms()) &&
            (!state.remote || (!cancelled && now_ms()-last_usb<2000));
 }
 static uint32_t losses(void)
@@ -107,7 +108,8 @@ bool guard_request(uint8_t m,uint32_t usb_id)
     initial_blanks=0;
     if (m==6 && usb_id) ac_first=(usb_id&1)!=0;
 #endif
-    gi_begin(&state,m,guard_limits,reference_verified,ac_first,now,
+    if (!guard_enabled && !guard_config_fault) gi_direct(&state,m,now);
+    else gi_begin(&state,m,guard_limits,reference_verified,ac_first,now,
              live.mode==prior && live_seq==fpga.meter_mode_sequence_count ? &live : NULL);
     state.remote=usb_id!=0;
     state.request=usb_id;
@@ -133,6 +135,20 @@ void guard_cancel(bool open_picker)
         gi_cancel(&state,GR_CANCEL,now);
         event(now);
     }
+    taskEXIT_CRITICAL();
+}
+void guard_policy(bool enabled)
+{
+    taskENTER_CRITICAL();
+    if (guard_active()) guard_cancel(false);
+    intent=0;
+    guard_enabled=enabled || guard_config_fault;
+    if (state.phase==GI_IDLE) {
+        state.reason=guard_enabled ? GR_ENABLED : GR_DISABLED;
+        state.valid=false;
+    }
+    ++state.epoch;
+    event(now_ms());
     taskEXIT_CRITICAL();
 }
 void guard_leave(void)
@@ -189,7 +205,7 @@ void guard_rx(uint16_t sequence,uint8_t mode,const volatile uint8_t *frame,uint3
         live_seq=sequence;
         /* A later voltage report can still veto a queued protected
          * switch up to the point where the worker owns the front end. */
-        if (state.phase==GI_APPLY && state.route>=2 && mode<2) {
+        if (!state.unchecked && state.phase==GI_APPLY && state.route>=2 && mode<2) {
             uint32_t cap=1000u*(mode ? state.limit.ac : state.limit.dc);
             if (losses()!=dropped || s.reason || now-s.tick>GI_SAMPLE_MS ||
                 s.uv>=(int32_t)cap || s.uv<=-(int32_t)cap) {
@@ -322,12 +338,12 @@ void guard_usb(const uint8_t *p,unsigned n)
     if (next-start>available) {lost=next-start-available; start=next-available;}
     unsigned count=next-start;
     if (count>COUNT) count=COUNT;
-    reply[0]=1; reply[1]=state.phase; reply[2]=state.reason; reply[3]=state.target;
+    reply[0]=2; reply[1]=state.phase; reply[2]=state.reason; reply[3]=state.target;
     put(reply+4,start);put(reply+8,lost);put(reply+12,state.epoch);
     put(reply+16,state.request);put(reply+20,state.uv);
     reply[24]=state.valid ? state.measured : GI_NONE;
     reply[25]=count; reply[26]=guard_limits.dc; reply[27]=guard_limits.ac;
-    reply[28]=reference_verified;reply[29]=fpga.meter_mode_sequence_submode;
+    reply[28]=reference_verified | (guard_enabled<<1) | (guard_config_fault<<2);reply[29]=fpga.meter_mode_sequence_submode;
     reply[30]=meter_submode;reply[31]=state.remote;
     put(reply+32,state.last);
     for (unsigned i=0;i<count;i++) memcpy(reply+36+i*SIZE,history[(start+i)%CAP],SIZE);

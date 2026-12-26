@@ -152,6 +152,12 @@ def image_errors(data: bytes) -> list[str]:
     if len(data) > SLOT_MAX:
         errors.append(f"image is {len(data)} B; the app slot "
                       f"0x{APP_BASE:08X}..0x{APP_CEILING:08X} holds {SLOT_MAX} B")
+    if data[512:516] == b"OSR2":
+        from resident import check
+        try:
+            check(0,data)
+        except ValueError as exc:
+            errors.append(f"invalid resident bridge ({exc})")
     sp, rv = struct.unpack_from("<II", data)
     if not 0x20000000 < sp <= 0x20040000:
         errors.append(f"initial SP 0x{sp:08X} is not in SRAM")

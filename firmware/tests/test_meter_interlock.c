@@ -76,6 +76,16 @@ static void settings(void)
     page[i+2]=guard_check(page[i+1]);
     assert(pref_scan(page,64,NULL,&out)==i+3 && out.ac==50 && out.dc==100);
     assert(pref_scan(page,i+3,NULL,&out)==i+3);
+    bool enabled=true;
+    assert(pref_decode(&enabled,page,64,NULL,&out) && !enabled);
+    page[i]=GUARD_V2;
+    page[i+1]|=0x80000000u;
+    assert(!pref_decode(&enabled,page,64,NULL,&out));
+    page[i+2]=guard_v2_check(page[i+1]);
+    assert(pref_decode(&enabled,page,64,NULL,&out)==i+3 && enabled && out.ac==50);
+    page[i+1]^=0x80000000u;
+    assert(!pref_decode(&enabled,page,64,NULL,&out));
+    page[i]=GUARD_V1;
     page[i+1]=0;page[i+2]=guard_check(0);
     assert(!pref_scan(page,64,NULL,&out));
     page[i]=123;
@@ -85,6 +95,17 @@ int main(void)
 {
     settings();
     check_orders();
+    for(unsigned remote=0;remote<2;remote++) for(unsigned source=0;source<11;source++)
+        for(unsigned dest=0;dest<11;dest++) {
+            guard_sample_t v={t,0,source,GR_OK};
+            gi_begin(&g,dest,limits,false,true,t,&v);
+            g.remote=remote;
+            if(dest<2) {assert(g.phase==GI_APPLY);continue;}
+            low(1);low(0);
+            if(g.phase==GI_CONFIRM) {gi_key(&g,true,t);low(1);low(0);}
+            assert(g.phase==GI_BLOCK && g.reason==GR_UNTESTED);
+            assert(!gi_authorized(&g,g.epoch,dest,t));
+        }
     assert(gi_ok_edge(1,UINT32_MAX,0,2,2,2,false));
     assert(!gi_ok_edge(1,1,0,2,2,2,false));
     assert(!gi_ok_edge(2,1,2,2,2,2,false));

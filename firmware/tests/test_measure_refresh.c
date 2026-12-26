@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "meter_data.h"
+#include "meter_interlock.h"
 #include "fixtures/meter_stock_frames.h"
 #include "meter_filter.h"
 #include "measure_schedule.h"

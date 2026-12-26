@@ -1,0 +1,123 @@
+# Standalone SDR for the FNIRSI 2C53T
+
+For the two resident applications, see [resident layout and service](resident.md). The cache installation and switching instructions below apply only to legacy paired guests.
+
+The receiver runs on the handheld. CH1 feeds a dedicated FPGA downconverter. The MCU handles the spectrum, waterfall, AM audio and ALS162 time decoder. The PC can query receiver status over USB. There is one tuner, so leaving the clock stops time-signal reception.
+
+| Band Scan | ALS162 second lock |
+| --- | --- |
+| ![Full sweep from 0 to 6.25 MHz](../screenshots/sdr-scan.png) | ![Second markers locked with the hour and minute still unknown](../screenshots/sdr-clock.png) |
+
+These are USB screenshots of the handheld. The screenshot palette approximates the LCD colors.
+
+## Operating the receiver
+
+For a resident installation follow the [resident switching guide](resident.md). The following flash progress bar applies only to a legacy pair. Open **MENU → SDR** in a legacy paired instrument build. Remove all leads and the antenna before switching applications. Keep power connected. Release OK and press it again to confirm within 30 seconds. MENU cancels. The bar advances after each group of flash pages passes readback. A switch rewrites internal flash and reboots the device. Use **OpenScope** on the Radio menu to go back.
+
+Once Radio reports **CH1 AC / 100 kIQ/s**, connect a passive receiving antenna to CH1. The input is AC coupled. Arrow keys move the highlight, OK opens a view and MENU goes back.
+
+| View | Controls |
+| --- | --- |
+| Spectrum and waterfall | Left/right tune. OK cycles 1, 10, 100, 1,000, 9,000, 10,000 and 100,000 Hz steps. Up/down choose 50, 10 or 2 kHz span. PRM opens AM. |
+| AM Radio | Left/right tune, OK changes step, up/down change volume, PRM cycles narrow, medium and wide filters. Zero volume mutes. |
+| Band Scan | Left/right move the cursor. Up/down zoom and rescan around the cursor. SELECT repeats the scan. OK opens the selected frequency in Spectrum. MENU returns to the survey. |
+| ALS162 Clock | Tunes 162 kHz independently of the previous station. Leave this view open for several minutes to collect frames. |
+| Settings | Left/right adjust the CH1 hardware range. OK toggles peak snapping. Lost blocks and audio misses are cumulative. |
+
+The initial tuning ceiling is 6.25 MHz. This is the digital Nyquist limit. The analog passband still needs measurement. Strong signals outside the band can alias. Levels are relative. A sweep combines successive windows, so a short burst can be missed. The scan currently takes one transform per window. The 4,096 buckets cover the entire range even when zoomed, so high zoom exposes empty columns. Peak snapping selects the strongest nearby bin and can select noise. Increasing the ADC rate and qualifying reception up to 31.25 MHz are future work.
+
+## Reading the clock
+
+A carrier alone gives no time. The receiver searches for a residual frequency within ±8 Hz and uses phase modulation to align the seconds. It can show seconds while hour and minute remain unknown. A single valid frame can give tentative fields. The receiver searches for second positions at 80 Hz and measures the second pulse of each symbol with a 400 Hz complex matched filter. The moving two-second carrier reference supplies local phase and amplitude. It ignores erased data windows.
+
+On weak signals the receiver accumulates up to sixteen minutes of soft decisions. The first pass checks each field with individual minutes omitted. The minute needs one complete matching codeword or two near matches. The hour requires two complete matches unless the sequence check below supports it.
+
+Once five frames and enough calendar and count bits are available, the decoder ranks all 1,440 possible local times. It groups legal dates from 2000 through 2099 by the number of set bits, including weekday and calendar parity. It then scores the four transmitted count bits for each group and time sequence. The best time must also win without the calendar or count bits. Close alternatives stay unresolved. An unstable minute requires a sixth frame and wider margins. The sequence check defers estimates across midnight to the independent rollover-aware time path. This is a bounded implementation of the offline ranking algorithm. It uses a moving reference instead of filtering the entire capture, and it does not use holiday flags or force a fixed frequency correction.
+
+Contradictory frames can withdraw a tentative value. The screen distinguishes seconds-only sync, weak frames, uncertain fields and verified time. The parity counter counts frames with any failed field parity check. It includes partial frames. A missing date does not suppress usable time fields. Only consecutive, internally consistent full frames can produce a verified date and time. The checks include BCD ranges, parity, weekday, seasonal flags, bit count and minute rollover.
+
+The local timer advances the last decoded value while reception is unavailable or another view owns the tuner. The display reports the age of that value. Holdover is volatile, can drift and cannot predict a seasonal change. No PC timestamp sets the clock. Weak reception can yield an incorrect estimate or no estimate at all.
+
+The [position symbols](../../firmware/src/sdr/als_codes.h) are derived from [gr_ALS162_Receiver](https://github.com/henningM1r/gr_ALS162_Receiver/blob/34c8e6ca982308b64e51da38c3fa767f212f8a5a/python/ALS162_codes.py) under GPL-3.0.
+
+## Legacy pair build and verification
+
+Follow the [streaming toolchain setup](ch1_streaming.md#reproduce-the-build) first. Use separate make invocations for the two guest targets. The ordinary `guest-stream` build does not enable the launcher. Build from the repository root on Linux or WSL.
+
+```sh
+bash fpga/build.sh
+bash fpga/build.sh --sdr
+make -C firmware guest-instrument DISPLAY_PIPELINE=1 CAN_LISTEN=1
+make -C firmware guest-sdr
+python3 scripts/test_sdr.py
+python3 scripts/test_sdr_client.py
+python3 scripts/test_sdr_pair.py firmware/build-instrument/firmware.bin firmware/build-sdr/firmware.bin
+```
+
+The FPGA build checks tuning direction and amplitude, partial reads, sequence numbers, timing and the packed image. The host tests need NumPy, a C compiler and GNU Arm tools. To exercise a weak recording, add `--capture <directory>` to `test_sdr.py` with the original box.npz and fir.npz fixtures. The pair test checks the keypad startup in the ELF, the RAM installers in both actual images and acceptance/rejection in both directions. A host test cannot confirm antenna reception or that physical buttons work.
+
+Both guests run at `0x08007000`. The W25Q holds copies in the two 1 MiB caches at `0xD00000` and `0xE00000`. A 44-byte descriptor at image offset 512 distinguishes the board, role, ABI, FPGA and build. The switch validates the cached copy of the running image against internal flash and validates its peer before programming. CRC detects accidental damage. Install only trusted images. Keep a verified backup of both caches and a working guest binary outside the device. Read [factory recovery](../install.md) before installation.
+
+For an existing OpenScope CDC installation, disconnect inputs, close PC acquisition and supply stable USB power. These commands overwrite **both** caches. The first installs the launcher. The second stages the receiver without applying it. Replace SERIAL with the serial of your instrument.
+
+```sh
+python3 scripts/cdc_flash.py firmware/build-instrument/firmware.bin --stream-serial SERIAL --slot a
+python3 scripts/cdc_flash.py firmware/build-sdr/firmware.bin --stream-serial SERIAL --slot b --stage-only
+```
+
+Do not attempt a second switch if either cache fails verification. If the receiver cannot return, hold MENU through a recessed RESET with USB connected. Keep MENU pressed for several more seconds until Firmware Upgrade appears. Use the factory IAP procedure with a known-good **guest** instrument image. Re-stage a matching pair before switching again.
+
+## Receiver data path
+
+CH1 → 12.5 MS/s ADC → 32-bit NCO and quadrature mixer → third-order CIC ÷125 → 100,000 signed I/Q pairs/s → SPI3 → MCU.
+
+The FPGA uses four 512-byte banks. Each starts with a little-endian 32-bit tag (generation in bits 31–24, clipping in bit 23, sequence in bits 22–0), followed by 127 little-endian signed 16-bit I,Q pairs. D0 identifies the receiver, D1 tunes and D2 reads a complete bank. Old generations are discarded. A gap resets DSP history. The clock branch decimates to 400 complex samples/s and the AM branch produces 8 kHz mono. The 2,048-point FFT uses the central half of the spectrum for display.
+
+## USB diagnostics and remote control
+
+Install pyserial and Pillow for the PC utility. It requests SDR identity before changing a view. A remote command cannot enter the installer or confirm a local prompt.
+
+```sh
+python scripts/sdr.py --serial SERIAL status
+python scripts/sdr.py --serial SERIAL view spectrum
+python scripts/sdr.py --serial SERIAL tune 162000
+python scripts/sdr.py --serial SERIAL span 2000
+python scripts/sdr.py --serial SERIAL screen -o spectrum.png
+python scripts/sdr.py --serial SERIAL iq -o samples.iq
+python scripts/sdr.py --serial SERIAL view clock
+# After one second of reception, save overlapping 400 Hz trace packets
+python scripts/sdr.py --serial SERIAL --seconds 12 -o clock.trace trace
+# After at least four seconds of continuous reception
+python scripts/sdr.py --serial SERIAL baseband -o clock.f32
+```
+
+Send one ASCII command per line, prefixed with `sdr `. The utility supplies that prefix. Replies are a status ending in the cache line, an ERR line or a DATA header followed by binary bytes. Status reports the requested center and the epoch applied by the producer. Poll until the new epoch is active and blocks are advancing after tuning. Screenshots show the last rendered display with a 16-color approximation. The physical display uses RGB565. The cumulative `pixels` counter measures pixels submitted to the LCD and wraps at 32 bits. The Radio menu draws all six tiles on entry and updates only the two affected tiles on selection. A stable menu should keep the same pixel count even while USB status is polled.
+
+| Command | Values or result |
+| --- | --- |
+| `view` | home, spectrum, am, scan, clock, settings |
+| `status` | Tuning, transfer counters, key scans, receiver lock, time, cache IDs. Ignore zero time if both estimated and verified are zero. |
+| `tune`, `span` | 1–6,249,999 Hz in Spectrum or AM. Spectrum span 50000, 10000 or 2000 Hz. |
+| `range`, `volume`, `filter` | 0–9, 0–10, 0–2 respectively |
+| `cursor`, `zoom`, `snap`, `pick` | Frequency in the scan, zoom 0–7, snap 0 or 1, select from completed scan |
+| `screen` | 16 RGB565 little-endian colors then 320×240 packed indices, left pixel in high nibble |
+| `bins` | 320 relative levels from the latest Spectrum row. The rate field gives span in Hz. |
+| `iq` | 32 consecutive banks without tags, 4,064 complex pairs, signed little-endian int16 at 100 kS/s |
+| `symbols` | Clock only. Four little-endian u32 values give the epoch, total completed frames, stored rows and tick in ms. Then 15 rows of 60 float32 soft decisions, oldest first, zero-padded. Excludes the row in progress. |
+| `baseband` | Latest four seconds in Clock, 1,600 complex pairs of little-endian float32 at 400 S/s |
+
+A DATA header gives byte count, hexadecimal CRC-32, epoch, center in Hz, rate and first sequence (for raw I/Q). The client follows a bulk request with a status query to flush full USB packets and verifies the length and CRC. Snapshot memory is separate from the live input ring. A retune or gap invalidates an in-progress raw capture. There is no continuous USB subscription or Windows GUI in this version.
+
+To investigate a wrong estimate without waiting for it to repeat, save the recent symbol rows with `python scripts/sdr.py --serial SERIAL -o rows.bin symbols` while the clock is still open. Replay with `python scripts/test_sdr.py --symbols rows.bin` on a host with a C compiler. A value of -1 indicates an unresolved field. The replay starts with empty history and cannot certify a complete frame because the snapshot omits marker continuity.
+
+### ALS162 trace format
+
+Each saved record starts with the little-endian length and CRC32 of the payload (two u32). The payload is 3908 bytes. The first 13 u32 fields are epoch, first sample index, tick, frames, rejected frames, parity errors, window length, usable bits, instability, signed drift and three field evidence ticks. Four float32 values follow for the best and runner-up sync scores and the minute and hour margins. The next 60 float32 values hold soft symbols from the preceding row. The last 3600 bytes contain 400 complex samples, each two float32 values and one flag byte. Bit 0 marks clipping and bit 1 marks missing or settling input. Use `scripts/sdr.py:trace_samples` to validate the CRC and skip overlaps. Keep missing intervals and epoch changes separate.
+
+## Hardware checks
+
+The standalone receiver passed both startup ramp banks, a live 162 kHz carrier and second-position lock, and screenshot, spectrum, I/Q and baseband readback. Short bench checks covered 50/10/2 kHz spans, the full sweep, cursor zoom, peak selection and AM playback counters. Check intelligibility on a known AM station separately. A weak signal can take several minutes to resolve. A locked second marker by itself does not verify the date or minute.
+
+The legacy bench launcher used instrument revision `5fc7cf4`. The [resident build](resident.md) includes the optional meter interlock. The Radio menu writes only the old and new selections when moving the highlight. Two USB snapshots of the idle menu 2.7 seconds apart returned identical pixels and an unchanged LCD write counter.
+
+Both boxcar and FIR versions of the same six-minute CH1 recording gave a tentative 25 December 2026 at 23:31 after five completed frames. The PC analysis inferred the initial 23:26 announcement by counting back. Neither recording path produced a verified frame sequence. These are two processing paths for one capture. Separate tests cover an earlier wrong minute, a false hour from near matches, midnight rollover and synthetic full verification. Live verification with the passive CH1 cable remains open.

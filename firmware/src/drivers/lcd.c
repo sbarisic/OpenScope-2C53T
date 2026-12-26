@@ -16,6 +16,7 @@
  */
 
 #include "lcd.h"
+#include "../sdr/hot.h"
 #include <stddef.h>
 #ifdef DISPLAY_PIPELINE
 #ifndef LCD_HOST_BUS
@@ -109,7 +110,7 @@ static uint8_t  lcd_shadow_cache_idx[LCD_SHADOW_CACHE];
 
 static uint8_t lcd_shadow_palette_search(uint16_t color);
 
-static uint8_t lcd_shadow_palette_index(uint16_t color)
+static SDR_HOT uint8_t lcd_shadow_palette_index(uint16_t color)
 {
     if (lcd_shadow_last_valid && color == lcd_shadow_last_color) {
         return lcd_shadow_last_index;
@@ -226,7 +227,7 @@ static void lcd_shadow_fill(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint
  * the "same colour as the last pixel" test inline, so a run (a column's
  * black, then its bar) never calls the palette lookup. Per pixel through
  * lcd_write_data() this cost ~4x the bus write (2026-12-16, `ui lcdbench`). */
-static void lcd_shadow_blit(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+static SDR_HOT void lcd_shadow_blit(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                             const uint16_t *pixels, uint16_t src_w)
 {
     lcd_shadow_left = 0;            /* the window is used up */
@@ -655,7 +656,10 @@ static inline bool covered(unsigned x,unsigned y,unsigned w,unsigned h)
     return x<cover.right && x+w>cover.left && y<cover.bottom && y+h>cover.top;
 }
 
-#ifdef DISPLAY_PIPELINE
+#ifdef SDR_GUEST
+const uint16_t *lcd_sdr_palette(void) {return lcd_shadow_palette;}
+#endif
+#if defined(DISPLAY_PIPELINE) || defined(SDR_GUEST)
 /* Every waterfall scan line is an indexed full-width row repeated h
  * times. Quantize the palette once, then write packed shadow bytes from
  * pairs of intensities. No nearest-colour search in the inner loop. */
@@ -664,7 +668,7 @@ void lcd_index_palette(const uint16_t *colors,uint8_t *shadow)
     for (unsigned i=0;i<256;i++) shadow[i]=lcd_shadow_palette_index(colors[i]);
 }
 
-void lcd_index_rows(uint16_t y,uint16_t h,const uint8_t *row,
+SDR_HOT void lcd_index_rows(uint16_t y,uint16_t h,const uint8_t *row,
                     const uint16_t *colors,const uint8_t *shadow)
 {
     if (!h || y>=lcd_clip_bottom) return;
@@ -706,7 +710,7 @@ void lcd_set_pixel(uint16_t x, uint16_t y, uint16_t color)
     lcd_write_data(color);
 }
 
-static void draw_piece(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
+static SDR_HOT void draw_piece(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
                        const uint16_t *pixels,uint16_t stride,uint16_t color);
 
 /* The original stride is needed for either side of a clipped blit. */

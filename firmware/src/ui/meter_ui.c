@@ -1486,6 +1486,10 @@ static void draw_meter_picker(uint8_t choice, const theme_t *th)
         uint8_t layout = meter_layout;
         snprintf(active, sizeof active, "Active: %s", view ?
                  meter_view_names[layout < METER_LAYOUT_COUNT ? layout : 0] : picker_name(mode));
+#ifdef CH1_STREAM
+        if(!view) snprintf(active,sizeof active,"%s",guard_config_fault?"Settings fault":
+                           guard_enabled?"Checks on (test)":"Checks off");
+#endif
         font_draw_string_right(LCD_WIDTH - 7, METER_TOP + 5, active, th->ch2, th->background, &font_small);
         unsigned count = view ? METER_LAYOUT_COUNT : METER_SUBMODE_COUNT;
         for (unsigned m = 0; m < count; ++m)
@@ -1776,7 +1780,7 @@ void guard_draw(void)
     static const char *const phase[]={"","Checking DC","Checking AC","Confirm setup",
         "Blocked","Blocked - OK to retry","Switching","Returning to DC","Meter unavailable"};
     static const char *const cause[]={"","Voltage too high","Overload","Invalid reading",
-        "Stale reading","Missing report","Check timed out","Cancelled","Awaiting validation","Setup failed"};
+        "Stale reading","Missing report","Check timed out","Cancelled","Awaiting validation","Setup failed","Checks on","Checks off"};
     const char *msg=cause[g.reason],*hint="";
     if (g.phase==GI_CONFIRM) {
         msg=g.target==9 ? "Power off and discharge" :

@@ -14,6 +14,9 @@
 
 #include "flash_fs.h"
 #include "fw_slots.h"
+#ifdef RESIDENT
+#include "resident.h"
+#endif
 #include "at32f403a_407.h"
 #include "FreeRTOS.h"
 #include "semphr.h"
@@ -628,6 +631,9 @@ flash_fs_error_t flash_fs_raw_read_bytes(uint32_t addr, void *buf, uint32_t len)
 
 flash_fs_error_t flash_fs_raw_sector_erase(uint32_t addr)
 {
+#ifdef RESIDENT
+    if(!rs_can_write()) return FLASH_FS_ERR_WRITE;
+#endif
 #ifdef CH1_STREAM
     if ((addr % W25Q_SECTOR_SIZE) || !fw_slot_contains(addr, W25Q_SECTOR_SIZE))
         return FLASH_FS_ERR_WRITE;
@@ -659,6 +665,9 @@ flash_fs_error_t flash_fs_raw_sector_erase(uint32_t addr)
 
 flash_fs_error_t flash_fs_raw_program(uint32_t addr, const void *data, uint32_t len)
 {
+#ifdef RESIDENT
+    if(!rs_can_write()) return FLASH_FS_ERR_WRITE;
+#endif
 #ifdef CH1_STREAM
     if (!fw_slot_contains(addr, len)) return FLASH_FS_ERR_WRITE;
 #endif
@@ -725,6 +734,9 @@ flash_fs_error_t flash_fs_raw_status_diag(uint8_t out[4])
 
 flash_fs_error_t flash_fs_raw_write_block(uint32_t addr, const void *data, uint32_t len)
 {
+#ifdef RESIDENT
+    if(!rs_can_write()) return FLASH_FS_ERR_WRITE;
+#endif
 #ifdef CH1_STREAM
     if (!fw_slot_contains(addr, len)) return FLASH_FS_ERR_WRITE;
 #endif

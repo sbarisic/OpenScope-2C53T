@@ -259,15 +259,14 @@ Fuse and in-view editors keep their own controls.
 
 #### Live voltage interlock
 
-**Validation build** — only voltage measurement is enabled. The nine
-other functions remain inhibited pending independent bench verification.
+**Auto checks** defaults to Off. Press physical OK on that row to toggle. With checks off, current and capacitance still require a fresh handheld confirmation. With checks on, all nine non-voltage functions remain inhibited pending independent bench verification.
 
 - Cold start uses DC voltage. Returning from another instrument restores
   AC or DC voltage only. **AUTO** cancels a pending check and scans voltage.
 - **Settings → Voltage Interlock** sets separate AC and DC limits. Select
-  with UP/DOWN and change with LEFT/RIGHT. OK on Restore defaults sets
+  with UP/DOWN and change with LEFT/RIGHT. OK on Reset limits sets
   both to 100 mV. These are experimental trip levels.
-- The meter checks the V/Ω input independently of HOLD and Relative.
+- With checks on, the meter checks the V/Ω input independently of HOLD and Relative.
   After the live check it measures AC first and DC second. While the AC
   converter settles, initial blank reports leave **Checking AC** on screen
   without counting as zero or extending the deadline.

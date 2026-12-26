@@ -33,6 +33,9 @@
 #include "acq_seek.h"
 #include "avg_sample.h"
 #include "fpga_payload.h"
+#ifdef RESIDENT
+#include "resident.h"
+#endif
 #include "fpga_meter_plan.h"
 #include "meter_data.h"
 #include "scope_trigger.h"
@@ -4157,6 +4160,9 @@ static void fpga_scope_write_reg(uint8_t reg, uint8_t val)
     SPI3_CS_DEASSERT();
 }
 
+#ifdef SDR_GUEST
+#include "radio_hw.inc"
+#endif
 #ifdef CH1_STREAM
 /* cap3_top.v, slow ADC clock and SPI mode 3. Read the design marker
  * before touching mode registers: the old trigger-only image cannot stream.
@@ -5952,6 +5958,9 @@ static unsigned boot_image;
 #define IMAGE_TAG 0x53504c40u
 unsigned stream_boot_image(void)
 {
+#ifdef RESIDENT
+    return boot_image=rs_request()==RS_USB ? IMAGE_USB : rs_request()==RS_RETURN ? IMAGE_RETURN : IMAGE_NORMAL;
+#endif
     uint32_t tag=image_request[0], inverse=image_request[1];
     image_request[0]=image_request[1]=0;
     boot_image=(tag==~inverse && (tag==IMAGE_TAG+IMAGE_USB ||
@@ -6013,6 +6022,21 @@ bool stream_check_boot(bool streaming)
         SPI3_CS_DEASSERT();
     }
     fpga_scope_write_reg(0x30,0);
+#ifdef RESIDENT
+    if(ok && rs_testing()) {
+        fpga_scope_write_reg(0x35,12);
+        fpga_scope_write_reg(0x30,1);
+        systick_delay_ms(2);
+        SPI3_CS_ASSERT();
+        spi3_xfer(0x31);
+        for(unsigned j=0;j<7+STREAM_N;j++) {
+            uint8_t value=spi3_xfer(0xff);
+            if(j<3 && value!=(j==0?0xc3:j==1?0x31:0xd3)) ok=false;
+        }
+        SPI3_CS_DEASSERT();
+        fpga_scope_write_reg(0x30,0);
+    }
+#endif
     if (!streaming && ok) {
         /* Never expose the diagnostic ramp to a first rolling scope read.
          * Refill the same 1024 addresses from CH1, then rearm normal capture. */
@@ -6025,6 +6049,13 @@ bool stream_check_boot(bool streaming)
     return !image_fault;
 }
 
+#ifdef RESIDENT
+void rs_park(void) {
+    fpga_scope_write_reg(0x30,0);
+    fpga_scope_write_reg(0x01,0x0c);
+    vTaskDelay(pdMS_TO_TICKS(20));
+}
+#endif
 bool stream_hw_image(bool streaming)
 {
     if (!image_fault && stream_image_matches(streaming)) return true;
@@ -6037,6 +6068,9 @@ bool stream_hw_image(bool streaming)
         fpga_scope_write_reg(0x01,0x0c);
         vTaskDelay(pdMS_TO_TICKS(20));
     }
+#ifdef RESIDENT
+    rs_reset(streaming ? RS_USB : RS_RETURN);
+#endif
     uint32_t tag=IMAGE_TAG+(streaming ? IMAGE_USB : IMAGE_RETURN);
     image_request[1]=~tag;
     image_request[0]=tag;

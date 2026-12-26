@@ -378,9 +378,16 @@ bool usb_debug_raw_write(const uint8_t *data, uint32_t len)
             if (s_usb.dtr_opened && !s_usb.dtr) return false;   /* port closed */
             cdc_struct_type *pcdc = (cdc_struct_type *)usb_core_dev.class_handler->pdata;
             if (pcdc->g_tx_completed) break;
+#ifdef SDR_GUEST
+            /* The radio console runs under FreeRTOS. Spinning here can
+             * starve spectrum processing during a 600-packet screenshot. */
+            if(++polls > pdMS_TO_TICKS(1000)) return false;
+            vTaskDelay(1);
+#else
             if (++polls > USB_RAW_TIMEOUT_POLLS) return false;
             wdt_counter_reload();
             usb_delay_us(USB_RAW_POLL_US);
+#endif
         }
         if (usb_vcp_send_data(&usb_core_dev, (uint8_t *)data, chunk) != SUCCESS) return false;
         data += chunk;
@@ -8441,6 +8448,40 @@ static void cmd_fwload(const char *args)
     usb_send_str(buf);
 }
 
+#ifdef RESIDENT
+#include "resident.h"
+#include "meter_interlock.h"
+#include "meter_log.h"
+#include "signal_gen.h"
+extern void rs_park(void);
+static bool rs_idle(void) {
+    return !stream_active() && !meter_log_active() && !guard_active() &&
+           !siggen_get_config()->output_enabled && !fw_loader_active();
+}
+static void cmd_radio_start(void)
+{
+    extern bool app_switch(void);
+    if(current_mode!=MODE_OSCILLOSCOPE || !rs_idle() ||
+       !rs_valid(RS_RADIO) || !rs_valid(RS_SDR) || !fpga_acq_pause()) {
+        usb_send_str("Idle scope and resident radio required\r\n");
+        return;
+    }
+    usb_send_str("RS2 starting radio\r\n");
+    audio_shutdown(false);
+    rs_park();
+    (void)app_switch();
+    fpga_acq_resume();
+}
+static void cmd_maintenance(void)
+{
+    if(!rs_idle() || !fpga_acq_pause()) {usb_send_str("BUSY\r\n");return;}
+    usb_send_str("RS2 maintenance\r\n");
+    audio_shutdown(false);
+    rs_park();
+    vTaskDelay(pdMS_TO_TICKS(100));
+    rs_reset(RS_SERVICE);
+}
+#endif
 static void cmd_fwstat(void)
 {
     fwl_print_status();
@@ -8745,6 +8786,10 @@ static const shell_cmd_t shell_cmds[] = {
           "usbstat                         USB CDC health + remote protocol counters (#39)\r\n"),
     CMD_A("usbstat heal", cmd_usbstat_heal, SC_NEEDARGS,
           "usbstat heal on|off             Self-heal a wedged CDC IN endpoint (soft reconnect)\r\n"),
+#ifdef RESIDENT
+    CMD_V("rsradio confirm",cmd_radio_start,SC_EXACT,"rsradio confirm                 Restart idle scope into receiver\r\n"),
+    CMD_V("rsmaint",cmd_maintenance,SC_EXACT,"rsmaint                         Restart for component service\r\n"),
+#else
     CMD_A("fwload", cmd_fwload, SC_NEEDARGS,
           "fwload <size> <crc32hex> [a|b]  Stage an image into W25Q cache slot a/b\r\n"
           "  then stream exactly <size> raw bytes (scripts/cdc_flash.py does both)\r\n"),
@@ -8754,6 +8799,7 @@ static const shell_cmd_t shell_cmds[] = {
           "fwapply                         Install the staged image over the app slot\r\n"),
     CMD_A("fwswap", cmd_fwswap, SC_NEEDARGS,
           "fwswap a|b                      Install a cached image (no transfer needed)\r\n"),
+#endif
     CMD_A("usart raw", cmd_usart_raw, SC_NEEDARGS,
           "usart raw <10 hex bytes>       Send raw 10-byte USART frame\r\n" "  e.g.: usart raw 00 00 00 0B 01 00 00 00 00 0B\r\n"),
     CMD_A("usart tx", cmd_usart_tx, SC_NEEDARGS,
@@ -9110,6 +9156,11 @@ static void dispatch_command(char *line)
     /* Raw bring-up commands bypass the request owner. Block writes at
      * command dispatch even when the meter is not the selected screen. */
     const char *name=best->name;
+#ifdef RESIDENT
+    if(!strcmp(name,"flash wtest") || !strcmp(name,"cal restore") || !strcmp(name,"cal backup")) {
+        usb_send_str("Read-only console\r\n"); return;
+    }
+#endif
     if ((!strcmp(name,"mode") && *args) ||
         !strncmp(name,"usart ",6) || !strcmp(name,"gpio set") ||
         !strcmp(name,"gpio mode") || !strcmp(name,"bench restore") ||
@@ -9121,7 +9172,7 @@ static void dispatch_command(char *line)
          strcmp(name,"meter trace") && strcmp(name,"meter wave")) ||
         (current_mode==MODE_MULTIMETER && (!strncmp(name,"fpga ",5) ||
          !strncmp(name,"spi3 ",5) || !strcmp(name,"gpio scan")))) {
-        usb_send_str("Meter interlock: use the mode picker or guarded USB controls.\\r\\n");
+        usb_send_str("Meter interlock: use the mode picker or guarded USB controls.\r\n");
         return;
     }
 #endif
@@ -9517,6 +9568,27 @@ static void vUsbDebugTask(void *pvParameters)
     for (;;) {
         bool did_work = false;
         dbg_shell_loops++;
+#ifdef PAIRED_APPS
+        /* The shell owns the loader buffer. Never install from the key
+         * task where a concurrent shell command could replace its bytes. */
+        extern volatile unsigned swap_phase;
+        extern bool app_switch(void);
+        if (swap_phase==2) {
+            if (!fw_loader_active() && !fwl_discard && fpga_acq_pause()) {
+#ifdef RESIDENT
+                if(rs_idle()) {
+                    audio_shutdown(false);
+                    rs_park();
+                    (void)app_switch();
+                }
+#else
+                (void)app_switch();
+#endif
+                fpga_acq_resume();
+            }
+            swap_phase=3;
+        }
+#endif
 
 #if defined(FAULT_SELFTEST) && FAULT_SELFTEST
         /* Deliberate, self-inflicted fault ~10 s after boot, from a task (so the

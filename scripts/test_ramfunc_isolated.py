@@ -585,7 +585,18 @@ def main_check_bin(paths) -> int:
     worst = 0
     for p in paths:
         try:
-            r = check_raw_bin(Path(p).read_bytes())
+            data=Path(p).read_bytes()
+            if data[512:516]==b'OSR2':
+                from resident import check,region
+                role=_u32(data,524)
+                if role not in (0,3):
+                    raise ValueError("not a resident application")
+                check(role,data)
+                if role==3:
+                    locate_data(data,region(role)[0])
+                    print(f"{p}: upper .data verified, no resident installer expected")
+                    continue
+            r = check_raw_bin(data)
         except ValueError as e:
             print(f"{p}: CANNOT CHECK -- {e}")
             worst = max(worst, 2)

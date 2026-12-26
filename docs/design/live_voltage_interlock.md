@@ -1,10 +1,8 @@
 # Live voltage interlock
 
-**Validation only.** The current `guest-stream` build measures DC and AC voltage.
-It runs checks for the other nine functions with their hardware routes inhibited.
-[The adapter](../../firmware/src/drivers/meter_guard.c) fixes `reference_verified`
-to false. Neither settings nor USB can change it. Successful protected
-transitions have only been exercised in the [policy simulator](../../firmware/tests/test_meter_interlock.c).
+**Settings → Voltage Interlock → Auto checks** defaults to Off on blank settings and when migrating from the limits-only format. With checks off, resistance, continuity, diode and temperature route directly. Current and capacitance require a new physical OK on the handheld. A remote command cannot acknowledge either prompt. The Function picker shows the active policy.
+
+Turning checks on runs the validation sequence below. The [adapter](../../firmware/src/drivers/meter_guard.c) fixes `reference_verified` to false pending independent AC and DC tests. In that state the firmware inhibits all nine protected routes with checks enabled. A corrupt settings tail selects a visible fault with routing inhibited. While an enabled setting is stored, the firmware reserves an append for switching it off and refuses page compaction that could erase the only copy. A change to startup or display quality that needs compaction can therefore fail while checks are armed.
 
 An interlock can reduce accidental function changes. It cannot prove a circuit
 is isolated, detect a connection to a separate current jack, protect against

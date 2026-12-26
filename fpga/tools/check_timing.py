@@ -17,6 +17,7 @@ NEED = {'CLKOUTD': ('fast capture', 150.0), 'sclk': ('SPI', 66.0), 'osc': ('slow
 
 
 def main():
+    sdr = sys.argv[3:] == ["sdr_top"]
     mods = json.load(open(sys.argv[1]))['modules']
     m = max(mods.values(), key=lambda m: len(m['cells']))
     cells, nets = m['cells'], m['netnames']
@@ -61,13 +62,26 @@ def main():
     ends = [(n, p) for n, c in cells.items() if c['type'].startswith('DFF') for p in ('D', 'CE', 'SET', 'RESET')
             if c['connections'].get(p) and from_register(c['connections'][p][0], set())]
     lost = [e for e in ends if e not in timed]
-    ok = len(ends) > 1000 and not lost
+    ok = len(ends) > (500 if sdr else 1000) and not lost
     bad += not ok
     print(f"register inputs fed by registers: {len(ends)}, without timing {len(lost)} {lost[:4] if lost else ''}{'' if ok else '  <-- FAIL'}")
 
     lut = {c['connections']['F'][0]: c for c in cells.values() if c['type'].startswith('LUT') and c['connections'].get('F')}
     dist = []
     for n, c in cells.items():
+        if sdr:
+            if not c["type"].startswith("DFF"):
+                continue
+            d = c['connections']['D'][0]
+            ins = [d] + [v[0] for k, v in lut.get(d, {'connections': {}})['connections'].items() if k != 'F' and v]
+            for pin in ins:
+                if pin not in pads:
+                    continue
+                pad, name = pads[pin]
+                if name.startswith(("adc2_d", "ior1b")):
+                    a,z = xy(pad), xy(c)
+                    dist.append(abs(a[0]-z[0])+abs(a[1]-z[1]))
+            continue
         if not re.match(r'u_fast\.u_[ab]\d\..*u_[pn]$', n) or not c['type'].startswith('DFF'):
             continue
         d = c['connections']['D'][0]
@@ -75,9 +89,9 @@ def main():
         p = next((pads[b][0] for b in ins if b in pads), None)
         a, z = (xy(p), xy(c)) if p else ((99, 99), (0, 0))
         dist.append(abs(a[0] - z[0]) + abs(a[1] - z[1]))
-    ok = len(dist) == 32 and max(dist) <= 2
+    ok = len(dist) == (8 if sdr else 32) and max(dist) <= (12 if sdr else 2)
     bad += not ok
-    print(f"converter pins: {len(dist)} of 32 registers found, at most {max(dist, default=99)} tiles from their pad{'' if ok else '  <-- FAIL'}")
+    print(f"converter pins: {len(dist)} of {8 if sdr else 32} registers found, at most {max(dist, default=99)} tiles from their pad{'' if ok else '  <-- FAIL'}")
     sys.exit(bad != 0)
 
 

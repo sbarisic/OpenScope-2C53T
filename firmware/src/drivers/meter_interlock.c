@@ -45,6 +45,14 @@ static bool second_check(const guard_t *g)
     return g->phase==(g->ac_first ? GI_DC : GI_AC);
 }
 
+void gi_direct(guard_t *g,uint8_t target,uint32_t now)
+{
+    *g=(guard_t){.epoch=g->epoch,.target=target,.measured=GI_NONE,.unchecked=true};
+    if (target>=11) gi_cancel(g,GR_INVALID,now);
+    else if (gi_needs_ok(target)) enter(g,GI_CONFIRM,0,GR_OK,now);
+    else enter(g,GI_APPLY,target,GR_OK,now);
+}
+
 void gi_begin(guard_t *g,uint8_t target,guard_limits_t l,bool qualified,bool ac_first,
               uint32_t now,const guard_sample_t *live)
 {
@@ -66,10 +74,11 @@ void gi_begin(guard_t *g,uint8_t target,guard_limits_t l,bool qualified,bool ac_
 
 bool gi_authorized(const guard_t *g,uint32_t epoch,uint8_t mode,uint32_t now)
 {
-    return g->epoch==epoch && g->phase==GI_APPLY && g->qualified &&
+    return g->epoch==epoch && g->phase==GI_APPLY && (g->unchecked || g->qualified) &&
            mode==g->target && mode>=2 && mode<11 && mode==g->route &&
            (!gi_needs_ok(mode) || g->confirmed) &&
-           now-g->first_at<=GI_PAIR_MS && now-g->last<=GI_PAIR_MS;
+           (g->unchecked ? now-g->since<GI_STAGE_MS :
+            (now-g->first_at<=GI_PAIR_MS && now-g->last<=GI_PAIR_MS));
 }
 
 void gi_applied(guard_t *g,bool ok,uint32_t now)
@@ -117,7 +126,7 @@ void gi_report(guard_t *g,guard_sample_t s,uint32_t now)
 {
     uint8_t phase=g->phase;
     gi_tick(g,now);
-    if (phase!=g->phase || (phase!=GI_DC && phase!=GI_AC &&
+    if (g->unchecked || phase!=g->phase || (phase!=GI_DC && phase!=GI_AC &&
         phase!=GI_BLOCK && phase!=GI_RETRY && phase!=GI_CONFIRM)) return;
     if (s.mode!=g->route || s.mode>1 || (int32_t)(s.tick-g->since)<=0) return;
     if (s.reason || now-s.tick>GI_SAMPLE_MS) {
@@ -162,5 +171,9 @@ void gi_key(guard_t *g,bool physical_ok,uint32_t now)
     gi_tick(g,now);
     if (g->phase!=GI_RETRY && g->phase!=GI_CONFIRM) return;
     g->confirmed=g->phase==GI_CONFIRM;
+    if (g->unchecked && g->confirmed) {
+        enter(g,GI_APPLY,g->target,GR_OK,now);
+        return;
+    }
     check_voltage(g,g->ac_first,now);
 }

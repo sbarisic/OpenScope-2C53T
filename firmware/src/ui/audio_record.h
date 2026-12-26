@@ -44,14 +44,27 @@ static inline uint32_t guard_check(uint32_t limits)
 {
     return (GUARD_V1 ^ limits ^ 0x56A98BF2u) & 0x7fffffffu;
 }
-static inline unsigned pref_scan(const volatile uint32_t *p,unsigned words,audio_config_t *out,guard_limits_t *limits)
+#define GUARD_V2 0x324C5647u
+static inline uint32_t guard_v2_check(uint32_t value)
+{
+    /* Fold in every bit, including the enable flag. Erased check words
+     * can never validate, even for an interrupted append. */
+    uint32_t crc=GUARD_V2 ^ value;
+    for(unsigned j=0;j<32;j++) crc=(crc>>1)^(0xedb88320u & (0u-(crc&1)));
+    return crc&0x7fffffffu;
+}
+static inline unsigned pref_decode(bool *enabled,const volatile uint32_t *p,unsigned words,audio_config_t *out,guard_limits_t *limits)
 {
     unsigned i=6;
     while (i<words && p[i]!=UINT32_MAX) {
-        if (p[i]==GUARD_V1 && i+3<=words) {
+        if ((p[i]==GUARD_V1 || p[i]==GUARD_V2) && i+3<=words) {
             uint32_t w=p[i+1];
+            bool v2=p[i]==GUARD_V2;
+            if (p[i+2]!=(v2 ? guard_v2_check(w) : guard_check(w))) return 0;
+            if (enabled) *enabled=v2 && (w>>31);
+            if (v2) w&=0x7fffffffu;
             guard_limits_t l={(uint16_t)w,(uint16_t)(w>>16)};
-            if (p[i+2]!=guard_check(w) || !gi_limits_ok(l)) return 0;
+            if (!gi_limits_ok(l)) return 0;
             if (limits) *limits=l;
             i+=3;
             continue;
@@ -68,6 +81,10 @@ static inline unsigned pref_scan(const volatile uint32_t *p,unsigned words,audio
     }
     for (unsigned j=i;j<words;j++) if (p[j]!=UINT32_MAX) return 0;
     return i;
+}
+static inline unsigned pref_scan(const volatile uint32_t *p,unsigned words,audio_config_t *out,guard_limits_t *limits)
+{
+    return pref_decode(NULL,p,words,out,limits);
 }
 static inline unsigned audio_scan(const volatile uint32_t *p,unsigned words,audio_config_t *out)
 {

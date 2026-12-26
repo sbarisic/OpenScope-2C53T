@@ -38,6 +38,8 @@ requesting a destination from the returning mode picker.
 
 ## Voltage interlock v1
 
+Requests retain version 1. Reply version 2 uses status byte 28 for qualification (bit 0), checks enabled (bit 1) and damaged settings (bit 2). A version 1 reply implies enabled. Reject unknown flags or faults without checks enabled. Idle reasons 10 and 11 log enabling and disabling the policy.
+
 The instrument image uses command **0x2F**, response **0x99**, little-endian
 payloads and the same framing as the meter log. A NAK on the initial query
 means protection is unavailable. The Windows monitor then withholds
@@ -63,7 +65,7 @@ publishing events. Restart both cursors on a new connection.
 | 4, 8 | First event sequence and overwritten count (u32) |
 | 12, 16 | Phase epoch and request ID (u32). Local requests use ID 0. |
 | 20, 24 | Signed microvolts (i32), measured function (u8, DC 0, AC 1, absent 255) |
-| 25–28 | Event count, DC limit in mV, AC limit in mV, reference verified (four u8) |
+| 25–28 | Event count, DC limit in mV, AC limit in mV, policy flags (four u8) |
 | 29–31 | Hardware sequence function, user function, remote request flag (three u8) |
 | 32 | Voltage sample tick (u32). Ignore when measurement is absent. |
 | 36 onward | Up to six 20-byte events from the 32-entry ring |

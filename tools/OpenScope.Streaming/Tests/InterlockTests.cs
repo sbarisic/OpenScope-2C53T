@@ -27,6 +27,20 @@ public sealed class InterlockTests : IDisposable
         return p;
     }
     [Fact]
+    public void PolicyIsIndependentOfQualification()
+    {
+        var p = Packet();
+        Assert.True(GuardBatch.Parse(p).Enabled);
+        p[0]=2;
+        Assert.False(GuardBatch.Parse(p).Enabled);
+        p[28]=2;
+        Assert.True(GuardBatch.Parse(p) is { Enabled:true, Verified:false });
+        p[28]=6;
+        Assert.True(GuardBatch.Parse(p).ConfigFault);
+        p[28]=4;
+        Assert.Throws<InvalidDataException>(()=>GuardBatch.Parse(p));
+    }
+    [Fact]
     public void CursorLossAndCancel()
     {
         var io = new Serial(Wire.Wrap(0x99, Packet()));
@@ -48,7 +62,7 @@ public sealed class InterlockTests : IDisposable
         Assert.Throws<NotSupportedException>(() => GuardBatch.Read(new Serial(Wire.Wrap(0x82, [1]))));
     }
     [Theory]
-    [InlineData(0, 2)]
+    [InlineData(0, 3)]
     [InlineData(1, 9)]
     [InlineData(25, 2)]
     [InlineData(26, 0)]

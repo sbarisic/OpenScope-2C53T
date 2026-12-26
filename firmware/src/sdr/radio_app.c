@@ -1,0 +1,642 @@
+// Standalone guest. One acquisition owner and one UI/DSP consumer.
+// Neither host traffic nor LCD work may wait on the radio producer.
+#include "receiver.h"
+#include "control.h"
+#include "hot.h"
+#include "menu_paint.h"
+#include "shared_mem.h"
+#include "app_pair.h"
+#ifdef RESIDENT
+#include "resident.h"
+#include "watchdog.h"
+#endif
+#include "at32f403a_407.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "button_scan.h"
+#include "lcd.h"
+#include "font.h"
+#include "fpga.h"
+#include "flash_fs.h"
+#include "fw_loader.h"
+#include "usb_debug.h"
+#include "buzzer_pwm.h"
+#include "power.h"
+#include "arm_math.h"
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+
+_Static_assert(sizeof(radio_storage)<=SHMEM_POOL_SIZE,"SDR exceeds shared arena");
+enum {HOME, SPECTRUM, AM, SCAN, CLOCK, SETTINGS, RETURN, REFUSED};
+static const char *const names[]={"Radio","Spectrum","AM Radio","Band Scan",
+    "ALS162 Clock","Settings","OpenScope","Switch refused"};
+static const unsigned spans[]={50000,10000,2000},steps[]={1,10,100,1000,9000,10000,100000};
+static radio_storage *ram;
+static QueueHandle_t buttons;
+static arm_cfft_instance_f32 fft;
+static uint8_t scratch[FW_LOADER_SCRATCH_MIN];
+static volatile unsigned wr,rd,pout,pin,dropped,starved,produced;
+static volatile bool sound,online,failed,parked,priming;
+static volatile uint32_t request,applied;
+static unsigned page,selection,frequency=162000,span,step=3,range=2,volume=4,filter=1;
+static unsigned cursor=162000,zoom,scan_left,scan_right,center;
+static bool snap=true,done,from_scan,redraw,clipped;
+static unsigned expect,loss,generation,fft_count,divider,hold_start;
+static uint32_t last_draw,confirm_ms;
+static als_status saved;
+static detector am;
+static float stages[2][4];
+static uint32_t clock_samples, recent_count, recent_pos, sample_seq, clip_count, trace_epoch;
+static unsigned sample_flags,settling;
+static void clock_sample(float i,float q,unsigned flags)
+{
+    ram->recent[recent_pos]=(als_iq){i,q};
+    ram->flags[recent_pos]=flags;
+    recent_pos=(recent_pos+1)%1600;
+    if(recent_count<1600) ++recent_count;
+    clip_count+=!!(flags&1);
+    ++sample_seq;
+    als_status *s=&ram->clock.out;
+    bool had_estimate=s->estimated;
+    als_feed(&ram->clock,i,q,flags!=0,xTaskGetTickCount());
+    if(had_estimate && !s->estimated && !s->verified && !saved.verified)
+        memset(&saved,0,sizeof saved);
+}
+static uint16_t palette[256];
+static uint8_t lookup[256];
+static bool plot_dirty;
+static void capture_snapshot(const radio_block *b, unsigned gap);
+static uint64_t integ[2][3],delay[2][3];
+
+uint8_t radio_pcm(void)
+{
+    if(!sound || pout==pin) {
+        if(sound) starved++;
+        return 128;
+    }
+    int sample=ram->pcm[pout];
+    pout=(pout+1)&1023;
+    return 128+sample;
+}
+
+static void mute(void)
+{
+    sound=false;
+    buzzer_pwm_off();
+    pin=pout=0;
+    memset(&am,0,sizeof am);
+}
+static void audio_pair(radio_iq x)
+{
+    int16_t v;
+    if(!volume || !demod(&am,x,filter,volume,&v)) return;
+    unsigned next=(pin+1)&1023;
+    if(next==pout) return;
+    ram->pcm[pin]=v; __DMB(); pin=next;
+    if(!sound && pin>=384) {
+        // The TMR6 ISR in this guest consumes our ring rather than effects.
+        buzzer_clip(1000,1000,1,1);
+        sound=true;
+    }
+}
+static bool ramp(void)
+{
+    radio_block b;
+    if(!radio_tune(0,0,2)) return false;
+    TickType_t start=xTaskGetTickCount();
+    unsigned test=0;
+    while(test<2 && xTaskGetTickCount()-start<30) {
+        if(!radio_read(&b)){vTaskDelay(1);continue;}
+        if((b.tag&0xff7fffff)!=test) return false;
+        for(int i=0;i<BLOCK_N;i++)
+            if(b.data[i].i!=i || b.data[i].q!=(int)test) return false;
+        test++;
+    }
+    return radio_tune(0,0,0) && test==2;
+}
+static SDR_HOT void capture(void *unused)
+{
+    radio_block trash;
+    unsigned active_range=2;
+    online=radio_configure(active_range) && ramp();
+    failed=!online;
+    parked=true;
+    for(;;) {
+        uint32_t seq=request;
+        if(!online) {parked=true;vTaskDelay(20);continue;}
+        if(priming) {vTaskDelay(1);continue;}
+        if(applied!=seq) {
+            unsigned hz=center,scale=range;
+            bool run=hz!=0;
+            /* A full display repaint can leave all four old banks owned
+             * by the reader. Drain them before sequence zero is generated. */
+            if(!radio_tune(0,0,0)) {failed=true;online=false;continue;}
+            for(unsigned k=0;k<4 && radio_read(&trash);k++) {}
+            if(active_range!=scale) {
+                if(!radio_configure(scale)) {failed=true;online=false;continue;}
+                active_range=scale;
+            }
+            if(!radio_tune(hz,seq,run)) {failed=true;online=false;continue;}
+            applied=seq;
+            parked=!run;
+        }
+        if(parked) {vTaskDelay(1);continue;}
+        unsigned next=(wr+1)&31;
+        bool full=next==rd;
+        radio_block *b=full?&trash:&ram->banks[wr];
+        if(!radio_read(b)) {vTaskDelay(1);continue;}
+        if((b->tag>>24)!=(applied&255)) continue;
+        produced++;
+        if(full) dropped++;
+        else {__DMB();wr=next;}
+    }
+}
+
+static void restart_dsp(void)
+{
+    fft_count=divider=0;
+    memset(stages,0,sizeof stages);
+    memset(integ,0,sizeof integ);
+    memset(delay,0,sizeof delay);
+    clock_samples=recent_count=recent_pos=sample_seq=clip_count=sample_flags=0;
+    settling=3;
+    ++trace_epoch;
+    mute();
+}
+static void tune(unsigned hz)
+{
+    restart_dsp(); clipped=false;
+    taskENTER_CRITICAL();
+    rd=wr; center=hz; generation=++request;
+    taskEXIT_CRITICAL();
+    expect=0;
+}
+
+static void view(unsigned dest)
+{
+    if(page==CLOCK && (ram->clock.out.estimated || ram->clock.out.verified))
+        saved=ram->clock.out;
+    /* Start the new generation after the expensive full-page paint. */
+    priming=true;
+    bool reuse_window=page==SPECTRUM || page==SCAN;
+    redraw|=page!=dest;
+    page=dest; plot_dirty=true;
+    if(dest==CLOCK) {
+        als_init(&ram->clock);
+        tune(162000);
+    } else if(dest==SPECTRUM || dest==SCAN) {
+        plot_data *p=&ram->plot;
+        memset(p->rows,0,sizeof p->rows); p->row=0;
+        if(!reuse_window) for(int i=0;i<2048;i++) p->window[i]=.5f-.5f*cosf(.003067961576f*i);
+        if(dest==SCAN) {
+            if(!done) {
+                unsigned width=RF_LIMIT>>zoom;
+                scan_left=cursor>width/2?cursor-width/2:0;
+                if(scan_left>RF_LIMIT-width) scan_left=RF_LIMIT-width;
+                scan_right=scan_left+width;
+                memset(ram->survey,0,sizeof ram->survey);
+            }
+            tune(done?0:scan_left+20000);
+        } else tune(frequency);
+    } else tune(dest==AM?frequency:0);
+}
+static void plot_bin(plot_data *p,unsigned k,unsigned width,uint8_t *row)
+{
+    float i=p->fft[2*k],q=p->fft[2*k+1];
+    float mag=i*i+q*q;
+    // 0..120 encodes relative level in dB. Avoid per-bin logf on M4.
+    uint32_t bits;
+    memcpy(&bits,&mag,4);
+    int level=120+((int)(bits>>20)-(127+50)*8)*3/8;
+    if(level<1) level=1;
+    if(level>120) level=120;
+    int offset=(k>=1024?(int)k-2048:(int)k);
+    int hz=(int)center+offset*(int)(2*width)/2048;
+    if(hz<0 || hz>RF_LIMIT) return;
+    unsigned col=(offset+512)*320/1024;
+    if(row[col]<level) row[col]=level;
+    if(page==SCAN && hz>=(int)scan_left && hz<(int)scan_right)
+        survey_add(ram->survey,hz,level);
+}
+static SDR_HOT void spectrum(radio_iq x)
+{
+    unsigned width=page==SCAN?50000:spans[span];
+    unsigned dec=50000/width;
+    float i=x.i,q=x.q;
+    if(dec>1) {
+        float a=3.0f/(dec+2);
+        for(int j=0;j<4;j++) {
+            stages[0][j]+=a*(i-stages[0][j]); i=stages[0][j];
+            stages[1][j]+=a*(q-stages[1][j]); q=stages[1][j];
+        }
+        if(++divider<dec) return;
+        divider=0;
+    }
+    plot_data *p=&ram->plot;
+    float window=p->window[fft_count];
+    p->fft[2*fft_count]=i*window; p->fft[2*fft_count+1]=q*window;
+    if(++fft_count<2048) return;
+    fft_count=0;
+    arm_cfft_f32(&fft,p->fft,0,1);
+    uint8_t *row=p->rows[p->row];
+    memset(row,0,320);
+    for(int k=-512;k<512;k++) plot_bin(p,k&2047,width,row);
+    p->row=(p->row+1)%56; plot_dirty=true;
+    if(page==SCAN) {
+        if(center+25000>=scan_right) {done=true;tune(0);}
+        else tune(center+40000>RF_LIMIT-20000 ? RF_LIMIT-20000 : center+40000);
+    }
+}
+static inline __attribute__((always_inline)) float decimate(int k,int val,bool emit)
+{
+    // Modular CIC3, R=250. Unsigned arithmetic makes wrap defined.
+    uint64_t a=integ[k][0]+(uint64_t)val;
+    uint64_t b=integ[k][1]+a;
+    uint64_t c=integ[k][2]+b;
+    integ[k][0]=a; integ[k][1]=b; integ[k][2]=c;
+    if(!emit) return 0;
+    for(int j=0;j<3;j++) {
+        uint64_t d=c-delay[k][j]; delay[k][j]=c; c=d;
+    }
+    return (int64_t)c*(1.0f/15625000);
+}
+static SDR_HOT void consume(radio_block *b)
+{
+    if((b->tag>>24)!=(generation&255) || !center) return;
+    unsigned gap=radio_gap(b->tag,expect);
+    expect=(b->tag+1)&0x7fffff;
+    if(gap && page==CLOCK && gap<=64) {
+        loss+=gap;
+        memset(integ,0,sizeof integ); memset(delay,0,sizeof delay);
+        clock_samples+=gap*BLOCK_N;
+        while(clock_samples>=250) {
+            clock_sample(0,0,2|sample_flags);
+            sample_flags=0;
+            clock_samples-=250;
+        }
+        settling=3;
+    } else if(gap) {
+        loss+=gap;
+        restart_dsp();
+        if(page==CLOCK) {
+            als_status s=ram->clock.out;
+            if(s.estimated || s.verified) saved=s;
+            als_init(&ram->clock);
+        }
+    }
+    capture_snapshot(b,gap);
+    bool clip=b->tag&0x800000;
+    clipped|=clip;
+    for(int j=0;j<BLOCK_N;j++) {
+        radio_iq x=b->data[j];
+        if(page==CLOCK) {
+            sample_flags|=clip;
+            bool emit=++clock_samples==250;
+            float i=decimate(0,x.i,emit),q=decimate(1,x.q,emit);
+            if(emit) {
+                clock_sample(i,q,sample_flags|(settling?2u:0u));
+                if(settling) settling--;
+                clock_samples=sample_flags=0;
+            }
+        } else if(page==AM) audio_pair(x);
+        else if(page==SCAN || page==SPECTRUM) {
+            unsigned g=generation;
+            spectrum(x);
+            if(g!=generation) break;
+        }
+    }
+}
+
+// Illustrate live data on a fixed 320 by 240 grid, using opaque text boxes
+// and one RGB565 scanline of scratch rather than a second framebuffer.
+enum { BG=0x0843, PANEL=0x10e6, INK=0xffff, DIM=0x94d5, BLUE=0x4e9f,
+       GOLD=0xfe60, LIVE=0x47b4, WARN=0xfac8 };
+/* Redrawing all eight text rows can stall the DSP consumer for longer
+ * than the input ring. Compare the full label and colour on dynamic pages. */
+static struct {unsigned y,color; char label[64];} labels[10];
+static void label(unsigned y,const char *s,unsigned color,const font_t *font)
+{
+    if(strlen(s)<sizeof labels[0].label) {
+        for(unsigned i=0;i<10;i++) {
+            if(labels[i].y && labels[i].y!=y) continue;
+            if(labels[i].y==y && labels[i].color==color && !strcmp(labels[i].label,s)) return;
+            labels[i].y=y; labels[i].color=color;
+            strcpy(labels[i].label,s);
+            break;
+        }
+    }
+    font_draw_string_box(0,y,320,s,color,BG,font,FONT_ALIGN_CENTER);
+}
+static void textrow(unsigned y,const char *s,unsigned color) {
+    label(y,s,color,&font_medium);
+}
+static void frequency_row(unsigned hz) {
+    char b[48];
+    snprintf(b,sizeof b,"%lu.%03lu kHz",(unsigned long)(hz/1000),(unsigned long)(hz%1000));
+    label(30,b,INK,&font_large);
+}
+static void init_palette(void)
+{
+    for(unsigned v=0;v<=120;v++)
+        palette[v]=((v>58?(v-58)/2:0)<<11)|((v/2)<<5)|(v>60?31:v/2);
+    palette[121]=PANEL; palette[122]=BG; palette[123]=BLUE; palette[124]=GOLD;
+    lcd_index_palette(palette,lookup);
+}
+static SDR_HOT void graph(void)
+{
+    plot_data *p=&ram->plot;
+    uint8_t row[320];
+    uint8_t heights[320];
+    if(page==SCAN) {
+        memset(heights,0,sizeof heights);
+        for(unsigned j=0;j<SURVEY_N;j++) {
+            peak b=ram->survey[j];
+            unsigned f=survey_freq(b.bin);
+            if(f>=scan_left && f<scan_right) {
+                unsigned k=(f-scan_left)*320u/(scan_right-scan_left);
+                if(heights[k]<b.level) heights[k]=b.level;
+            }
+        }
+    } else memcpy(heights,p->rows[(p->row+55)%56],320);
+    unsigned mark=page==SCAN?(cursor-scan_left)*319u/(scan_right-scan_left):160;
+    for(unsigned y=0;y<120;y++) {
+        for(int x=0;x<320;x++) {
+            unsigned c=(x%40==0||y%20==0)?121:122;
+            if(page==SPECTRUM && y>=64) {
+                unsigned v=p->rows[(p->row+55-(y-64))%56][x];
+                c=v;
+            } else if((page==SCAN?119-y:63-y)*120<(unsigned)heights[x]*(page==SCAN?120:64)) c=123;
+            row[x]=(unsigned)x==mark?124:c;
+        }
+        lcd_index_rows(y+60,1,row,palette,lookup);
+    }
+}
+/* A missing field never becomes a zero. Do not extrapolate an hour
+ * through unknown minutes, or a date through an unknown midnight. */
+static als_date clock_text(const als_status *s,const als_status *d,uint32_t now,char *time,char *date)
+{
+    unsigned age=(now-d->updated)/1000;
+    als_date t=d->date;
+    bool minute=d->confidence[0],hour=d->confidence[1],day=d->confidence[2];
+    bool second=minute||hour||day;
+    if(second) {
+        if(!minute && now-d->evidence[1]>=60000u) hour=false;
+        if((!minute || !hour) && now-d->evidence[2]>=60000u) day=false;
+        als_advance(&t,age);
+    }
+    if(s && s->aligned) {t.second=((ram->clock.tick+ram->clock.offset)/80)%60; second=true;}
+    snprintf(time,16,"%02d:%02d:%02d",t.hour,t.minute,t.second);
+    if(!hour) time[0]=time[1]='-';
+    if(!minute) time[3]=time[4]='-';
+    if(!second) time[6]=time[7]='-';
+    if(day) snprintf(date,16,"%04d-%02d-%02d",t.year,t.month,t.day);
+    else strcpy(date,"----------");
+    return t;
+}
+static void show_clock(uint32_t now)
+{
+    als_status *s=&ram->clock.out;
+    als_status *d=(s->estimated||s->verified)?s:&saved;
+    bool known=d->verified||d->estimated;
+    unsigned age=(now-d->updated)/1000;
+    bool live=d==s && s->carrier && s->aligned && age<65;
+    char b[60];
+    char calendar[16];
+    als_date date=clock_text(s,d,now,b,calendar);
+    label(40,b,live&&d->verified?LIVE:GOLD,&font_large);
+    if(calendar[0]!='-')
+        snprintf(b,sizeof b,"%s  %s",calendar,d->verified?(date.summer?"CEST":"CET"):"");
+    else strcpy(b,"Allouis  /  162 kHz");
+    textrow(78,b,INK);
+    if(live && d->estimated && !d->confidence[0]) strcpy(b,"Estimate / minute unclear");
+    else if(live && d->estimated && !d->confidence[1]) strcpy(b,"Estimate / hour unclear");
+    else if(known) snprintf(b,sizeof b,"%s%s   %us ago",live?"":"Local / ",d->verified?"Verified":"Estimated",age);
+    else if(!s->aligned) strcpy(b,"Acquiring time");
+    else if(!s->window) strcpy(b,"Waiting for first frame");
+    else if(s->window<5) snprintf(b,sizeof b,"Combining weak frames %u/5",s->window);
+    else strcpy(b,"Time bits uncertain");
+    textrow(108,b,live?LIVE:GOLD);
+    textrow(136,s->aligned?(known?"Seconds locked":"Seconds only"):s->carrier?"Carrier acquired":"Searching for carrier",BLUE);
+    snprintf(b,sizeof b,"Frames %u    Parity errors %u",s->frames,s->parity_errors);
+    textrow(162,b,DIM);
+    snprintf(b,sizeof b,"Usable %u/59   Clip %lu",s->usable,(unsigned long)clip_count);
+    textrow(187,b,clip_count?WARN:DIM);
+}
+static void render(uint32_t now)
+{
+    static unsigned painted=6;
+    char b[64];
+    if(redraw) {
+        painted=6;
+        memset(labels,0,sizeof labels);
+        lcd_fill_rect(0,0,320,240,BG);
+        lcd_fill_rect(0,0,320,22,PANEL);
+        font_draw_string(6,3,names[page],BLUE,PANEL,&font_medium);
+        font_draw_string_right(313,4,"OpenScope SDR",DIM,PANEL,&font_small);
+        redraw=false;
+    }
+    const char *help="MENU   Back";
+    if(page==HOME) {
+        unsigned mask=radio_menu_tiles(painted,selection);
+        for(unsigned k=0;k<6;k++) {
+            if(!(mask & (1u<<k))) continue;
+            unsigned x=6+k%2*157,y=33+k/2*52;
+            unsigned bg=selection==k?GOLD:PANEL;
+            /* The opaque text box owns the middle band. Never blank a
+             * label before replacing it with the highlighted version. */
+            unsigned bottom=15+font_medium.height;
+            lcd_fill_rect(x,y,151,15,bg);
+            lcd_fill_rect(x,y+bottom,151,47-bottom,bg);
+            font_draw_string_box(x,y+15,151,names[k+1],selection==k?BG:INK,bg,&font_medium,FONT_ALIGN_CENTER);
+        }
+        painted=selection;
+        textrow(193,failed?"FPGA offline / return available":online?"CH1   AC    /    100 kIQ/s":"Checking receiver...",failed?WARN:LIVE);
+        help="Arrows   Navigate        OK   Open";
+    } else if(page==RETURN || page==REFUSED) {
+#ifdef RESIDENT
+        textrow(58,page==RETURN?"Start OpenScope?":"OpenScope unavailable",GOLD);
+        textrow(98,"Remove antenna and all leads",INK);
+        textrow(127,"Restarts into OpenScope",INK);
+        if(page==RETURN) help="MENU   Cancel       OK   Start";
+#else
+        textrow(58,page==RETURN?"Install OpenScope?":"Check both firmware caches",GOLD);
+        textrow(98,"Remove antenna and all leads",INK);
+        textrow(127,"Rewrites flash and restarts",INK);
+        textrow(156,"Keep power connected",GOLD);
+        if(page==RETURN) help="MENU   Cancel       OK   Install";
+#endif
+    } else if(page==CLOCK) show_clock(now);
+    else if(page==SETTINGS) {
+        snprintf(b,sizeof b,"CH1 range   %u / 9",range);
+        textrow(52,b,INK); textrow(87,"LEFT / RIGHT   Input range",DIM);
+        textrow(124,snap?"Peak snap   ON":"Peak snap   OFF",BLUE);
+        textrow(151,"OK   Toggle snapping",DIM);
+        snprintf(b,sizeof b,"Lost blocks %u   Audio misses %u",loss,starved);
+        textrow(186,b,DIM);
+    } else {
+        frequency_row(page==SCAN?cursor:frequency);
+        if(page==AM) {
+            textrow(81,"AM   /   CH1",BLUE);
+            snprintf(b,sizeof b,"Volume   %u / 10",volume); textrow(120,b,INK);
+            snprintf(b,sizeof b,"Filter   %s",filter==0?"Narrow":filter==1?"Medium":"Wide");
+            textrow(150,b,LIVE);
+            help="L/R Tune   U/D Vol   OK Step   PRM Filter";
+        } else if(plot_dirty) {graph();plot_dirty=false;}
+        if(page==SCAN) {
+            snprintf(b,sizeof b,"%s   %u - %u kHz",done?"Done":"Sweep",scan_left/1000,scan_right/1000);
+            help="L/R Cursor    U/D Zoom    OK Tune";
+        } else {
+            snprintf(b,sizeof b,"%sStep %u Hz   %s",clipped?"Clip!  ":"",steps[step],
+                page==AM?"":span==0?"50 kHz":span==1?"10 kHz":"2 kHz");
+            if(page==SPECTRUM) help="L/R Tune   U/D Span   OK Step   PRM AM";
+        }
+        textrow(191,b,clipped?WARN:INK);
+    }
+    label(218,help,DIM,&font_small);
+}
+static unsigned clamp(int n,int max) {return n<0?0:n>max?max:n;}
+static void action(unsigned key,uint32_t now)
+{
+    int dx=(key==BTN_RIGHT)-(key==BTN_LEFT),dy=(key==BTN_UP)-(key==BTN_DOWN);
+    if(key==BTN_MENU) {
+        if(from_scan && (page==SPECTRUM||page==AM)) {from_scan=false;view(SCAN);}
+        else view(HOME);
+    } else if(page==HOME) {
+        if(dx) selection^=1;
+        if(dy) selection=(selection+6-2*dy)%6;
+        if(key==BTN_OK && (online||selection>=4)) {
+            done=false; from_scan=false;
+            if(selection+1==SCAN) {cursor=frequency;zoom=0;}
+            view(selection+1);
+            confirm_ms=now;
+        }
+    } else if(page==RETURN && key==BTN_OK && now-confirm_ms>200 && now-confirm_ms<30000) {
+        if(parked && (applied==request || failed)) {
+#ifdef RESIDENT
+            mute();
+            textrow(195,"Starting OpenScope...",BLUE);
+#else
+            textrow(195,"Checking images...",BLUE);
+#endif
+            (void)app_switch();
+            view(REFUSED);
+        }
+    } else if(page==SETTINGS) {
+        range=clamp((int)range+dx,9);
+        if(key==BTN_OK) snap=!snap;
+    } else if(page==SCAN) {
+        if(dx) {
+            unsigned step_hz=(scan_right-scan_left)/320;
+            int x=(int)cursor+dx*(int)step_hz;
+            cursor=x<(int)scan_left?scan_left:x>=(int)scan_right?scan_right-1:(unsigned)x;
+        }
+        if(dy || key==BTN_SELECT) {zoom=clamp((int)zoom+dy,7);done=false;view(SCAN);}
+        if(key==BTN_OK) {
+            frequency=snap?survey_snap(ram->survey,cursor,scan_right-scan_left):cursor;
+            if(!frequency) frequency=1;
+            from_scan=done=true; view(SPECTRUM);
+        }
+    } else if(page==AM||page==SPECTRUM) {
+        if(key==BTN_OK) step=(step+1)%7;
+        if(dx) {
+            frequency=clamp((int)frequency+dx*(int)steps[step],RF_LIMIT-1);
+            if(!frequency) frequency=1;
+            view(page);
+        }
+        if(page==AM) {
+            volume=clamp((int)volume+dy,10);
+            if(!volume) mute();
+            if(key==BTN_PRM) filter=(filter+1)%3;
+        } else if(dy) {span=clamp((int)span+dy,2);view(page);}
+        else if(key==BTN_PRM) view(AM);
+    }
+    plot_dirty=true; last_draw=now-1000;
+}
+
+#include "remote.inc"
+static void display(void *unused)
+{
+    init_palette();
+    button_scan_init(buttons);
+    button_scan_start();
+#ifdef RESIDENT
+    if(rs_request()==RS_TRIAL) view(CLOCK);
+#endif
+    uint16_t held=0;
+    uint32_t due=0,usb_tick=0;
+    redraw=true;
+    for(;;) {
+        key_event_t e;
+        uint32_t now=xTaskGetTickCount();
+#ifdef RESIDENT
+        if(rs_request()==RS_TRIAL) {
+            if(online && key_scans>40 && produced>10 && recent_count>4) rs_reset(RS_PASSED);
+            if(failed || now>1800) rs_reset(RS_NORMAL);
+        }
+#endif
+        if(button_scan_recover(&held)) {view(HOME);hold_start=0;}
+        while(xQueueReceive(buttons,&e,0)==pdTRUE) {
+            if(e.tap) continue;
+            uint16_t pressed=e.held & ~held;
+            held=e.held;
+            hold_start=held==KEY(BTN_POWER)?now:0;
+            if(!e.blocked && pressed==held && held && !(held&(held-1))) {
+                unsigned k=__builtin_ctz(held);
+                if(page!=RETURN || k==BTN_MENU || (int32_t)(e.ms-confirm_ms)>0)
+                    action(k,now);
+            }
+            due=now+350;
+        }
+        service_remote(now,held);
+        if(hold_start && now-hold_start>=1200) {mute();power_off();}
+        if(page==RETURN && now-confirm_ms>=30000) view(HOME);
+        if((int32_t)(now-due)>=0 && page!=HOME &&
+           (held==KEY(BTN_LEFT)||held==KEY(BTN_RIGHT))) {
+            action(__builtin_ctz(held),now); due=now+80;
+        }
+        for(unsigned i=0;i<16 && rd!=wr;i++) {
+            unsigned index=rd;
+            __DMB(); consume(&ram->banks[index]);
+            if(rd==index) {__DMB();rd=(index+1)&31;}
+        }
+        bool plot=page==SPECTRUM||page==SCAN;
+        bool snapshot=remote.state==READY && remote.bytes;
+        if(priming || redraw || (!snapshot && ((plot && plot_dirty && now-last_draw>=40u &&
+                   ((wr-rd)&31)<12) || now-last_draw>=250u))) {
+            render(now); last_draw=xTaskGetTickCount(); priming=false;
+        }
+        /* A busy spectrum can keep the ring populated indefinitely. Give
+         * CDC a bounded turn even before it has parsed the next command. */
+        if(rd==wr || now-usb_tick>=8u) {
+            usb_tick=now;
+            vTaskDelay(1);
+        }
+    }
+}
+
+void radio_start(void)
+{
+#ifdef RESIDENT
+    if(rs_request()==RS_TRIAL) watchdog_init();
+#endif
+    ram=(radio_storage*)shared_mem_acquire(SHMEM_OWNER_SDR);
+    lcd_fill_rect(0,0,320,240,BG);
+    textrow(110,"Starting receiver...",BLUE);
+    GPIOB->scr=1u<<8;
+    (void)flash_fs_init();
+    (void)flash_fs_load_factory_cal();
+    fw_loader_attach_scratch(scratch,sizeof scratch);
+    usb_debug_init();
+    fpga_init();
+    buzzer_pwm_init();
+    buttons=xQueueCreate(16,sizeof(key_event_t));
+    if(!ram || !buttons || arm_cfft_init_f32(&fft,2048)!=ARM_MATH_SUCCESS ||
+       xTaskCreate(capture,"radio",768,NULL,4,NULL)!=pdPASS ||
+       xTaskCreate(display,"screen",1536,NULL,2,NULL)!=pdPASS ||
+       xTaskCreate(console,"cdc",1024,NULL,2,NULL)!=pdPASS) {
+        textrow(110,"Receiver init failed",WARN);
+        return;
+    }
+    vTaskStartScheduler();
+}

@@ -60,7 +60,12 @@ extern void delay_ms(uint32_t ms);   /* main.c, busy-wait */
  * RAM (its stack starts at 0x20001A08), the same reason g_fault survives.
  * Value plus complement, so power-on RAM noise cannot fake a request. */
 #define POWER_REQ_CHARGE  0x43485247u   /* "CHRG" */
+#ifdef RESIDENT
+#include "resident_map.h"
+#define g_power_req ((volatile uint32_t*)(RS_STACK+16))
+#else
 static volatile uint32_t g_power_req[2] __attribute__((section(".noinit")));
+#endif
 
 static bool after_poweroff;
 

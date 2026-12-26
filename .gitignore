@@ -118,6 +118,8 @@ reverse_engineering/captures/export/
 # Contains copyrighted vendor firmware: never commit it here.
 /local/
 
+firmware/build-sdr/
+firmware/build-instrument/
 firmware/src/drivers/fpga_bitstream_stream.h
 firmware/src/drivers/fpga_bitstream_bitmap.h
 tools/OpenScope.Streaming/**/bin/

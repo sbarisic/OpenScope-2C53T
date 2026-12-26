@@ -673,8 +673,31 @@ void input_auto_off_service(QueueHandle_t dq)
 
 /* A picker destination is not a device_mode_t. CAN and streaming run
  * their existing exclusive services with the Settings screen underneath. */
+#ifdef PAIRED_APPS
+#include "fw_loader.h"
+volatile unsigned swap_phase;
+static uint32_t swap_tick;
+static bool swap_released;
+#endif
 static void enter_destination(unsigned dest)
 {
+#ifdef PAIRED_APPS
+    if (dest==DEST_SDR) {
+        if (fw_loader_active() || siggen_get_config()->output_enabled) return;
+#ifdef METER_LOG
+        if (meter_log_active()) return;
+#endif
+#if __has_include("meter_interlock.h")
+        if (guard_active()) return;
+#endif
+        enter_destination(DEST_SETTINGS);
+        swap_tick=xTaskGetTickCount();
+        swap_released=false;
+        swap_phase=1;
+        menu_open(IM_SWAP);
+        return;
+    }
+#endif
     bool tool=dest==DEST_CAN || dest==DEST_STREAM;
     device_mode_t mode=dest>=DEST_CAN ? MODE_SETTINGS : (device_mode_t)dest;
     if (mode==current_mode && !tool) return;
@@ -1700,8 +1723,28 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
 #ifdef CH1_STREAM
     check_tool_exit(dq);
 #endif
+#ifdef PAIRED_APPS
+    if (swap_phase) {
+        if (swap_phase==2) return;
+        if (menu_current().root!=IM_SWAP || now-swap_tick>30000u ||
+            (e && (e->held & KEY(BTN_MENU)))) {
+            swap_phase=0;
+            menu_open(IM_MODES);
+            input_key_resync(e?e->held:0,dq);
+        } else if (e && !e->tap && (int32_t)(e->ms-swap_tick)>=0) {
+            if (swap_phase==1 && swap_released && e->held==KEY(BTN_OK) &&
+                e->ms-swap_tick>=250u &&
+                !e->blocked && !fw_loader_active()) swap_phase=2;
+            swap_released=!e->held && !e->blocked;
+        }
+        return;
+    }
+#endif
     key_policy_t policy = key_policy();
     if (e && e->tap) {
+#ifdef CH1_STREAM
+        if(current_mode==MODE_SETTINGS && settings_depth==INTERLOCK_MENU) return;
+#endif
         if (!input_auto_off_activity(dq))
             accepted_key((button_id_t)e->tap, dq, false,false);
         if (key_policy().context != policy.context) input_key_resync(keys.held, dq);
@@ -1717,6 +1760,9 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
         return;
     }
 #ifdef CH1_STREAM
+    if (current_mode==MODE_SETTINGS && settings_depth==INTERLOCK_MENU &&
+        (!e || e->tap || e->blocked || a.recovery || a.repeated || a.chord))
+        a.press &= ~KEY(BTN_OK);
     if (guard_active() && current_mode==MODE_MULTIMETER && !menu_current().root) {
         guard_t g=guard_view();
         /* Require all keys up, then one new debounced physical OK after

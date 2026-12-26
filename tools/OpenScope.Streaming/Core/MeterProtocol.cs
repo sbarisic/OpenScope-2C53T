@@ -177,7 +177,7 @@ public sealed class MeterSession(IMonitor monitor, string serial)
     {
         if (point.Kind is MeterKind.Disconnect or MeterKind.Reconnect or MeterKind.Value ||
             point.Guard is { Phase: GuardPhase.Idle }) guardGap = false;
-        if (!guardGap && point.Guard is { Phase: GuardPhase.DC or GuardPhase.AC or GuardPhase.Blocked })
+        if (!guardGap && point.Guard is { Phase: GuardPhase.DC or GuardPhase.AC or GuardPhase.Confirm or GuardPhase.Blocked })
         {
             guardGap = true;
             Interlocked.Increment(ref gaps);
@@ -255,7 +255,9 @@ public sealed class MeterSession(IMonitor monitor, string serial)
                 !b.Ready || b.Result is 1 or 2 ? "Switching or waiting for confirmation…" :
                 $"Connected  ·  {MeterPoint.Function(b.Mode)}";
             if (interlock == null) Status += " · No voltage interlock";
-            else if (!interlock.Active && !interlock.Verified) Status += " · Validation build · protected functions inhibited";
+            else if (interlock.ConfigFault) Status += " · Settings fault · voltage only";
+            else if (!interlock.Enabled) Status += " · Voltage checks off";
+            else Status += interlock.Verified ? " · Voltage checks on" : " · Checks on · validation only";
             if (store?.Error is { } error) { FileStatus = $"Recording stopped after {store.Committed} rows. {error}"; store = null; }
         }
     }

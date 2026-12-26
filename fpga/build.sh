@@ -10,8 +10,10 @@ STOCK=out/stock.fs
 [ -x "$NP" ] && [ -x "$B/yosys" ] || { echo "run ./setup.sh first"; exit 1; }
 export PYTHONHASHSEED=0      # same inputs, same bitstream
 mkdir -p out
+if [[ ${1:-} != --sdr ]]; then
 rm -f out/streaming.fs
 if [[ ${1:-} != --stream-only ]]; then rm -f out/scope.fs out/packed.fs; fi
+fi
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 
 # Apicula wants one line per frame; this also proves our model of the file
@@ -24,6 +26,7 @@ sim() {   # name, vvp argument, iverilog arguments
     "$B/iverilog" -g2012 -DSIM_BEHAV "$@" -o "out/$n.vvp" tb/tb_cap3_top.v tb/sim_rpll.v rtl/cap3_top.v \
         && "$B/vvp" -n "out/$n.vvp" $a > "out/$n.log" && grep -q '^PASS' "out/$n.log"
 }
+if [[ ${1:-} != --sdr ]]; then
 "$B/iverilog" -g2012 -s tb_counter -o out/counter.vvp tb/tb_counter.v rtl/cap3_top.v
 "$B/vvp" -n out/counter.vvp > out/counter.log
 grep -q '^PASS counter' out/counter.log
@@ -31,25 +34,38 @@ grep -q '^PASS counter' out/counter.log
 "$B/iverilog" -g2012 -DSIM_BEHAV -s tb_stream -o out/stream.vvp tb/tb_stream.v tb/sim_rpll.v rtl/cap3_top.v
 "$B/vvp" -n out/stream.vvp +nofast > out/stream.log
 grep -q '^PASS stream' out/stream.log
+fi
 # Both images use the same device, routing constraints and stock PLL.
 build_image() {
-local dir=$1 defines=$2 seed=$3
+local dir=$1 defines=$2 seed=$3 top=${4:-cap3_top}
+local extra=""
+if [[ $top == sdr_top ]]; then extra=-nodsp; fi
 mkdir -p "$dir"
 # -noalu: the carry-chain build simulates correctly but answers SPI with a
 # constant on the real chip. Cause unknown; see README.md, "Open questions".
 # -nowidelut: without it the mapper spends hundreds of LUTs feeding wide muxes:
 # 1824 LUTs against 1099 when measured on 2026-12-18, and slower.
-"$B/yosys" -q -p "read_verilog $defines rtl/cap3_top.v; synth_gowin -top cap3_top -noalu -nowidelut -json $dir/synth.json"
+"$B/yosys" -q -p "read_verilog $defines rtl/$top.v; synth_gowin $extra -top $top -noalu -nowidelut -json $dir/synth.json"
 NEXTPNR_GOWIN_NO_SEGMENTS=1 NEXTPNR_GOWIN_PLL_SPINES="TRPLL0CLK1:SPINE18,SPINE26;TRPLL0CLK2:SPINE21,SPINE29" \
 "$NP" --device GW1N-UV1P5QN48XFC7/I6 --vopt family=GW1N-2 --vopt sspi_as_gpio --vopt cst=cap3.cst --sdc clocks.sdc --seed "$seed" --timing-allow-fail --detailed-timing-report \
     --json $dir/synth.json --write $dir/pnr.json --report $dir/report.json > $dir/pnr.log 2>&1 || { tail -20 $dir/pnr.log; exit 1; }
-"$PY" tools/check_timing.py $dir/pnr.json $dir/report.json
+"$PY" tools/check_timing.py $dir/pnr.json $dir/report.json "$top"
 "$PY" tools/stock_pll.py inject "$STOCK" $dir/pnr.json
 GOWIN_PACK_STOCK_TIES=$STOCK GOWIN_PACK_STOCK_CFG=1 "$PY" -m apycula.gowin_pack -d GW1N-2 \
     --sspi_as_gpio --mspi_as_gpio --allow_pinless_io -o $dir/packed.fs $dir/pnr.json > $dir/pack.log 2>&1 || { tail -20 $dir/pack.log; exit 1; }
 "$PY" tools/stock_pll.py verify "$STOCK" $dir/packed.fs
 }
 
+if [[ ${1:-} == --sdr ]]; then
+    rm -f out/sdr.fs
+    "$B/iverilog" -g2012 -DSIM_BEHAV -s tb_sdr -o out/sdr.vvp tb/tb_sdr.v rtl/sdr_top.v
+    "$B/vvp" -n out/sdr.vvp >out/sdr.log
+    grep -q '^PASS sdr' out/sdr.log
+    "$PY" tools/check_sdr.py out/sdr.log
+    build_image out/sdr "" "${SDR_SEED:-3}" sdr_top
+    "$PY" tools/stockshape.py out/sdr/packed.fs out/sdr.fs
+    exit 0
+fi
 build_stream() {
     local dir=out/streaming
     mkdir -p "$dir"

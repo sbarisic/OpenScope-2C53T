@@ -4,7 +4,7 @@ using System.Globalization;
 namespace OpenScope.Streaming;
 
 public enum GuardPhase : byte { Idle, DC, AC, Confirm, Blocked, Retry, Applying, Recovery, Fault }
-public enum GuardReason : byte { None, Voltage, Overload, Invalid, Stale, Loss, Timeout, Cancelled, Unverified, Routing }
+public enum GuardReason : byte { None, Voltage, Overload, Invalid, Stale, Loss, Timeout, Cancelled, Unverified, Routing, ChecksEnabled, ChecksDisabled }
 
 public sealed record GuardEvent(uint Tick, uint Request, uint Epoch, int Microvolts,
     GuardPhase Phase, GuardReason Reason, byte Target, byte Measured)
@@ -16,7 +16,7 @@ public sealed record GuardEvent(uint Tick, uint Request, uint Epoch, int Microvo
         10 => "Temperature",
         _ => MeterPoint.Function(Target)
     };
-    public bool Valid => Phase <= GuardPhase.Fault && Reason <= GuardReason.Routing && Target <= 10 && (Measured < 2 || Measured == 255);
+    public bool Valid => Phase <= GuardPhase.Fault && (Reason <= GuardReason.Routing || (Phase == GuardPhase.Idle && Reason is GuardReason.ChecksEnabled or GuardReason.ChecksDisabled)) && Target <= 10 && (Measured < 2 || Measured == 255);
     public string Voltage => Measured == 255 ? "" :
         (Microvolts / 1e6).ToString("0.000###", CultureInfo.InvariantCulture) + " V " + (Measured == 1 ? "AC" : "DC");
     public string Label
@@ -36,13 +36,14 @@ public sealed record GuardEvent(uint Tick, uint Request, uint Epoch, int Microvo
                 GuardPhase.Fault => "Meter unavailable",
                 _ => Reason == GuardReason.None ? "Confirmed" : "Ended · " + Reason
             };
+            if (Reason is GuardReason.ChecksEnabled or GuardReason.ChecksDisabled) return Reason == GuardReason.ChecksEnabled ? "Voltage checks on" : "Voltage checks off";
             return Name + " · " + action + (Voltage.Length == 0 ? "" : " · " + Voltage);
         }
     }
 }
 
 public sealed record GuardBatch(GuardEvent State, uint Next, uint Lost, byte DC, byte AC,
-    bool Verified, bool Remote, GuardEvent[] Events)
+    bool Verified, bool Remote, GuardEvent[] Events, bool Enabled = true, bool ConfigFault = false)
 {
     public bool Active => State.Phase != GuardPhase.Idle;
     public static GuardBatch Read(Stream io, uint? cursor = null, GuardEvent? cancel = null, uint intent = 0)
@@ -63,7 +64,7 @@ public sealed record GuardBatch(GuardEvent State, uint Next, uint Lost, byte DC,
     }
     public static GuardBatch Parse(ReadOnlySpan<byte> p, uint? cursor = null)
     {
-        if (p.Length < 36 || p[0] != 1 || p[25] > 6 || p.Length != 36 + p[25] * 20 || p[28] > 1 || p[31] > 1 ||
+        if (p.Length < 36 || p[0] is not (1 or 2) || p[25] > 6 || p.Length != 36 + p[25] * 20 || (p[0] == 1 ? p[28] > 1 : p[28] is not (0 or 1 or 2 or 3 or 6)) || p[31] > 1 ||
            p[26] is 0 or > 100 || p[27] is 0 or > 100 || p[26] % 10 != 0 || p[27] % 10 != 0) throw new InvalidDataException("Invalid interlock packet");
         uint first = ReadUInt32LittleEndian(p[4..]), lost = ReadUInt32LittleEndian(p[8..]);
         if (cursor.HasValue && unchecked(cursor.Value + lost) != first) throw new InvalidDataException("Interlock cursor mismatch");
@@ -78,6 +79,6 @@ public sealed record GuardBatch(GuardEvent State, uint Next, uint Lost, byte DC,
                 ReadInt32LittleEndian(v[12..]), (GuardPhase)v[16], (GuardReason)v[17], v[18], v[19]);
             if (!entries[i].Valid) throw new InvalidDataException("Invalid interlock event");
         }
-        return new(state, unchecked(first + p[25]), lost, p[26], p[27], p[28] != 0, p[31] != 0, entries);
+        return new(state, unchecked(first + p[25]), lost, p[26], p[27], (p[28] & 1) != 0, p[31] != 0, entries, p[0]==1 || (p[28]&2)!=0, (p[28]&4)!=0);
     }
 }

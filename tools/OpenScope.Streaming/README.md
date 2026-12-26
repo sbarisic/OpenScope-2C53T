@@ -13,7 +13,7 @@ Press **Connect** once. Windows follows the active instrument on the handheld. U
 
 ## Live voltage interlock
 
-The current validation image allows AC and DC voltage. Requests for the other functions run the interlock checks with protected entry disabled. A Windows request for current needs physical OK on the handheld. Cancel a remote request with **Cancel check** or use MENU on the meter. An interlock retry requires a fresh physical OK. A reconnect observes the device without resending the request.
+Automatic voltage checks default to Off. The meter status shows the handheld policy. Enabling checks on this experimental build blocks all non-voltage functions until independently validated. A Windows request for current needs physical OK on the handheld. Cancel a remote request with **Cancel check** or use MENU on the meter. An interlock retry requires a fresh physical OK. A reconnect observes the device without resending the request.
 
 While checking, the live number clears. The recording continues with a gap. Version 2 `.osmeter` files store each check as an event with the target, reason and any measured voltage. CSV includes the request ID, epoch, phase, reason, target, voltage type and microvolts. Check readings stay out of statistics and continuity counts. The viewer can still open version 1 files.
 

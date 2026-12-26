@@ -12,14 +12,14 @@
 
 ENTRY(Reset_Handler)
 
-_estack = 0x20037FE0;    /* leave top 32 bytes for DFU magic at 0x20037FE0 */
+PROVIDE(_estack = 0x20037FE0);    /* leave top 32 bytes for DFU magic at 0x20037FE0 */
 
 _Min_Heap_Size = 0x200;
 _Min_Stack_Size = 0x400;
 
 MEMORY
 {
-  FLASH (rx)      : ORIGIN = 0x08007000, LENGTH = 994K
+  FLASH (rx)      : ORIGIN = DEFINED(_resident_base) ? _resident_base : 0x08007000, LENGTH = DEFINED(_resident_size) ? _resident_size : 994K
   RAM (xrw)       : ORIGIN = 0x20000000, LENGTH = 224K
   /* SPIM is UNREACHABLE on 2C53T hardware — do not place anything here.
    * 0x08400000 is the AT32 XIP window for an external SPI NOR chip, but the
@@ -38,6 +38,12 @@ SECTIONS
     . = ALIGN(4);
     KEEP(*(.isr_vector))
     . = ALIGN(4);
+  } >FLASH
+
+  /* Empty in normal builds. Paired guests advertise their role at +512. */
+  .app_pair (DEFINED(running_app) ? ORIGIN(FLASH) + 512 : .) :
+  {
+    KEEP(*(.app_pair))
   } >FLASH
 
   /* Zero-wait window (EXP-95, 2026-12-16). The AT32F403A at EOPB0=0xFE serves
@@ -69,6 +75,9 @@ SECTIONS
   .fast :
   {
     . = ALIGN(4);
+    *radio_app.o(.text .text.*)
+    *receiver.o(.text .text.*)
+    *als162.o(.text .text.*)
     *font.o(.text .text.*)
     *fpga.o(.text .text.*)
     /* Every 512 source samples need 8-9 CDC IN completions. Keep the
@@ -106,7 +115,7 @@ SECTIONS
     . = ALIGN(4);
     _efast = .;
   } >FLASH
-  ASSERT(_efast <= 0x08020000, "the .fast section must end inside the zero-wait window")
+  ASSERT(DEFINED(_radio) || _efast <= 0x08020000, "the .fast section must end inside the zero-wait window")
 
   .text :
   {
@@ -167,6 +176,8 @@ SECTIONS
     *(.data)
     *(.data*)
     . = ALIGN(4);
+    *(.sdr_hot)
+    . = ALIGN(4);
     _edata = .;
   } >RAM AT> FLASH
 
@@ -214,6 +225,7 @@ SECTIONS
     . = ALIGN(8);
   } >RAM
 
+  ASSERT(. <= _estack, "stack collides with handoff")
   /DISCARD/ :
   {
     libc.a ( * )

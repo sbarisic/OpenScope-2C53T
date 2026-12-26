@@ -1,4 +1,15 @@
 #include "fpga_payload.h"
+#ifdef RESIDENT
+#include "resident_map.h"
+#ifdef SDR_GUEST
+const fpga_payload_t fpga_payload={(const uint8_t*)(RS_BASE_4+128),RS_WIRE};
+const char fpga_payload_name[]="openscope-sdr";
+#else
+const fpga_payload_t fpga_payload={(const uint8_t*)(RS_BASE_1+128),RS_WIRE};
+const fpga_payload_t fpga_stream_payload={(const uint8_t*)(RS_BASE_2+128),RS_WIRE};
+const char fpga_payload_name[]="openscope-instrument";
+#endif
+#else
 #include "fpga_cal_table.h"
 
 /* The stock SPI3 capture (issue #18, window 4) defines the byte order
@@ -24,4 +35,5 @@ _Static_assert(sizeof fpga_bitmap_bytes == FPGA_H2_CAL_TABLE_SIZE, "stream FPGA 
 const fpga_payload_t fpga_stream_payload = {
     fpga_bitmap_bytes, sizeof fpga_bitmap_bytes
 };
+#endif
 #endif

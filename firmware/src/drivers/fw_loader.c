@@ -36,8 +36,15 @@
 
 #include "fw_loader.h"
 #include "fw_slots.h"
+#ifdef RESIDENT
+#include "resident.h"
+static uint32_t rs_base,rs_limit,rs_marker;
+#endif
 
 #include <string.h>
+#ifdef PAIRED_APPS
+static bool local_switch;
+#endif
 
 #ifndef FW_LOADER_HOST_TEST
 #include "flash_regions.h"
@@ -104,12 +111,34 @@ static uint32_t fwl_slot_base(uint8_t slot)
 /* ── CRC-32 (zlib), explicit chaining ───────────────────────────────── */
 static uint32_t fwl_crc32_update(uint32_t crc, const uint8_t *p, uint32_t len)
 {
+#ifdef RESIDENT
+    /* Dispatch runs before the PLL starts. Use the same reflected CRC as
+     * the loader, one byte per iteration. No stack table or heap required. */
+    #define C1(x) (((x)>>1) ^ (0xedb88320u & (0u-((x)&1u))))
+    #define C2(x) C1(C1(x))
+    #define C4(x) C2(C2(x))
+    #define C8(x) C4(C4(x))
+    #define FOUR(x) C8(x), C8((x)+1u), C8((x)+2u), C8((x)+3u)
+    #define ROW(x) FOUR(x), FOUR((x)+4u), FOUR((x)+8u), FOUR((x)+12u)
+    static const uint32_t table[256]={
+        ROW(0), ROW(16), ROW(32), ROW(48), ROW(64), ROW(80), ROW(96), ROW(112),
+        ROW(128), ROW(144), ROW(160), ROW(176), ROW(192), ROW(208), ROW(224), ROW(240)
+    };
+    #undef ROW
+    #undef FOUR
+    #undef C8
+    #undef C4
+    #undef C2
+    #undef C1
+    while(len--) crc=(crc>>8)^table[(crc ^ *p++)&255];
+#else
     for (uint32_t i = 0; i < len; ++i) {
         crc ^= p[i];
         for (uint8_t b = 0; b < 8u; ++b) {
             crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
         }
     }
+#endif
     return crc;
 }
 
@@ -200,6 +229,10 @@ static void fwl_fail(fw_loader_error_t err)
 
 bool fw_loader_begin(uint32_t size, uint32_t crc32, uint8_t slot)
 {
+#ifdef RESIDENT
+    fwl_fail(FW_LOADER_ERR_SIZE);
+    return false;
+#endif
     fwl_state = FW_LOADER_IDLE;
     fwl_error = FW_LOADER_ERR_NONE;
     fwl_received = 0;
@@ -492,6 +525,51 @@ RF static void rf_w25q_read_raw(uint32_t addr, uint8_t *dst, uint32_t len)
     R_GPIOB_SCR = 1u << 12;
 }
 
+#ifdef PAIRED_APPS
+#include "lcd.h"
+#include "font.h"
+
+/* Take the LCD over only after all refusal paths have returned. All fonts,
+ * DMA and driver calls finish before the first flash page is erased. */
+static void install_screen(void)
+{
+    __asm__ volatile("cpsid i" ::: "memory");
+#ifdef DISPLAY_PIPELINE
+    lcd_dma_enable(0);
+#endif
+    lcd_protect(0,0,0,0);
+    lcd_clip_bottom=LCD_HEIGHT;
+    lcd_clear(0x0843);
+#ifdef RESIDENT
+    const char *target="Updating component";
+#elif defined(SDR_GUEST)
+    const char *target="Installing OpenScope";
+#else
+    const char *target="Installing SDR";
+#endif
+    font_draw_string_center(160,34,target,0xffff,0x0843,&font_medium);
+    font_draw_string_center(160,75,"Writing and verifying flash",0x4e9f,0x0843,&font_medium);
+    lcd_fill_rect(32,111,256,14,0x21e8);
+    font_draw_string_center(160,151,"Keep power connected",0xfe60,0x0843,&font_medium);
+    font_draw_string_center(160,186,"Restarts when complete",0xffff,0x0843,&font_medium);
+}
+
+/* No LCD driver, strings or timing dependencies in this path. Commit
+ * one strip after the corresponding pages have passed readback. */
+RF static void rf_progress(uint32_t first, uint32_t last)
+{
+    uint32_t x=32u+first, end=31u+last;
+    *LCD_CMD_ADDR=0x2a;
+    *LCD_DATA_ADDR=x>>8; *LCD_DATA_ADDR=x&255;
+    *LCD_DATA_ADDR=end>>8; *LCD_DATA_ADDR=end&255;
+    *LCD_CMD_ADDR=0x2b;
+    *LCD_DATA_ADDR=0; *LCD_DATA_ADDR=111;
+    *LCD_DATA_ADDR=0; *LCD_DATA_ADDR=124;
+    *LCD_CMD_ADDR=0x2c;
+    for(uint32_t n=14u*(last-first);n;n--) *LCD_DATA_ADDR=0x47b4;
+}
+#endif
+
 /* Erase + program + verify the app slot from a W25Q source, routing
  * between the two internal-flash banks by address, then SYSRESETREQ.
  * Bank 0 regs at +0x0C/+0x10/+0x14 (KEYR +0x04), bank 1 at +0x4C/+0x50/
@@ -499,8 +577,19 @@ RF static void rf_w25q_read_raw(uint32_t addr, uint8_t *dst, uint32_t len)
 RF static void fwl_ram_install(uint32_t src, uint32_t size)
 {
     uint8_t *page = fwl_buf;
-    uint32_t end = FWL_APP_BASE +
+#ifdef RESIDENT
+    const uint32_t start=rs_base;
+    const uint32_t ceiling=rs_limit;
+    const uint32_t marker=rs_marker;
+    uint32_t buffered_commit=0, initial_sp=0;
+#else
+    const uint32_t start=FWL_APP_BASE, ceiling=FWL_APP_CEILING;
+#endif
+    uint32_t end = start +
                    ((size + (FWL_PAGE_SIZE - 1u)) & ~(FWL_PAGE_SIZE - 1u));
+#ifdef PAIRED_APPS
+    uint32_t shown = 0;
+#endif
     uint32_t code = FWL_BC_STARTED;
     uint32_t stall = 0u;
     volatile uint32_t *sts = (volatile uint32_t *)0x4002200Cu;
@@ -530,12 +619,26 @@ RF static void fwl_ram_install(uint32_t src, uint32_t size)
         }
     }
 
-    if (size == 0 || (size & 1u) || end > FWL_APP_CEILING) {
+#ifdef RESIDENT
+    /* Independently check both ends before the first unlock. No flash
+     * table references are allowed here, even for the redundant check. */
+    if (!((start==RS_BASE_0 && ceiling==RS_BASE_1 && size>=8192) ||
+          (start==RS_BASE_1 && ceiling==RS_BASE_2) ||
+          (start==RS_BASE_2 && ceiling==RS_BASE_3) ||
+          (start==RS_BASE_3 && ceiling==RS_BASE_4) ||
+          (start==RS_BASE_4 && ceiling==RS_BASE_4+RS_SIZE_4)) ||
+        size>ceiling-start || marker!=((start==RS_BASE_3 || start==RS_BASE_0) ? 636u:124u) ||
+        size<marker+4 || (src!=FWL_SLOT_A+8192+start-RS_BASE_0 &&
+                          src!=FWL_SLOT_B+8192+start-RS_BASE_0)) {
+        code=FWL_BC_BAD_SIZE;goto dead;
+    }
+#endif
+    if (size == 0 || (size & 1u) || end > ceiling || end <= start) {
         code = FWL_BC_BAD_SIZE;
         goto dead;
     }
 
-    for (uint32_t addr = FWL_APP_BASE; addr < end; addr += FWL_PAGE_SIZE) {
+    for (uint32_t addr = start; addr < end; addr += FWL_PAGE_SIZE) {
         /* Feed the FWDGT (cmd register, reload key). Non-guest builds arm
          * the watchdog with a hard 3.0 s timeout (main.c gates
          * watchdog_init() on #ifndef GUEST_BUILD; watchdog.c sets the
@@ -562,7 +665,7 @@ RF static void fwl_ram_install(uint32_t src, uint32_t size)
             (volatile uint32_t *)(bank1 ? 0x40022054u : 0x40022014u);
         volatile uint32_t *keyr =
             (volatile uint32_t *)(bank1 ? 0x40022044u : 0x40022004u);
-        uint32_t off = addr - FWL_APP_BASE;
+        uint32_t off = addr - start;
         uint32_t t;
 
         if (*ctrl & (1u << 7)) {
@@ -606,11 +709,28 @@ RF static void fwl_ram_install(uint32_t src, uint32_t size)
                 break; /* rest of the page stays erased (0xFF) */
             }
             rf_w25q_read_raw(src + poff, page, FWL_CHUNK);
+#ifdef RESIDENT
+            if(start==RS_BASE_0 && !poff) {
+                for(unsigned j=0;j<4;j++) {
+                    initial_sp|=(uint32_t)page[j]<<(8*j);
+                    page[j]=255;
+                }
+            }
+            if (marker>=poff && marker-poff<FWL_CHUNK) {
+                for(unsigned j=0;j<4;j++) {
+                    buffered_commit|=(uint32_t)page[marker-poff+j]<<(8*j);
+                    page[marker-poff+j]=255;
+                }
+            }
+#endif
             for (uint32_t i = n; i < FWL_CHUNK; ++i) {
                 page[i] = 0xFFu;
             }
 
             for (uint32_t i = 0; i < FWL_CHUNK; i += 2u) {
+#ifdef RESIDENT
+                if((start==RS_BASE_0 && poff+i<4) || poff+i==marker || poff+i==marker+2) continue;
+#endif
                 uint16_t v = (uint16_t)page[i] | ((uint16_t)page[i + 1u] << 8);
                 t = 0x00FFFFFFu;
                 while ((*sts & 1u) && --t) {
@@ -639,8 +759,38 @@ RF static void fwl_ram_install(uint32_t src, uint32_t size)
                 }
             }
         }
+#ifdef PAIRED_APPS
+        if (local_switch) {
+            uint32_t width = ((addr + FWL_PAGE_SIZE - start) * 256u)
+                             / (end - start);
+            if (width > shown) rf_progress(shown, width);
+            shown = width;
+        }
+#endif
     }
 
+#ifdef RESIDENT
+    /* Publish the validity marker after page readback. For an explicit
+     * OpenScope update also leave MSP erased until the very last write.
+     * Its first page is in bank 0 even though the last is in bank 1. */
+    if(buffered_commit!=RS_COMMIT || (start==RS_BASE_0 && initial_sp!=RS_STACK))
+        {code=FWL_BC_VERIFY;goto dead;}
+    volatile uint32_t *control=(void*)(start==RS_BASE_0?0x40022010u:0x40022050u);
+    sts=(void*)(start==RS_BASE_0?0x4002200cu:0x4002204cu);
+    for(unsigned i=0;i<(start==RS_BASE_0?8u:4u);i+=2) {
+        uint32_t t=0xffffffu;
+        *sts=(1u<<5)|(1u<<2)|(1u<<4);
+        *control|=1;
+        if(i<4) *(volatile uint16_t*)(start+marker+i)=buffered_commit>>(8*i);
+        else *(volatile uint16_t*)(start+i-4)=initial_sp>>(8*(i-4));
+        while((*sts&1u)&&--t) {}
+        *control&=~1u;
+        if(!t || (*sts&0x14)) {code=FWL_BC_PROG_ERR;goto dead;}
+    }
+    if(*(volatile uint32_t*)(start+marker)!=RS_COMMIT ||
+       (start==RS_BASE_0 && *(volatile uint32_t*)start!=RS_STACK)) {code=FWL_BC_VERIFY;goto dead;}
+    __asm__ volatile("dsb");
+#endif
     rf_bc_write(2, FWL_BC_DONE | stall);
     *(volatile uint32_t *)0xE000ED0Cu = 0x05FA0004u; /* SYSRESETREQ */
     for (;;) {
@@ -654,6 +804,9 @@ dead:
      * 0x08007000 upward. */
     rf_bc_write(2, code | stall);
     rf_bc_write(5, *sts & 0xFFFFu);
+#ifdef RESIDENT
+    *(volatile uint32_t *)0xE000ED0Cu = 0x05FA0004u;
+#endif
     for (;;) {
         for (uint32_t b = 0; b < code; ++b) {
             R_GPIOB_CLR = 1u << 8;          /* backlight off */
@@ -694,8 +847,14 @@ const fwl_breadcrumb_t *fw_loader_breadcrumb_last(void)
  * every byte, vector shape), then the RAM installer. Shared by fwapply
  * (install what was just staged) and fwswap (install a cached image with
  * no transfer). Returns only on refusal. */
+#ifdef PAIRED_APPS
+#include "app_pair.h"
+#endif
 bool fw_loader_install_slot(uint8_t slot)
 {
+#ifdef RESIDENT
+    return false;
+#endif
     fwl_manifest_t m;
     uint32_t crc = 0xFFFFFFFFu;
     uint32_t data;
@@ -709,6 +868,17 @@ bool fw_loader_install_slot(uint8_t slot)
         return false;
     }
     data = fwl_slot_base(slot) + FWL_DATA_OFF;
+#if defined(PAIRED_APPS) && !defined(RESIDENT)
+    /* Normal service updates remain available. Cross-application installs
+     * need the fresh key edge and two-cache verification in app_switch. */
+    app_tag tag;
+    extern const app_tag running_app;
+    if (fwl_w25q_read(data+PAIR_DESCRIPTOR,(uint8_t*)&tag,sizeof tag) ||
+        (tag.magic==PAIR_MAGIC && tag.kind!=running_app.kind && !local_switch)) {
+        fwl_fail(FW_LOADER_ERR_NO_IMAGE);
+        return false;
+    }
+#endif
 
     for (uint32_t off = 0; off < m.size; off += FWL_CHUNK) {
         uint32_t n = m.size - off;
@@ -743,12 +913,20 @@ bool fw_loader_install_slot(uint8_t slot)
 #ifndef FW_LOADER_HOST_TEST
     extern void audio_shutdown(bool);
     audio_shutdown(false);
+#ifdef PAIRED_APPS
+    if (local_switch) install_screen();
+#endif
     fwl_ram_install(data, m.size);
     /* not reached */
 #endif
     return true;
 }
 
+#ifdef RESIDENT
+#include "resident.inc"
+#elif defined(PAIRED_APPS)
+#include "app_pair.inc"
+#endif
 bool fw_loader_apply(void)
 {
     if (fwl_state != FW_LOADER_STAGED) {
