@@ -39,9 +39,10 @@ module tb_sdr;
     initial begin #30000000 $fatal(1,"timeout"); end
     initial begin
         #200 csn=0; byteio(0,8'hd0);
-        for(k=1;k<5;k=k+1) byteio(k,0);
+        for(k=1;k<6;k=k+1) byteio(k,0);
         #20 csn=1; #100;
         if({rx[1],rx[2],rx[3],rx[4]}!==32'hc3d05101) $fatal(1,"signature");
+        if(rx[5]!==5) $fatal(1,"wide capability");
         tune(7,2); readbank(16); #5700000;
         for(k=0;k<5;k=k+1) begin
             readbank(516); seq={rx[6][6:0],rx[5],rx[4]};
@@ -57,6 +58,15 @@ module tb_sdr;
             for(m=0;m<127;m=m+1)
                 $display("IQ %d %d",$signed({rx[9+4*m],rx[8+4*m]}),$signed({rx[11+4*m],rx[10+4*m]}));
         end
+        tune(9,5);
+        for(k=0;k<2;k=k+1) begin
+            readbank(516);
+            if(rx[7]!==9 || rx[4]!==k) $fatal(1,"wide generation");
+            for(m=0;m<127;m=m+1)
+                $display("FM %d %d",$signed({rx[9+4*m],rx[8+4*m]}),$signed({rx[11+4*m],rx[10+4*m]}));
+        end
+        tune(10,1); readbank(516);
+        if(rx[7]!==10 || rx[4]!==0) $fatal(1,"legacy retune");
         $display("PASS sdr"); $finish;
     end
 endmodule

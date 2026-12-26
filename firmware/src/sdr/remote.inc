@@ -5,9 +5,10 @@ static struct {
     volatile unsigned state;
     radio_op op;
     unsigned value,bytes,epoch,first,hz,rate;
+    unsigned dial,quality,pi,volume,since;
     const char *error;
     uint8_t second[19200];
-    char status[760];
+    char status[940];
 } remote;
 
 static void complete(const char *error)
@@ -37,13 +38,21 @@ static void describe(uint32_t now)
     bool minute=time[3]!='-',hour=time[0]!='-',day=date[0]!='-';
     bool visible=minute||hour||day;
     if(!visible) age=0;
+    char fm_info[160]="";
+    if(page==FM) {
+        fm_state *f=&ram->fm;
+        snprintf(fm_info,sizeof fm_info,
+            "dial=%u wide=%u pilot=%u mr=%u level=%u seek=%u pcm=%u rds=%u pi=%04X ps=[%s]\r\n",
+            dial,radio_wide(),f->quality,f->mr,f->level,seek_left,audio_head,
+            f->groups,f->pi,f->confirmed==15?f->ps:"");
+    }
     snprintf(remote.status,sizeof remote.status,
         "OpenScope SDR v1\r\nBuild: " __DATE__ " " __TIME__ "\r\n"
         "online=%u center=%u epoch=%u blocks=%u gaps=%u drops=%u underruns=%u pixels=%lu\r\n"
         "keys=%lu view=%u carrier=%u aligned=%u frames=%u score=%u verified=%u kept=%u run=%u ranks=%u profiles=%u queue=%u slice_us=%u\r\n"
         "estimated=%u age=%u time=%s date=%s summer=%d offset_mHz=%d minute=%u hour=%u day=%u\r\n"
         "freq=%u span=%u range=%u clip=%u volume=%u filter=%u cursor=%u zoom=%u done=%u snap=%u usable=%u window=%u clip_n=%lu unstable=%u\r\n"
-        "cache:  A=%lu/%08lX B=%lu/%08lX\r\n",
+        "%scache:  A=%lu/%08lX B=%lu/%08lX\r\n",
         online,center,(unsigned)applied,produced,loss,dropped,starved,(unsigned long)lcd_stat_px,
         (unsigned long)key_scans,page,s?s->carrier:0,s?s->aligned:0,s?s->frames:0,
         s?(unsigned)s->quality:0,d->verified,
@@ -52,8 +61,19 @@ static void describe(uint32_t now)
         minute?d->confidence[0]:0,hour?d->confidence[1]:0,day?d->confidence[2]:0,
         frequency,spans[span],range,clipped,volume,filter,cursor,zoom,done,snap,
         s?s->usable:0,s?s->window:0,(unsigned long)clip_count,s?s->unstable:0,
-        (unsigned long)fw_loader_slot_size(0),(unsigned long)fw_loader_slot_crc(0),
+        fm_info,(unsigned long)fw_loader_slot_size(0),(unsigned long)fw_loader_slot_crc(0),
         (unsigned long)fw_loader_slot_size(1),(unsigned long)fw_loader_slot_crc(1));
+}
+
+static SDR_HOT void copy_audio(unsigned pos)
+{
+    // Bounded copy on the DSP task. Preserve little-endian wire order
+    // without unaligned halfword stores or a slow-flash library call.
+    for(unsigned i=0;i<FM_CHUNK;i++) {
+        uint16_t x=ram->audio[(pos+i)&(FM_RING-1)];
+        ram->snapshot[2*i]=x;
+        ram->snapshot[2*i+1]=x>>8;
+    }
 }
 
 static void service_remote(uint32_t now,uint16_t held_keys)
@@ -70,7 +90,26 @@ static void service_remote(uint32_t now,uint16_t held_keys)
     remote.bytes=remote.first=remote.rate=0;
     remote.epoch=generation;
     remote.hz=center;
-    if(op==R_SCREEN) {
+    if(op==R_AUDIO) {
+        // Pull one 50 ms packet. A short last USB transfer (5000 % 64)
+        // flushes Windows CDC without the snapshot status workaround.
+        // Leave the request pending while the DSP fills the producer ring.
+        if(page!=FM || !online || !radio_wide()) {complete("FM only");return;}
+        if(seek_left) {complete("seeking");return;}
+        if(audio_head-audio_tail<FM_CHUNK) {
+            if(xTaskGetTickCount()-remote.since>500) complete("audio timeout");
+            return;
+        }
+        remote.epoch=audio_run;
+        remote.first=audio_tail;
+        remote.rate=FM_AUDIO;
+        remote.dial=dial; remote.volume=volume;
+        remote.quality=ram->fm.quality; remote.pi=ram->fm.pi;
+        unsigned pos=audio_tail&(FM_RING-1);
+        copy_audio(pos);
+        audio_tail+=FM_CHUNK;
+        remote.bytes=FM_CHUNK*2;
+    } else if(op==R_SCREEN) {
         const uint8_t *p=lcd_shadow_bits();
         memcpy(ram->snapshot,p,19200);
         memcpy(remote.second,p+19200,19200);
@@ -96,7 +135,8 @@ static void service_remote(uint32_t now,uint16_t held_keys)
 #endif
         case R_IQ:
             if(!center || page==SCAN || applied!=generation) {complete("tune first");return;}
-            remote.rate=IQ_RATE;
+            if(seek_left) {complete("seeking");return;}
+            remote.rate=page==FM?FM_RATE:IQ_RATE;
             started=now;
             remote.state=SAMPLING;
             return;
@@ -166,13 +206,19 @@ static void service_remote(uint32_t now,uint16_t held_keys)
             memcpy(ram->snapshot,ram->plot.rows[(ram->plot.row+55)%56],320);
             remote.bytes=320; remote.rate=spans[span];
             break;
-        case R_HOME: case R_SPECTRUM: case R_AM: case R_CLOCK: case R_SCAN: case R_SETTINGS: {
-            unsigned dest=op==R_HOME?HOME:op==R_CLOCK?CLOCK:op==R_SCAN?SCAN:
+        case R_DIAL: case R_SEEK:
+            if(page!=FM || !radio_wide()) {complete("FM only");return;}
+            if(op==R_SEEK) seek_toggle();
+            else {dial=n; seek_left=0; tune_fm();}
+            break;
+        case R_FM: case R_HOME: case R_SPECTRUM: case R_AM: case R_CLOCK: case R_SCAN: case R_SETTINGS: {
+            if(op==R_FM && !radio_wide()) {complete("update SDR FPGA");return;}
+            unsigned dest=op==R_FM?FM:op==R_HOME?HOME:op==R_CLOCK?CLOCK:op==R_SCAN?SCAN:
                           op==R_AM?AM:op==R_SETTINGS?SETTINGS:SPECTRUM;
             if(dest==CLOCK && page==CLOCK) break; /* keep the running session */
             from_scan=done=false;
             if(dest==SCAN){cursor=frequency;zoom=0;}
-            if(dest!=HOME) selection=dest-1;
+            for(unsigned i=0;i<7;i++) if(menu[i]==dest) selection=i;
             view(dest);
             break;
         }
@@ -215,17 +261,26 @@ static SDR_HOT uint32_t checksum(uint32_t crc,const uint8_t *p,unsigned n)
 
 static void reply(const char *line)
 {
+    remote.since=xTaskGetTickCount();
     remote.op=parse_request(line,&remote.value);
     __DMB();
     remote.state=REQUESTED;
     while(remote.state!=READY) vTaskDelay(1);
     __DMB();
-    char header[128];
+    char header[160];
     if(remote.error) {
         int n=snprintf(header,sizeof header,"ERR %s\r\n",remote.error);
         usb_debug_raw_write((uint8_t*)header,n);
     } else if(!remote.bytes) {
-        usb_debug_raw_write((uint8_t*)remote.status,strlen(remote.status));
+        // Windows CDC may wait indefinitely after an exact multiple of
+        // 64 bytes. Insert a space before the final CRLF, preserving framing.
+        unsigned len=strlen(remote.status);
+        if(len && !(len%64)) {
+            remote.status[len-2]=' ';
+            remote.status[len-1]='\r';
+            remote.status[len++]='\n';
+        }
+        usb_debug_raw_write((uint8_t*)remote.status,len);
     } else {
         unsigned n=remote.bytes, first=n>19200?19200:n;
         const uint8_t *table=(const uint8_t*)lcd_sdr_palette();
@@ -233,9 +288,16 @@ static void reply(const char *line)
         uint32_t crc=screen?checksum(~0u,table,32):~0u;
         crc=checksum(crc,ram->snapshot,first);
         if(n>first) crc=checksum(crc,remote.second,n-first);
-        int k=snprintf(header,sizeof header,"DATA %u %08lX epoch=%u hz=%u rate=%u first=%u\r\n",
+        int k=0;
+        if(remote.op!=R_AUDIO) k=snprintf(header,sizeof header,"DATA %u %08lX epoch=%u hz=%u rate=%u first=%u\r\n",
                        n+(screen?32:0),(unsigned long)~crc,remote.epoch,remote.hz,
                        remote.rate,remote.first);
+        if(remote.op==R_AUDIO) {
+            k=snprintf(header,sizeof header,
+                "DATA %u %08lX epoch=%u rate=%u first=%u dial=%u pilot=%u pi=%04X volume=%u\r\n",
+                n,(unsigned long)~crc,remote.epoch,remote.rate,remote.first,
+                remote.dial,remote.quality,remote.pi,remote.volume);
+        }
         if(usb_debug_raw_write((uint8_t*)header,k) &&
            (!screen || usb_debug_raw_write(table,32)) &&
            usb_debug_raw_write(ram->snapshot,first) && n>first)

@@ -1,6 +1,8 @@
 // Standalone CH1 receiver. Same physical ADC and CS workaround as cap3_top.
 // SPI mode 3, high byte first on commands. D0 identity, D1 tune (step32,
 // generation8, mode8), D2 pop. Mode 0 stops, 1 receives, 2 tests the FIFO.
+// Mode 5 selects 250 kIQ/s for FM. D0 byte 5 advertises the wide mode
+// while retaining the legacy five-byte identity for rolling upgrades.
 // PC0 low means a whole bank exists. Only a complete D2 releases a bank.
 `default_nettype none
 module sdr_top(input wire sclk,si,csn,osc,ior1b,iob7b,
@@ -336,13 +338,15 @@ module sdr_top(input wire sclk,si,csn,osc,ior1b,iob7b,
         realpart<=product;
     end
     reg [6:0] div=0;
-    wire latch=adc_q && div==124;
+    // Both rates divide the same 12.5 MHz sample clock. Mode changes
+    // restart the decimator and discard the first seven outputs below.
+    wire latch=adc_q && div==(cfg[2] ? 7'd49 : 7'd124);
     always @(posedge osc) if(change || !cfg[1:0]) div<=0;
         else if(adc_q) div<=latch ? 7'd0 : div+1'b1;
     wire [15:0] iv,qv;
     wire valid;
-    sdr_cic i_filter(osc,adc_q,latch,realpart,iv,valid);
-    sdr_cic q_filter(osc,adc_q,latch,product,qv,);
+    sdr_cic i_filter(osc,adc_q,latch,cfg[2],realpart,iv,valid);
+    sdr_cic q_filter(osc,adc_q,latch,cfg[2],product,qv,);
     // Four 512-byte banks. Toggle ownership independently. A producer
     // facing an occupied bank drops a WHOLE block and advances its sequence.
     reg [3:0] pub=0, taken=0, t1=0,t2=0;
@@ -401,16 +405,16 @@ module sdr_top(input wire sclk,si,csn,osc,ior1b,iob7b,
         if(pick[12:3]==1) tx<=8'hc3;
         else if(pick[12:3]==2) tx<=op;
         else if(pick[12:3]==3) tx<=op==8'hd0 ? 8'h51 : ready ? 8'hd4 : 0;
-        else if(op==8'hd0) tx<=8'h01;
+        else if(op==8'hd0) tx<=pick[12:3]==5 ? 8'h05 : 8'h01;
         else tx<=rd[pick[4:3]*8+:8];
         outbit<=tx[~nextbit[2:0]];
     end
     assign so=csn ? 1'b1 : outbit;
 endmodule
 
-// Three 35-bit modular accumulators, gain 125^3. Compute differences
-// bit-serially at the reduced rate, leaving 215 clocks of slack.
-module sdr_cic(input wire clk,en,latch,input wire signed [13:0] value,
+// Three 35-bit modular accumulators, gain R^3. Compute differences
+// bit-serially at the reduced rate, leaving at least 65 clocks of slack.
+module sdr_cic(input wire clk,en,latch,wide,input wire signed [13:0] value,
                output wire [15:0] result,output reg valid);
     reg [34:0] a=0,b=0,c=0,s=0,d0=0,d1=0,d2=0,z=0;
     reg [5:0] left=0;
@@ -431,6 +435,7 @@ module sdr_cic(input wire clk,en,latch,input wire signed [13:0] value,
         end
     end
     // 128*31*125^3 / 2^18 < 32768, even at full scale.
-    assign result=z[33:18]+z[17];
+    // 128*31*50^3 / 2^14 < 32768. Retain four more bits on FM.
+    assign result=wide ? z[29:14]+z[13] : z[33:18]+z[17];
 endmodule
 `default_nettype wire

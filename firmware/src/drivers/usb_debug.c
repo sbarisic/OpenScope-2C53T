@@ -149,13 +149,34 @@ void usb_delay_us(uint32_t us)
  * USB Interrupt Handler
  * ═══════════════════════════════════════════════════════════════════ */
 
+#if defined(SDR_GUEST) && defined(CDC_COMPLETION_WAKE)
+// Exactly one raw writer. Like the CH1 streamer, refill EPT1 immediately
+// after the vendor IRQ clears TXTC. The HAL copies each accepted chunk
+// into PMA, so the caller may reuse RAM after the last successful push.
+static const uint8_t *radio_src;
+static volatile uint32_t radio_left;
+static void radio_refill(void)
+{
+    uint32_t n=radio_left;
+    if(n>64) n=64;
+    if(n && stream_usb_push((uint8_t*)radio_src,n)) {
+        radio_src+=n;
+        radio_left-=n;
+    }
+}
+#endif
+
 void USBFS_L_CAN1_RX0_IRQHandler(void)
 {
     usbd_irq_handler(&usb_core_dev);
 #ifdef CH1_STREAM
     /* Pump after the vendor handler has acknowledged both directions
      * of EPT1. Never clear TXTC/RXTC manually here (usb_ept_flags.h). */
+#if defined(SDR_GUEST) && defined(CDC_COMPLETION_WAKE)
+    radio_refill();
+#else
     stream_usb_irq();
+#endif
 #endif
 #ifdef CDC_COMPLETION_WAKE
     if (cdc_wait && usb_core_dev.class_handler) {
@@ -356,6 +377,11 @@ bool stream_usb_push(uint8_t *p,uint16_t n)
 
 void usb_debug_raw_attach(void)
 {
+#if defined(SDR_GUEST) && defined(CDC_COMPLETION_WAKE)
+    // The standalone receiver uses its own console task. Reuse the CDC
+    // completion notification (USB priority 6) for this sole bulk writer.
+    cdc_task=xTaskGetCurrentTaskHandle();
+#endif
     usbd_disconnect(&usb_core_dev);
     usb_delay_ms(50);
     usbd_connect(&usb_core_dev);
@@ -368,6 +394,26 @@ uint16_t usb_debug_raw_read(uint8_t *buf)
 
 bool usb_debug_raw_write(const uint8_t *data, uint32_t len)
 {
+#if defined(SDR_GUEST) && defined(CDC_COMPLETION_WAKE)
+    if(len>=256 && stream_usb_online()) {
+        taskENTER_CRITICAL();
+        radio_src=data;
+        radio_left=len;
+        radio_refill();
+        taskEXIT_CRITICAL();
+        TickType_t start=xTaskGetTickCount();
+        while(radio_left) {
+            vTaskDelay(1);
+            if(!stream_usb_online() || xTaskGetTickCount()-start>1000) {
+                taskENTER_CRITICAL();
+                radio_left=0;
+                taskEXIT_CRITICAL();
+                return false;
+            }
+        }
+        return true;
+    }
+#endif
     while (len > 0) {
         uint16_t chunk = (len > USBD_CDC_IN_MAXPACKET_SIZE) ?
                          USBD_CDC_IN_MAXPACKET_SIZE : (uint16_t)len;
@@ -382,7 +428,13 @@ bool usb_debug_raw_write(const uint8_t *data, uint32_t len)
             /* The radio console runs under FreeRTOS. Spinning here can
              * starve spectrum processing during a 600-packet screenshot. */
             if(++polls > pdMS_TO_TICKS(1000)) return false;
+#ifdef CDC_COMPLETION_WAKE
+            // One 64-byte packet per tick caps throughput below the 100 kB/s
+            // mono stream. Check the completion flag again after each wake.
+            cdc_wait_for(pcdc,CDC_WAIT_IN,1);
+#else
             vTaskDelay(1);
+#endif
 #else
             if (++polls > USB_RAW_TIMEOUT_POLLS) return false;
             wdt_counter_reload();

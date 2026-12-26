@@ -1,14 +1,19 @@
 // Private SPI3 adapter for sdr_top.v. Only the acquisition task owns CS.
 // Keep the mode-3 edges, byte order and DMA body used by stream_hw_read.
 #include "receiver.h"
+static bool wide_capable;
+bool radio_wide(void) {return wide_capable;}
 bool radio_configure(unsigned range)
 {
     for(unsigned n=0;n<2;n++) {
-        uint8_t m[5];
+        // D0 byte 5 was 01 on the 100 kIQ/s receiver. Require the new
+        // capability before requesting mode 5, even after an FPGA rollback.
+        uint8_t m[6];
         SPI3_CS_ASSERT();
-        for(unsigned i=0;i<5;i++) m[i]=spi3_xfer(i?0:0xd0);
+        for(unsigned i=0;i<6;i++) m[i]=spi3_xfer(i?0:0xd0);
         SPI3_CS_DEASSERT();
         if(m[1]!=0xc3 || m[2]!=0xd0 || m[3]!=0x51 || m[4]!=1) return false;
+        wide_capable=m[5]==FM_MODE;
     }
     zero_stream=true;
     zero_range[0]=range;
@@ -19,7 +24,7 @@ bool radio_configure(unsigned range)
 }
 bool radio_tune(unsigned hz,unsigned generation,unsigned mode)
 {
-    if(hz>6250000 || mode>2) return false;
+    if(hz>6250000 || (mode>2 && !(mode==FM_MODE && wide_capable))) return false;
     uint32_t err=fpga.spi3_hw_timeouts;
     uint32_t step=(((uint64_t)hz<<32)+6250000)/12500000;
     SPI3_CS_ASSERT();

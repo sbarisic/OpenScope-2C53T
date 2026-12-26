@@ -2,7 +2,7 @@
 
 For the two resident applications, see [resident layout and service](resident.md). The cache installation and switching instructions below apply only to legacy paired guests.
 
-The receiver runs on the handheld. CH1 feeds a dedicated FPGA downconverter. The MCU handles the spectrum, waterfall, AM audio and ALS162 time decoder. The PC can query receiver status over USB. There is one tuner, so leaving the clock stops time-signal reception.
+The receiver runs on the handheld. CH1 feeds a dedicated FPGA downconverter. The MCU handles the spectrum, waterfall, AM and FM audio and ALS162 time decoder. The PC can query receiver status over USB. There is one tuner, so leaving the clock stops time-signal reception.
 
 | Band Scan | ALS162 second lock |
 | --- | --- |
@@ -14,17 +14,18 @@ These are USB screenshots of the handheld. The screenshot palette approximates t
 
 For a resident installation follow the [resident switching guide](resident.md). The following flash progress bar applies only to a legacy pair. Open **MENU → SDR** in a legacy paired instrument build. Remove all leads and the antenna before switching applications. Keep power connected. Release OK and press it again to confirm within 30 seconds. MENU cancels. The bar advances after each group of flash pages passes readback. A switch rewrites internal flash and reboots the device. Use **OpenScope** on the Radio menu to go back.
 
-Once Radio reports **CH1 AC / 100 kIQ/s**, connect a passive receiving antenna to CH1. The input is AC coupled. Arrow keys move the highlight, OK opens a view and MENU goes back.
+Once Radio reports **CH1 / AC coupled**, connect a passive receiving antenna to CH1. The input is AC coupled. Arrow keys move the highlight, OK opens a view and MENU goes back.
 
 | View | Controls |
 | --- | --- |
 | Spectrum and waterfall | Left/right tune. OK cycles 1, 10, 100, 1,000, 9,000, 10,000 and 100,000 Hz steps. Up/down choose 50, 10 or 2 kHz span. PRM opens AM. |
 | AM Radio | Left/right tune, OK changes step, up/down change volume, PRM cycles narrow, medium and wide filters. Zero volume mutes. |
+| FM Radio | Left/right tune the nominal 87.50–108.00 MHz dial. OK cycles 100, 50 and 10 kHz steps. Up/down adjust volume. PRM seeks the next stereo pilot. Press PRM again to cancel. |
 | Band Scan | Left/right move the cursor. Up/down zoom and rescan around the cursor. SELECT repeats the scan. OK opens the selected frequency in Spectrum. MENU returns to the survey. |
 | ALS162 Clock | Tunes 162 kHz independently of the previous station. Leave this view open for several minutes to collect frames. |
 | Settings | Left/right adjust the CH1 hardware range. OK toggles peak snapping. Lost blocks and audio misses are cumulative. |
 
-The initial tuning ceiling is 6.25 MHz. This is the digital Nyquist limit. The analog passband still needs measurement. Strong signals outside the band can alias. Levels are relative. A sweep combines successive windows, so a short burst can be missed. The scan currently takes one transform per window. The 4,096 buckets cover the entire range even when zoomed, so high zoom exposes empty columns. Peak snapping selects the strongest nearby bin and can select noise. Increasing the ADC rate and qualifying reception up to 31.25 MHz are future work.
+The baseband tuning ceiling is 6.25 MHz. This is the digital Nyquist limit. The analog passband still needs measurement. Strong signals outside the band can alias. Levels are relative. A sweep combines successive windows, so a short burst can be missed. The scan currently takes one transform per window. The 4,096 buckets cover the entire range even when zoomed, so high zoom exposes empty columns. Peak snapping selects the strongest nearby bin and can select noise. Increasing the ADC rate and qualifying reception up to 31.25 MHz are future work.
 
 ## Reading the clock
 
@@ -69,9 +70,34 @@ python3 scripts/cdc_flash.py firmware/build-sdr/firmware.bin --stream-serial SER
 
 Do not attempt a second switch if either cache fails verification. If the receiver cannot return, hold MENU through a recessed RESET with USB connected. Keep MENU pressed for several more seconds until Firmware Upgrade appears. Use the factory IAP procedure with a known-good **guest** instrument image. Re-stage a matching pair before switching again.
 
+## Broadcast FM
+
+![FM Radio tuned to 105.40 MHz with a stereo pilot and RDS PI C023](../screenshots/sdr-fm.png)
+
+Open **Radio → FM Radio**. The first dial setting is 105.40 MHz (5,400 kHz alias). Tune manually for mono stations. Seek tests the 100 kHz grid for a persistent 19 kHz pilot and mutes audio during the search. If no pilot qualifies in one sweep the previous dial setting returns. FM audio goes to the PC only. The handheld piezo stays silent. The stereo pilot indicates reception, and playback is mono.
+
+The dial folds a nominal frequency around multiples of 12.5 MHz. For example, 92.90, 94.60, 105.40 and 107.10 MHz all select the same samples. The analog input attenuates VHF, and strong signals can overlap. Near 0 or 6.25 MHz the two sidebands can fold onto one another. The receiver flags these edges. A pilot identifies stereo modulation, not a particular broadcaster. The RDS decoder looks for repeated programme identification (PI) and an eight-character ASCII service name (PS). Weak or disturbed reception can leave either field blank.
+
+Update the resident **sdr** FPGA component first and **radio** second, using a complete matching set for each step. The sixth D0 byte advertises wide mode. The original D0 prefix and modes remain compatible with earlier Radio builds. With a legacy FPGA the FM screen prompts for an update.
+
+### Windows listening
+
+Close other serial clients and open the handheld Radio menu. Run from the repository root with the receiver's USB serial number.
+
+```powershell
+python -m pip install pyserial numpy scipy sounddevice
+python scripts/fm_radio.py --serial SERIAL
+```
+
+The player selects FM if needed and follows handheld tuning. The PC slider adjusts local gain independently of the handheld volume. A handheld volume of zero sends silence. Close the window to release the port. The receiver stays tuned.
+
+Each `sdr audio` request pulls 2,500 little-endian signed 16-bit mono samples at 50 kHz. A DATA header gives the CRC, audio epoch, first sample index, dial in kHz, pilot score, PI and receiver volume. The 5,000-byte body terminates in a short packet. No status flush is needed. The 8,192-sample rolling buffer discards the oldest samples if the reader falls behind. A new epoch clears PC filter history. The player rejects the pilot and converts audio to 48 kHz with a continuous 24/25 polyphase filter. It buffers three packets before playback.
+
 ## Receiver data path
 
 CH1 → 12.5 MS/s ADC → 32-bit NCO and quadrature mixer → third-order CIC ÷125 → 100,000 signed I/Q pairs/s → SPI3 → MCU.
+
+FM alone uses D1 mode 5, CIC ÷50 and 250,000 signed I/Q pairs/s. The phase difference between consecutive pairs feeds the pilot detector, differential biphase RDS decoder and mono path. The mono path applies 50 µs de-emphasis, three moving-average stages, 5:1 decimation and DC removal before USB delivery. FM borrows the inactive display and clock storage for a 95-block input queue and the audio ring.
 
 The FPGA uses four 512-byte banks. Each starts with a little-endian 32-bit tag (generation in bits 31–24, clipping in bit 23, sequence in bits 22–0), followed by 127 little-endian signed 16-bit I,Q pairs. D0 identifies the receiver, D1 tunes and D2 reads a complete bank. Old generations are discarded. A gap resets DSP history. The clock branch decimates to 400 complex samples/s and the AM branch produces 8 kHz mono. The 2,048-point FFT uses the central half of the spectrum for display.
 
@@ -93,34 +119,40 @@ python scripts/sdr.py --serial SERIAL --seconds 12 -o clock.trace trace
 python scripts/sdr.py --serial SERIAL baseband -o clock.f32
 ```
 
-Send one ASCII command per line, prefixed with `sdr `. The utility supplies that prefix. Replies are a status ending in the cache line, an ERR line or a DATA header followed by binary bytes. Status reports the requested center and the epoch applied by the producer. Poll until the new epoch is active and blocks are advancing after tuning. Screenshots show the last rendered display with a 16-color approximation. The physical display uses RGB565. The cumulative `pixels` counter measures pixels submitted to the LCD and wraps at 32 bits. The Radio menu draws all six tiles on entry and updates only the two affected tiles on selection. A stable menu should keep the same pixel count even while USB status is polled.
+Send one ASCII command per line, prefixed with `sdr `. The utility supplies that prefix. Replies are a status ending in the cache line, an ERR line or a DATA header followed by binary bytes. Status reports the requested center and the epoch applied by the producer. Poll until the new epoch is active and blocks are advancing after tuning. Screenshots show the last rendered display with a 16-color approximation. The physical display uses RGB565. The cumulative `pixels` counter measures pixels submitted to the LCD and wraps at 32 bits. The Radio menu draws all seven tiles on entry and updates only the two affected tiles on selection. A stable menu should keep the same pixel count even while USB status is polled.
 
 | Command | Values or result |
 | --- | --- |
-| `view` | home, spectrum, am, scan, clock, settings |
+| `view` | home, spectrum, am, fm, scan, clock, settings |
+| `audio` | FM only. One 50 ms packet for the live player. |
+| `dial`, `seek` | FM only. Set dial in kHz (87500–108000) or toggle seek. `center` is the actual digital tune in Hz. `pilot` scores 0–8 with lock at 5. `mr` measures pilot deviation in milliradians per sample, `pcm` counts audio samples generated in the current run, `pi` and `ps` report RDS. |
 | `status` | Tuning, transfer counters, key scans, receiver lock, time, cache IDs. Ignore zero time if both estimated and verified are zero. |
 | `tune`, `span` | 1–6,249,999 Hz in Spectrum or AM. Spectrum span 50000, 10000 or 2000 Hz. |
 | `range`, `volume`, `filter` | 0–9, 0–10, 0–2 respectively |
 | `cursor`, `zoom`, `snap`, `pick` | Frequency in the scan, zoom 0–7, snap 0 or 1, select from completed scan |
 | `screen` | 16 RGB565 little-endian colors then 320×240 packed indices, left pixel in high nibble |
 | `bins` | 320 relative levels from the latest Spectrum row. The rate field gives span in Hz. |
-| `iq` | 32 consecutive banks without tags, 4,064 complex pairs, signed little-endian int16 at 100 kS/s |
+| `iq` | 32 consecutive banks without tags, 4,064 complex pairs, signed little-endian int16 at 100 kS/s or 250 kS/s on FM |
 | `history` | Clock only. Same prefix as `symbols` plus 15 pairs of little-endian u32 values giving the boundary tick (ms) and sequence identifier for each row. 3,736 bytes total. |
 | `profile` | Clock only. Schedule a full 16-row search for timing. Empty rows count as zero. Results are discarded. A real frame preempts a pending benchmark. |
 | `symbols` | Clock only. Four little-endian u32 values give the epoch, total completed frames, stored rows and tick in ms. Then 15 rows of 60 float32 soft decisions, oldest first, zero-padded. Excludes the row in progress. |
 | `baseband` | Latest four seconds in Clock, 1,600 complex pairs of little-endian float32 at 400 S/s |
 
-A DATA header gives byte count, hexadecimal CRC-32, epoch, center in Hz, rate and first sequence (for raw I/Q). The client follows a bulk request with a status query to flush full USB packets and verifies the length and CRC. Snapshot memory is separate from the live input ring. A retune or gap invalidates an in-progress raw capture. There is no continuous USB subscription or Windows GUI in this version.
+A DATA header gives byte count, hexadecimal CRC-32, epoch, center in Hz, rate and first sequence (for raw I/Q). The client follows a snapshot request with a status query to flush full USB packets and verifies the length and CRC. Snapshot memory is separate from the live input ring. A retune or gap invalidates an in-progress raw capture. There is no continuous USB subscription or Windows GUI in this version.
 
 To investigate a wrong estimate without waiting for it to repeat, save the recent symbol rows with `python scripts/sdr.py --serial SERIAL -o rows.bin history` while the clock is still open. Replay with `python scripts/test_sdr.py --symbols rows.bin` on a host with a C compiler. A value of -1 indicates an unresolved field. Replay starts a new group when the sequence identifier changes or the interval is outside 58–62 seconds. Older `symbols` dumps cannot signal such breaks and assume consecutive minutes.
 
-The counter `frames` counts all completed rows in the current Clock session, `kept` counts the last 15 stored rows and `window` counts consecutive rows used in ranking (up to 16 including the row being committed). Losing synchronization clears only the working sequence. Leaving Clock, restarting or reconfiguring the receiver starts a new session. The status includes the sequence ID (`run`), completed searches (`ranks`), diagnostic searches (`profiles`), peak queue occupancy (`queue`, capacity 31 blocks) and longest observed search step (`slice_us`, including preemption). The replay starts with empty history and cannot certify a complete frame because the snapshot omits marker continuity.
+FM uses 95 queued banks and reports the peak per-bank processing time in `slice_us`. In Clock the counter `frames` counts all completed rows in the current Clock session, `kept` counts the last 15 stored rows and `window` counts consecutive rows used in ranking (up to 16 including the row being committed). Losing synchronization clears only the working sequence. Leaving Clock, restarting or reconfiguring the receiver starts a new session. The status includes the sequence ID (`run`), completed searches (`ranks`), diagnostic searches (`profiles`), peak queue occupancy (`queue`, capacity 31 blocks) and longest observed search step (`slice_us`, including preemption). The replay starts with empty history and cannot certify a complete frame because the snapshot omits marker continuity.
 
 ### ALS162 trace format
 
 Each saved record starts with the little-endian length and CRC32 of the payload (two u32). The payload is 3908 bytes. The first 13 u32 fields are epoch, first sample index, tick, frames, rejected frames, parity errors, window length, usable bits, instability, signed drift and three field evidence ticks. Four float32 values follow for the best and runner-up sync scores and the minute and hour margins. The next 60 float32 values hold soft symbols from the preceding row. The last 3600 bytes contain 400 complex samples, each two float32 values and one flag byte. Bit 0 marks clipping and bit 1 marks missing or settling input. Use `scripts/sdr.py:trace_samples` to validate the CRC and skip overlaps. Keep missing intervals and epoch changes separate.
 
 ## Hardware checks
+
+[Listen to the isolated pilot and inspect the six tuning intervals](../validation/fm/README.md).
+
+The FM bench run used CH1 with a passive cable. At the 105.40 MHz dial setting the 5.400 MHz alias produced a stereo pilot and PI C023. The receiver delivered 150 consecutive CRC-checked 50 ms audio packets with no missing samples. The receiver counters stayed at zero gaps and drops through screenshot readback. Separate checks covered mute, seek from 105.30 MHz and switching between Clock (100 kIQ/s) and FM (250 kIQ/s). The PS name has passed a synthetic test only.
 
 The standalone receiver passed both startup ramp banks, a live 162 kHz carrier and second-position lock, and screenshot, spectrum, I/Q and baseband readback. Short bench checks covered 50/10/2 kHz spans, the full sweep, cursor zoom, peak selection and AM playback counters. Check intelligibility on a known AM station separately. A weak signal can take several minutes to resolve. A locked second marker by itself does not verify the date or minute.
 

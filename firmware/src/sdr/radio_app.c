@@ -28,9 +28,10 @@
 #include <math.h>
 
 _Static_assert(sizeof(radio_storage)<=SHMEM_POOL_SIZE,"SDR exceeds shared arena");
-enum {HOME, SPECTRUM, AM, SCAN, CLOCK, SETTINGS, RETURN, REFUSED};
+enum {HOME, SPECTRUM, AM, SCAN, CLOCK, SETTINGS, RETURN, REFUSED, FM};
+static const unsigned menu[]={SPECTRUM,AM,SCAN,CLOCK,FM,SETTINGS,RETURN};
 static const char *const names[]={"Radio","Spectrum","AM Radio","Band Scan",
-    "ALS162 Clock","Settings","OpenScope","Switch refused"};
+    "ALS162 Clock","Settings","OpenScope","Switch refused","FM Radio"};
 static const unsigned spans[]={50000,10000,2000},steps[]={1,10,100,1000,9000,10000,100000};
 static radio_storage *ram;
 static QueueHandle_t buttons;
@@ -42,6 +43,9 @@ static unsigned peak_step;
 static volatile bool sound,online,failed,parked,priming;
 static volatile uint32_t request,applied;
 static unsigned page,selection,frequency=162000,span,step=3,range=2,volume=4,filter=1;
+static unsigned dial=105400,fm_step,seek_left,seek_start;
+static const unsigned fm_steps[]={100,50,10};
+static unsigned audio_head,audio_tail,audio_run;
 static unsigned cursor=162000,zoom,scan_left,scan_right,center;
 static bool snap=true,done,from_scan,redraw,clipped;
 static unsigned expect,loss,generation,fft_count,divider,hold_start;
@@ -93,10 +97,8 @@ static void mute(void)
     pin=pout=0;
     memset(&am,0,sizeof am);
 }
-static void audio_pair(radio_iq x)
+static SDR_HOT void audio_push(int16_t v)
 {
-    int16_t v;
-    if(!volume || !demod(&am,x,filter,volume,&v)) return;
     unsigned next=(pin+1)&1023;
     if(next==pout) return;
     ram->pcm[pin]=v; __DMB(); pin=next;
@@ -121,6 +123,16 @@ static bool ramp(void)
     }
     return radio_tune(0,0,0) && test==2;
 }
+static inline unsigned advance(unsigned pos)
+{
+    return pos+1==(page==FM?96u:32u)?0:pos+1;
+}
+
+static inline radio_block *bank(unsigned pos)
+{
+    return pos<32?&ram->banks[pos]:&ram->extra[pos-32];
+}
+
 static SDR_HOT void capture(void *unused)
 {
     radio_block trash;
@@ -143,18 +155,19 @@ static SDR_HOT void capture(void *unused)
                 if(!radio_configure(scale)) {failed=true;online=false;continue;}
                 active_range=scale;
             }
-            if(!radio_tune(hz,seq,run)) {failed=true;online=false;continue;}
+            if(!radio_tune(hz,seq,run && page==FM ? FM_MODE : run)) {failed=true;online=false;continue;}
             applied=seq;
             parked=!run;
         }
         if(parked) {vTaskDelay(1);continue;}
-        unsigned next=(wr+1)&31;
+        unsigned next=advance(wr);
         bool full=next==rd;
-        radio_block *b=full?&trash:&ram->banks[wr];
+        radio_block *b=full?&trash:bank(wr);
         if(!radio_read(b)) {vTaskDelay(1);continue;}
         if((b->tag>>24)!=(applied&255)) continue;
         produced++;
-        unsigned queued=full ? 31u : (next-rd)&31u;
+        unsigned size=page==FM?96:32;
+        unsigned queued=full ? size-1 : (next>=rd?next-rd:size+next-rd);
         if(queued>peak_queue) peak_queue=queued;
         if(full) dropped++;
         else {__DMB();wr=next;}
@@ -169,6 +182,10 @@ static void restart_dsp(void)
     memset(delay,0,sizeof delay);
     clock_samples=recent_count=recent_pos=sample_seq=clip_count=sample_flags=0;
     settling=3;
+    if(page==FM) {
+        fm_reset(&ram->fm);
+        audio_head=audio_tail=0; ++audio_run;
+    }
     ++trace_epoch;
     mute();
 }
@@ -176,9 +193,29 @@ static void tune(unsigned hz)
 {
     restart_dsp(); clipped=false;
     taskENTER_CRITICAL();
-    rd=wr; peak_queue=peak_step=0; center=hz; generation=++request;
+    rd=wr=0; peak_queue=peak_step=0; center=hz; generation=++request;
     taskEXIT_CRITICAL();
     expect=0;
+}
+
+static void tune_fm(void)
+{
+    unsigned hz=fm_alias(dial);
+    // The producer reserves zero for park. At an exact fold the
+    // sidebands overlap, so flag this on screen and use a 1 Hz NCO.
+    tune(hz?hz:1);
+}
+
+static void seek_next(void)
+{
+    dial=dial>=FM_MAX ? FM_MIN : (dial/100+1)*100;
+    tune_fm();
+}
+
+static void seek_toggle(void)
+{
+    if(seek_left) {seek_left=0; dial=seek_start; tune_fm();}
+    else {seek_left=206; seek_start=dial; seek_next();}
 }
 
 static void view(unsigned dest)
@@ -189,6 +226,8 @@ static void view(unsigned dest)
     priming=true;
     bool reuse_window=page==SPECTRUM || page==SCAN;
     redraw|=page!=dest;
+    seek_left=0;
+    if(dest==FM && page!=FM) fm_init(&ram->fm);
     page=dest; plot_dirty=true;
     if(dest==CLOCK) {
         als_init(&ram->clock);
@@ -207,7 +246,8 @@ static void view(unsigned dest)
             }
             tune(done?0:scan_left+20000);
         } else tune(frequency);
-    } else tune(dest==AM?frequency:0);
+    } else if(dest==FM && radio_wide()) tune_fm();
+    else tune(dest==AM?frequency:0);
 }
 static void plot_bin(plot_data *p,unsigned k,unsigned width,uint8_t *row)
 {
@@ -294,6 +334,7 @@ static SDR_HOT void consume(radio_block *b)
     capture_snapshot(b,gap);
     bool clip=b->tag&0x800000;
     clipped|=clip;
+    unsigned start=DWT->CYCCNT;
     for(int j=0;j<BLOCK_N;j++) {
         radio_iq x=b->data[j];
         if(page==CLOCK) {
@@ -305,12 +346,34 @@ static SDR_HOT void consume(radio_block *b)
                 if(settling) settling--;
                 clock_samples=sample_flags=0;
             }
-        } else if(page==AM) audio_pair(x);
+        } else if(page==FM) {
+            fm_state *f=&ram->fm;
+            int16_t pcm;
+            if(fm_sample(f,x,volume,&pcm)) {
+                ram->audio[audio_head++&(FM_RING-1)]=seek_left?0:pcm;
+                if(audio_head-audio_tail>FM_RING) audio_tail=audio_head-FM_RING;
+            }
+            if(seek_left && f->windows>=8) {
+                if(f->quality>=5) seek_left=0;
+                else {
+                    if(--seek_left) seek_next();
+                    else {dial=seek_start; tune_fm();}
+                    break;
+                }
+            }
+        } else if(page==AM) {
+            int16_t pcm;
+            if(volume && demod(&am,x,filter,volume,&pcm)) audio_push(pcm);
+        }
         else if(page==SCAN || page==SPECTRUM) {
             unsigned g=generation;
             spectrum(x);
             if(g!=generation) break;
         }
+    }
+    if(page==FM) {
+        unsigned elapsed=DWT->CYCCNT-start;
+        if(elapsed>peak_step) peak_step=elapsed;
     }
 }
 
@@ -431,12 +494,32 @@ static void show_clock(uint32_t now)
     snprintf(b,sizeof b,"Usable %u/59   Clip %lu",s->usable,(unsigned long)clip_count);
     textrow(187,b,clip_count?WARN:DIM);
 }
+static void show_fm(void)
+{
+    fm_state *f=&ram->fm;
+    char b[48];
+    snprintf(b,sizeof b,"%u.%02u MHz",dial/1000,dial/10%100);
+    label(30,b,INK,&font_large);
+    snprintf(b,sizeof b,"Alias %u kHz   /   CH1",fm_alias(dial)/1000);
+    textrow(74,b,DIM);
+    bool edge=center<100000 || center>RF_LIMIT-100000;
+    textrow(100,seek_left?"Seeking stereo pilot...":edge?"Band fold / overlap":
+        f->quality>=5?"Stereo pilot  /  USB mono":"USB mono  /  No pilot",
+        seek_left?GOLD:edge?WARN:f->quality>=5?LIVE:BLUE);
+    if(f->pi) snprintf(b,sizeof b,"PI %04X    %s",f->pi,f->confirmed==15?f->ps:"RDS");
+    else snprintf(b,sizeof b,"Level %u    %s",f->level,clipped?"Clip!":"");
+    textrow(127,b,f->pi?LIVE:clipped?WARN:INK);
+    snprintf(b,sizeof b,"Volume %u / 10     Step %u kHz",volume,fm_steps[fm_step]);
+    textrow(158,b,INK);
+    textrow(187,seek_left?"PRM   Cancel search":"OK   Step       PRM   Seek",BLUE);
+}
+
 static void render(uint32_t now)
 {
-    static unsigned painted=6;
+    static unsigned painted=7;
     char b[64];
     if(redraw) {
-        painted=6;
+        painted=7;
         memset(labels,0,sizeof labels);
         lcd_fill_rect(0,0,320,240,BG);
         lcd_fill_rect(0,0,320,22,PANEL);
@@ -447,19 +530,19 @@ static void render(uint32_t now)
     const char *help="MENU   Back";
     if(page==HOME) {
         unsigned mask=radio_menu_tiles(painted,selection);
-        for(unsigned k=0;k<6;k++) {
+        for(unsigned k=0;k<7;k++) {
             if(!(mask & (1u<<k))) continue;
-            unsigned x=6+k%2*157,y=33+k/2*52;
+            unsigned x=6+k%2*157,y=26+k/2*41,w=k==6?308:151;
             unsigned bg=selection==k?GOLD:PANEL;
             /* The opaque text box owns the middle band. Never blank a
              * label before replacing it with the highlighted version. */
-            unsigned bottom=15+font_medium.height;
-            lcd_fill_rect(x,y,151,15,bg);
-            lcd_fill_rect(x,y+bottom,151,47-bottom,bg);
-            font_draw_string_box(x,y+15,151,names[k+1],selection==k?BG:INK,bg,&font_medium,FONT_ALIGN_CENTER);
+            unsigned bottom=9+font_medium.height;
+            lcd_fill_rect(x,y,w,9,bg);
+            lcd_fill_rect(x,y+bottom,w,37-bottom,bg);
+            font_draw_string_box(x,y+9,w,names[menu[k]],selection==k?BG:INK,bg,&font_medium,FONT_ALIGN_CENTER);
         }
         painted=selection;
-        textrow(193,failed?"FPGA offline / return available":online?"CH1   AC    /    100 kIQ/s":"Checking receiver...",failed?WARN:LIVE);
+        textrow(193,failed?"FPGA offline / return available":online?"CH1   /   AC coupled":"Checking receiver...",failed?WARN:LIVE);
         help="Arrows   Navigate        OK   Open";
     } else if(page==RETURN || page==REFUSED) {
 #ifdef RESIDENT
@@ -475,7 +558,12 @@ static void render(uint32_t now)
         if(page==RETURN) help="MENU   Cancel       OK   Install";
 #endif
     } else if(page==CLOCK) show_clock(now);
-    else if(page==SETTINGS) {
+    else if(page==FM) {
+        if(radio_wide()) {
+            show_fm();
+            help="L/R   Tune      U/D   Vol      MENU   Back";
+        } else textrow(90,"Update SDR FPGA for FM",WARN);
+    } else if(page==SETTINGS) {
         snprintf(b,sizeof b,"CH1 range   %u / 9",range);
         textrow(52,b,INK); textrow(87,"LEFT / RIGHT   Input range",DIM);
         textrow(124,snap?"Peak snap   ON":"Peak snap   OFF",BLUE);
@@ -511,12 +599,17 @@ static void action(unsigned key,uint32_t now)
         if(from_scan && (page==SPECTRUM||page==AM)) {from_scan=false;view(SCAN);}
         else view(HOME);
     } else if(page==HOME) {
-        if(dx) selection^=1;
-        if(dy) selection=(selection+6-2*dy)%6;
-        if(key==BTN_OK && (online||selection>=4)) {
+        if(dx && selection<6) selection^=1;
+        if(dy) {
+            if(selection==6) selection=dy>0?4:0;
+            else if((dy>0 && selection<2)||(dy<0 && selection>=4)) selection=6;
+            else selection-=2*dy;
+        }
+        unsigned dest=menu[selection];
+        if(key==BTN_OK && (online||dest==SETTINGS||dest==RETURN)) {
             done=false; from_scan=false;
-            if(selection+1==SCAN) {cursor=frequency;zoom=0;}
-            view(selection+1);
+            if(dest==SCAN) {cursor=frequency;zoom=0;}
+            view(dest);
             confirm_ms=now;
         }
     } else if(page==RETURN && key==BTN_OK && now-confirm_ms>200 && now-confirm_ms<30000) {
@@ -545,6 +638,15 @@ static void action(unsigned key,uint32_t now)
             if(!frequency) frequency=1;
             from_scan=done=true; view(SPECTRUM);
         }
+    } else if(page==FM && radio_wide()) {
+        if(key==BTN_OK) fm_step=(fm_step+1)%3;
+        if(key==BTN_PRM) seek_toggle();
+        if(dx) {
+            int next=(int)dial+dx*(int)fm_steps[fm_step];
+            dial=next<FM_MIN?FM_MAX:next>FM_MAX?FM_MIN:next;
+            seek_left=0; tune_fm();
+        }
+        if(dy) {volume=clamp((int)volume+dy,10); if(!volume) mute();}
     } else if(page==AM||page==SPECTRUM) {
         if(key==BTN_OK) step=(step+1)%7;
         if(dx) {
@@ -604,19 +706,19 @@ static void display(void *unused)
             action(__builtin_ctz(held),now); due=now+80;
         }
         for(unsigned i=0;i<16 && rd!=wr;i++) {
-            unsigned index=rd;
-            __DMB(); consume(&ram->banks[index]);
-            if(rd==index) {__DMB();rd=(index+1)&31;}
+            unsigned index=rd,seq=generation;
+            __DMB(); consume(bank(index));
+            if(seq==generation && rd==index) {__DMB();rd=advance(index);}
         }
         bool plot=page==SPECTRUM||page==SCAN;
         bool snapshot=remote.state==READY && remote.bytes;
         if(priming || redraw || (!snapshot && ((plot && plot_dirty && now-last_draw>=40u &&
-                   ((wr-rd)&31)<12) || now-last_draw>=250u))) {
+                   ((wr-rd)&31)<12) || now-last_draw>=(page==FM?600u:250u)))) {
             render(now); last_draw=xTaskGetTickCount(); priming=false;
         }
         /* A busy spectrum can keep the ring populated indefinitely. Give
          * CDC a bounded turn even before it has parsed the next command. */
-        if(rd==wr || now-usb_tick>=8u) {
+        if(rd==wr || (page!=FM && now-usb_tick>=8u)) {
             usb_tick=now;
             vTaskDelay(1);
         }

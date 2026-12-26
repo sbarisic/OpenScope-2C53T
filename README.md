@@ -4,9 +4,9 @@
 
 [Resident OpenScope and SDR](docs/design/resident.md) is an experimental two-application build with separate FPGA packages. Switching applications restarts the scope without reflashing it. Follow the resident installation and update instructions for that layout. The legacy guest instructions below are for instruments without the resident pair.
 
-**Log a multimeter session, capture both scope channels or stream CH1 to Windows.** This is the experimental `continuous-streaming` branch of [David Clawson’s OpenScope](https://github.com/DavidClawson/OpenScope-2C53T). The firmware runs on the original hardware with the case closed.
+**Capture both scope channels, log meter readings, stream CH1 or listen to broadcast FM on a PC.** This is the experimental `continuous-streaming` branch of [David Clawson’s OpenScope](https://github.com/DavidClawson/OpenScope-2C53T). The firmware runs on the original hardware with the case closed.
 
-[Build and install](#getting-started) · [Windows monitor](#record-and-listen-on-windows) · [Meter audio](#meter-audio) · [Standalone SDR](docs/design/sdr.md) · [Button manual](docs/button_manual.md) · [Bench results](docs/design/ch1_streaming.md#dual-image-bench-results)
+[Build and install](#getting-started) · [Windows monitor](#record-and-listen-on-windows) · [Meter audio](#meter-audio) · [FM radio and sample](#broadcast-fm-on-windows) · [SDR guide](docs/design/sdr.md) · [Button manual](docs/button_manual.md) · [Bench results](docs/design/ch1_streaming.md#dual-image-bench-results)
 
 | Two channels | Spectrum | Audible resistance |
 |---|---|---|
@@ -21,9 +21,10 @@
 
 For a recording you can play back, use **USB Streaming**. For a close look at fast edges, use **Oscilloscope**. The highest sample rate on the display applies to short captures.
 
-| Goal | On the 2C53T | Source in CH1 Monitor |
+| Goal | On the 2C53T | Windows input or player |
 |---|---|---|
-| Record or listen continuously | MENU → USB Streaming | Analog input |
+| Listen to broadcast FM | MENU → SDR → FM Radio | [FM player](scripts/fm_radio.py) |
+| Record or listen to CH1 continuously | MENU → USB Streaming | Analog input |
 | Inspect one channel at up to 125 MS/s | Oscilloscope → Normal acquisition | Scope CH1 or Scope CH2 |
 | Compare synchronized records at up to 125 MS/s per channel | Enable both channels in Normal | CH1 + CH2 |
 | Interleave both converters at 250 MS/s | Enable only CH1, select Normal and 256 ns/div | CH1 250 MS/s |
@@ -57,6 +58,29 @@ Use **Recordings** to reopen a session, inspect an interruption or export CSV. Y
 5. Stop recording. Select **Oscilloscope** or **Multimeter** in the sidebar, or press **OK** on the scope to return to the mode picker. Windows reconnects after the FPGA image changes.
 
 Streaming keeps the recording rate fixed and marks lost samples. Restart CH1 and scope recordings manually after a cable interruption. Meter sessions resume automatically on the same USB serial. For higher rates, [benchmark the workload](docs/design/ch1_streaming.md#rate-qualification) with the features you intend to use. Open **Diagnostics** for the test patterns. A 30-second check is useful for screening. Auto qualification uses the 30-minute FPGA test.
+
+## Broadcast FM on Windows
+
+[**Listen to the six-second pilot sample**](docs/validation/fm/pilot.wav) · [Capture notes and packet data](docs/validation/fm/README.md) · [Receiver controls](docs/design/sdr.md#broadcast-fm)
+
+A 2C53T in Bjelovar picked up FM with a passive 10 m cable on CH1. The sample isolates the station’s 19 kHz stereo pilot and shifts it down to about 1 kHz. Listen for a second of noise, four seconds of tone, then noise again. The WAV contains only the pilot band. The live player carries the full mono programme over USB.
+
+![The pilot appears at all four dial settings that fold to 5.4 MHz and disappears at the two 105.0 MHz controls](docs/validation/fm/pilot.svg)
+
+**Why four dial settings sound alike.** The ADC samples at 12.5 MS/s. Signals at 92.9, 94.6, 105.4 and 107.1 MHz all land at the same 5.4 MHz digital frequency. The receiver can show the same station at each setting. In this run the pilot locked on all four, and three returned RDS identifier `C023`. The [handheld also showed C023 at 105.4 MHz](docs/screenshots/sdr-fm.png) in a separate check.
+
+### Listen live
+
+1. On a [resident installation](docs/design/resident.md), select **MENU → SDR** and confirm the restart. Open **FM Radio** and connect the passive antenna to CH1.
+2. Close other serial clients, including OpenScope Monitor. From the repository root, install the player dependencies and find the scope’s USB serial number.
+
+   ```powershell
+   python -m pip install pyserial numpy scipy sounddevice
+   python -m serial.tools.list_ports -v
+   python scripts/fm_radio.py --serial YOUR_USB_SERIAL
+   ```
+
+3. Tune from either the player or the scope. **PRM** seeks a stereo pilot. Use **Up/Down** for receiver volume and the Windows player slider for local volume. The PC plays 48 kHz mono. The handheld piezo stays silent in FM mode.
 
 ## On the handheld
 
@@ -97,7 +121,9 @@ The [audio controller](firmware/src/drivers/audio_service.c) gives continuity pr
 
 <a id="first-time-hardware-setup"></a>
 
-Build **`guest-stream`** from this branch. The [upstream releases](https://github.com/DavidClawson/OpenScope-2C53T/releases) have different feature sets. Use a Linux x86-64 checkout with LF line endings for the firmware and FPGA build.
+For **FM, AM, Band Scan and ALS162**, use the [resident build and installation guide](docs/design/resident.md). FM needs both the wideband SDR FPGA image and the matching Radio application.
+
+For **OpenScope without SDR**, build **`guest-stream`** from this branch. The [upstream releases](https://github.com/DavidClawson/OpenScope-2C53T/releases) have different feature sets. Use a Linux x86-64 checkout with LF line endings for the firmware and FPGA build.
 
 1. Install the [ARM toolchain and firmware libraries](docs/building.md#prerequisites) and [FPGA prerequisites](fpga/README.md#build). From the repository root, build both FPGA images and the application.
 
@@ -122,9 +148,10 @@ Build **`guest-stream`** from this branch. The [upstream releases](https://githu
 
 <a id="hardware"></a>
 
-The AT32F403A runs at 240 MHz with 224 KiB of SRAM. It loads one of two designs into the Gowin FPGA at boot. The instrument design handles triggered capture and measurement. The streaming design spends the same FPGA resources on continuous sampling and lossless compression. Both ship in one firmware file.
+The AT32F403A runs at 240 MHz with 224 KiB of SRAM. The instrument FPGA design handles triggered capture and measurements. USB Streaming loads a second design for continuous sampling and lossless compression. The resident build adds a third design for radio reception. It keeps both MCU applications and all three FPGA packages in internal flash, so switching applications only requires a restart.
 
 - [Streaming design, USB protocol and measurements](docs/design/ch1_streaming.md)
+- [Radio FPGA and receiver](docs/design/sdr.md) · [FM demodulator](firmware/src/sdr/fm.c) · [Windows FM player](scripts/fm_radio.py)
 - [Factory zero references and calibration limits](docs/design/ch1_streaming.md#factory-zero-in-guest-stream)
 - [FPGA guide](docs/fpga_guide.md) · [RTL and testbenches](fpga/) · [Hardware pinout](reverse_engineering/HARDWARE_PINOUT.md)
 - [Windows receiver source](tools/OpenScope.Streaming/) · [Firmware simulator](emulator/web/) · [Development log](docs/devlog/README.md)

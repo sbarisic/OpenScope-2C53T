@@ -279,7 +279,7 @@ LDFLAGS += -lc -lm -lnosys
 ######################################################################
 TARGET = firmware
 ifneq (,$(filter guest-sdr,$(MAKECMDGOALS)))
-C_SOURCES += src/sdr/als162.c src/sdr/receiver.c src/sdr/radio_app.c
+C_SOURCES += src/sdr/als162.c src/sdr/receiver.c src/sdr/fm.c src/sdr/radio_app.c
 CFLAGS += -Isrc/sdr -I$(BUILD_DIR) -MMD -MP
 $(BUILD_DIR)/receiver.o $(BUILD_DIR)/als162.o $(BUILD_DIR)/radio_app.o: CFLAGS += -O2
 endif
@@ -312,6 +312,21 @@ $(BUILD_DIR)/fpga.o $(BUILD_DIR)/usb_debug.o: src/drivers/fpga_payload.h
 ifeq ($(BUILD_DIR),build-radio)
 $(BUILD_DIR)/arm_cfft_f32.o: RADIO_RAM = arm_cfft_f32 arm_cfft_radix8by2_f32 arm_cfft_radix8by4_f32
 $(BUILD_DIR)/arm_cfft_radix8_f32.o: RADIO_RAM = arm_radix8_butterfly_f32
+# Resident radio lives entirely in the slow upper flash bank. At 250 kIQ/s
+# each 508 us bank entails a DMA round trip, plus 1,563 USB packets/s for
+# mono. Move the completion paths into the same RAM copy as the DSP.
+$(BUILD_DIR)/usb_debug.o: RADIO_RAM = USBFS_L_CAN1_RX0_IRQHandler usb_debug_connected stream_usb_online stream_usb_push radio_refill usb_debug_raw_write
+$(BUILD_DIR)/usbd_int.o: RADIO_RAM = usbd_irq_handler usbd_eptn_handler usbd_ept_loop_handler
+$(BUILD_DIR)/usbd_core.o: RADIO_RAM = usbd_core_in_handler usbd_ept_send usbd_connect_state_get
+$(BUILD_DIR)/cdc_class.o: RADIO_RAM = class_in_handler usb_vcp_send_data
+$(BUILD_DIR)/at32f403a_407_usb.o: RADIO_RAM = usb_write_packet
+$(BUILD_DIR)/fpga.o: RADIO_RAM = spi3_xfer radio_read
+$(BUILD_DIR)/can_listen.o: RADIO_RAM = spi3_receive_body DMA1_Channel1_IRQHandler reserve restore_bus
+$(BUILD_DIR)/tasks.o: RADIO_RAM = xTaskGetTickCount xTaskGetCurrentTaskHandle vTaskSwitchContext ulTaskGenericNotifyTake vTaskGenericNotifyGiveFromISR vTaskDelay prvAddCurrentTaskToDelayedList xTaskIncrementTick xTaskResumeAll vTaskSuspendAll
+$(BUILD_DIR)/port.o: RADIO_RAM = PendSV_Handler SysTick_Handler vPortEnterCritical vPortExitCritical
+$(BUILD_DIR)/list.o: RADIO_RAM = vListInsert vListInsertEnd uxListRemove
+$(BUILD_DIR)/receiver.o: RADIO_RAM = radio_gap
+$(BUILD_DIR)/button_scan.o: RADIO_RAM = TMR3_GLOBAL_IRQHandler
 endif
 
 $(BUILD_DIR)/%.o: %.c Makefile | $(BUILD_DIR)

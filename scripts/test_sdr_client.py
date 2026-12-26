@@ -25,6 +25,15 @@ class Port:
 
 
 class Client(unittest.TestCase):
+    def test_audio(self):
+        pcm = bytes(5000)
+        data = f'DATA 5000 {zlib.crc32(pcm):08X} epoch=1 rate=50000 first=0\r\n'.encode() + pcm
+        port = Port(data)
+        self.assertEqual(sdr.request(port, 'audio')[1], pcm)
+        self.assertEqual(port.writes, [b'sdr audio\r\n'])
+        with self.assertRaises(ValueError):
+            sdr.request(Port(data[:-1]), 'audio')
+
     def test_status(self):
         port = Port(STATUS)
         status, data = sdr.request(port, 'view clock')

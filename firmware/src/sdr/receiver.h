@@ -9,6 +9,23 @@ bool radio_configure(unsigned range);
 bool radio_tune(unsigned hz,unsigned generation,unsigned mode);
 bool radio_read(radio_block *block);
 
+enum { FM_RATE=250000, FM_AUDIO=50000, FM_CHUNK=2500, FM_RING=8192, FM_MODE=5, FM_MIN=87500, FM_MAX=108000 };
+typedef struct {als_iq v,prev; unsigned word[4];} fm_lane;
+typedef struct {
+    als_iq mix,pilot,prior;
+    fm_lane lane[8];
+    float i,q,power,de,dc,z[13];
+    unsigned phase,chip,ticks,n,quality,mr,level,windows,div;
+    unsigned last_pi,last_ps,groups,candidate,pi,seen,confirmed;
+    char ps[9];
+    als_iq osc[250];
+} fm_state;
+unsigned fm_alias(unsigned khz);
+void fm_init(fm_state *f);
+void fm_reset(fm_state *f);
+bool fm_sample(fm_state *f,radio_iq z,unsigned volume,int16_t *pcm);
+bool radio_wide(void);
+
 typedef struct {uint16_t bin,level;} peak;
 typedef struct {
     float fft[4096],window[2048];
@@ -17,6 +34,9 @@ typedef struct {
 } plot_data;
 typedef struct {
     union {
+        // FM reuses the inactive plot and clock arena. Keep the 32 common
+        // banks in place so other views never depend on the FM layout.
+        struct {fm_state fm; int16_t audio[FM_RING]; radio_block extra[64];};
         struct {als_clock clock; als_iq recent[1600]; uint8_t flags[1600];};
         struct {plot_data plot; peak survey[SURVEY_N];};
     };

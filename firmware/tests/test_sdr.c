@@ -6,15 +6,76 @@
 #include "control.h"
 #include "menu_paint.h"
 
+static unsigned encode(unsigned msg,unsigned offset)
+{
+    unsigned v=msg<<10;
+    for(int i=25;i>=10;i--) if(v&(1u<<i)) v^=0x5b9u<<(i-10);
+    return (msg<<10)|(v^offset);
+}
+
+static void test_fm(void)
+{
+    fm_state f;
+    fm_init(&f);
+    unsigned bits[16*104],count=0,sign=0;
+    const char name[]="TEST 123";
+    for(unsigned n=0;n<16;n++) {
+        unsigned k=n%4;
+        unsigned data[]={encode(0xb123,0xfc),encode(k,0x198),
+            encode(0,0x168),encode(name[k*2]*256+name[k*2+1],0x1b4)};
+        for(int j=0;j<4;j++) for(int b=25;b>=0;b--) {
+            sign^=(data[j]>>b)&1;
+            bits[count++]=sign;
+        }
+    }
+    double phase=0,x=0,y=0;
+    unsigned samples=0;
+    for(unsigned i=0;i<FM_RATE;i++) {
+        double t=i/(double)FM_RATE,a=6.28318530718*t;
+        double bit=1187.5*t+.31;
+        double symbol=(bits[(unsigned)bit]?1:-1)*sin(6.28318530718*bit);
+        phase+=6.28318530718*(650+24000*sin(a*1000)+6750*sin(a*19000)+
+                     2600*symbol*sin(a*57000+.3))/FM_RATE;
+        radio_iq z={(int16_t)(1000*cos(phase)),(int16_t)(1000*sin(phase))};
+        int16_t v;
+        if(fm_sample(&f,z,5,&v)) {
+            x+=cos(6.28318530718*samples/50)*v;
+            y+=sin(6.28318530718*samples/50)*v;
+            samples++;
+        }
+    }
+    assert(samples==FM_AUDIO && hypot(x,y)>50000000);
+    assert(f.quality==8 && f.mr>150 && f.mr<190);
+    assert(f.pi==0xb123 && f.confirmed==15 && !strcmp(f.ps,name));
+    fm_reset(&f);
+    assert(!f.quality && !f.pi && !f.confirmed);
+    for(unsigned n=0;n<FM_RATE/2;n++) {
+        int16_t v;
+        if(fm_sample(&f,(radio_iq){0,0},10,&v)) assert(v==0);
+    }
+    assert(!f.quality && !f.pi);
+    puts("PASS FM alias, pilot, mono PCM, RDS PI and PS, retune, silence");
+}
+
 int main(void)
 {
-    for(unsigned i=0;i<6;i++) {
-        assert(radio_menu_tiles(6,i)==0x3fu);
+    for(unsigned i=0;i<7;i++) {
+        assert(radio_menu_tiles(7,i)==0x7fu);
         assert(!radio_menu_tiles(i,i));
-        for(unsigned j=0;j<6;j++) if(i!=j)
+        for(unsigned j=0;j<7;j++) if(i!=j)
             assert(radio_menu_tiles(i,j)==((1u<<i)|(1u<<j)));
     }
+    test_fm();
     unsigned v;
+    assert(parse_request("sdr audio",&v)==R_AUDIO);
+    assert(parse_request("sdr view fm",&v)==R_FM);
+    assert(parse_request("sdr dial 105400",&v)==R_DIAL && v==105400);
+    assert(parse_request("sdr dial 87499",&v)==R_INVALID);
+    assert(parse_request("sdr dial 108001",&v)==R_INVALID);
+    assert(parse_request("sdr seek",&v)==R_SEEK);
+    assert(fm_alias(105400)==5400000 && fm_alias(99200)==800000);
+    assert(fm_alias(106600)==5900000 && fm_alias(100000)==0);
+    assert(fm_alias(93900)==6100000 && fm_alias(93750)==6250000);
     assert(parse_request("sdr view clock",&v)==R_CLOCK);
     assert(parse_request("sdr trace",&v)==R_TRACE);
     assert(parse_request("sdr screen",&v)==R_SCREEN);

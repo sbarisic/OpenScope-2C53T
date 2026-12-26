@@ -21,14 +21,16 @@ def request(port, command):
     if header.startswith(b'DATA '):
         fields = header.split()
         length = int(fields[1])
-        sizes = {'screen': 38432, 'iq': 16256, 'bins': 320, 'baseband': 12800, 'trace': 3908, 'symbols': 3616, 'history': 3736}
+        sizes = {'screen': 38432, 'iq': 16256, 'bins': 320, 'baseband': 12800, 'trace': 3908, 'symbols': 3616, 'history': 3736, 'audio': 5000}
         if length != sizes.get(command):
             raise ValueError('unexpected snapshot length')
         # Firmware v1 ends bulk transfers on a 64-byte packet. A following
         # status response supplies the short packet Windows CDC waits for.
-        port.write(b'sdr\r\n')
+        if command != 'audio':
+            port.write(b'sdr\r\n')
         data = port.read(length)
-        read_status(port, port.read_until(b'\n', 128))
+        if command != 'audio':
+            read_status(port, port.read_until(b'\n', 128))
         if len(data) != length or zlib.crc32(data) != int(fields[2], 16):
             raise ValueError('incomplete or corrupt snapshot')
         return header.decode().strip(), data
@@ -39,7 +41,7 @@ def read_status(port, header):
     if header.strip() != b'OpenScope SDR v1':
         raise ValueError(f'no SDR reply ({header[:64]!r})')
     lines = [header]
-    for _ in range(6):
+    for _ in range(7):
         lines.append(port.read_until(b'\n', 200))
         if lines[-1].startswith(b'cache:') and lines[-1].endswith(b'\n'):
             return b''.join(lines).decode().strip(), None
@@ -105,6 +107,8 @@ def main():
     if len(ports) != 1:
         parser.error('expected one connected receiver with that serial')
     cmd = ' '.join(args.command) or 'status'
+    if cmd == 'audio':
+        parser.error('use fm_radio.py for live audio')
     if cmd in ('screen', 'bins', 'iq', 'baseband', 'trace', 'symbols', 'history') and not args.out:
         parser.error('use -o to save a snapshot')
     with serial.Serial(ports[0], 115200, timeout=2, write_timeout=1) as port:
