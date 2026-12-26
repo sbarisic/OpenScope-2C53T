@@ -97,6 +97,22 @@ static void complete(unsigned tag)
 
 int main(void)
 {
+    static cm_session trace;
+    uint8_t packet[8]={0,0xc3,0x31,0xd3};
+    for (unsigned masked=0;masked<=1;masked++) {
+        cm_start(&trace);
+        for (unsigned i=0;i<65545;i++) {
+            packet[4]=masked ? i&~4u : i;
+            packet[5]=i>>8;
+            bank_header(&trace,packet,i*78643u);
+            assert((packet[4]|(packet[5]<<8))==(uint16_t)i);
+        }
+        assert(trace.masked_tag==masked && trace.repaired==masked*32772);
+        assert(trace.headers[4][4]==(masked ? 0 : 4));
+    }
+    packet[4]=9; /* Could be 13 after four missing banks. */
+    bank_header(&trace,packet,65549u*78643u);
+    assert(!packet[3] && !trace.wire_valid);
     dma.src_sel0=0xabc; dma.src_sel1=0x34;
     uint8_t target[512];
     complete_body=true;
@@ -129,10 +145,20 @@ int main(void)
     while(wr!=rd) cl_poll();
     assert(cl_session->rx.errors[CR_GAP]==1 && cl_session->rx.missed==8192);
     assert(cl_session->rx.ticks==30*4096);
+    uint8_t bank[520];
+    assert(cl_copy_bank(bank) && bank[4]==29 && bank[519]==255);
+    port.idt=0; cl_ready_irq(); port.idt=1;
+    complete(0); cl_poll();
+    assert(!cl_copy_bank(bank) && cl_session->rejected==1 && cl_session->bad_run==1);
+    port.idt=0; cl_ready_irq(); port.idt=1;
+    complete(31); cl_poll();
+    assert(cl_copy_bank(bank) && bank[4]==31 && cl_session->bad_run==0);
+    assert(cl_session->headers[0][3]==0xd3 && cl_session->header_count==32);
     port.idt=0; cl_ready_irq();
     assert(transfer);
     cl_request(false,false); cl_poll();
     assert(!ready && !transfer && !spi.ctrl2 && stops==1 && cl_state==CL_STOPPED);
+    assert(!cl_copy_bank(bank));
     assert(cl_session->discarded==2 && cl_session->spi_cycles==1000);
     assert(cl_session->stack_free==256 && cl_session->heap_free==1234);
     assert(dma.src_sel0==0xabc && dma.src_sel1==0x34);

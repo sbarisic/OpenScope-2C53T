@@ -4583,6 +4583,10 @@ static void cmd_reboot_bootloader(void)
  * guest link). One 2 KB buffer costs +1 KB over the old lone snapshot. */
 static uint8_t shell_bus_scratch[2 * FPGA_ADC_BUF_SIZE];
 
+#if defined(CAN_LISTEN) && !defined(SDR_GUEST)
+#include "can_console.h"
+#endif
+
 static void cmd_spi3_read(const char *args)
 {
     uint32_t len = 64;
@@ -8610,8 +8614,9 @@ static void cmd_fwapply(void)
  * of the TMR3 key scan, so a bench script can drive the UI exactly as the
  * buttons do. POWER is refused: its handlers shut the device down or reset
  * into the factory IAP bootloader. */
-static void cmd_btn(const char *args)
+static void route_btn(const char *args, bool can_only)
 {
+    (void)can_only;
     static const struct { const char *name; button_id_t id; } names[] = {
         {"ch1", BTN_CH1}, {"ch2", BTN_CH2}, {"move", BTN_MOVE}, {"select", BTN_SELECT},
         {"trigger", BTN_TRIGGER}, {"prm", BTN_PRM}, {"auto", BTN_AUTO}, {"save", BTN_SAVE},
@@ -8635,6 +8640,14 @@ static void cmd_btn(const char *args)
     }
     for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         if (len == strlen(names[i].name) && strncmp(args, names[i].name, len) == 0 && n) {
+#if defined(CAN_LISTEN) && !defined(SDR_GUEST)
+            if (can_only || cl_active()) {
+                if (n!=1) { usb_send_str("CAN: single key only\r\n"); return; }
+                bool queued=cl_queue_key(names[i].id);
+                usb_debug_printf("btn %s: %u/1 queued\r\n",names[i].name,(unsigned)queued);
+                return;
+            }
+#endif
             unsigned sent = 0;
             for (uint32_t k = 0; k < n; k++) {
                 if (input_inject_button(names[i].id)) sent++;
@@ -8647,6 +8660,8 @@ static void cmd_btn(const char *args)
     usb_send_str("usage: btn ch1|ch2|move|select|trigger|prm|auto|save|menu|up|down|left|right|ok [1..50]\r\n"
                  "(power is refused: it shuts down or enters IAP)\r\n");
 }
+
+static void cmd_btn(const char *args) { route_btn(args,false); }
 
 /* ── `mask` — waveform pass/fail (docs/specs/scope/mask-pass-fail.md) ──────────
  *
@@ -9020,6 +9035,10 @@ static const shell_cmd_t shell_cmds[] = {
           "fpga scope peak [on|off]        Peak detect: min/max of every ADC sample (own bitstream only)\r\n"),
     CMD_A("fpga scope edge", cmd_fpga_scope_edge, 0,
           "fpga scope edge [rising|falling] Trigger edge (display soft trigger + MCU edge filter)\r\n"),
+#if defined(CAN_LISTEN) && !defined(SDR_GUEST)
+    CMD_A("can", cmd_can, 0,
+          "can status|live N|history N|bank|exit   Passive CAN diagnostics\r\n"),
+#endif
     CMD_A("btn", cmd_btn, SC_NEEDARGS,
           "btn stats                      Key scanner timing and queue losses\r\n"
           "btn <name> [n]                  Inject a button press (not power) into the UI\r\n"),
@@ -9219,6 +9238,21 @@ static void dispatch_command(char *line)
 
     const char *args = line + best_len;
     while (*args == ' ' || *args == '\t') args++;
+#if defined(CAN_LISTEN) && !defined(SDR_GUEST)
+    /* CAN owns the FPGA and the shared memory pool. Only these text
+     * commands are valid here. Binary instrument requests stay disabled. */
+    if (cl_active()) {
+        if (best->fn_args==cmd_can) cmd_can(args);
+        else if (best->fn_args==cmd_screen_dumpbin) {
+            cl_display_hold=true;
+            cmd_screen_dumpbin(args);
+            cl_display_hold=false;
+        } else if (best->fn_args==cmd_btn) {
+            route_btn(args,true);
+        } else usb_send_str("CAN busy\r\n");
+        return;
+    }
+#endif
 
     if ((best->flags & SC_NEEDARGS) && *args == '\0') {
         usb_send_str("Missing arguments. Usage:\r\n");
@@ -9279,7 +9313,7 @@ static void shell_feed(const uint8_t *bytes, uint16_t len, bool echo)
 {
 #ifdef CH1_STREAM
     if (stream_active()) return;
-#ifdef CAN_LISTEN
+#if defined(CAN_LISTEN) && defined(SDR_GUEST)
     if (cl_active()) { cmd_pos=0; return; }
 #endif
 #endif

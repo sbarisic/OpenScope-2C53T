@@ -244,8 +244,7 @@ CFLAGS += -Wall -Wextra -Wno-unused-parameter
 CFLAGS += -fdata-sections -ffunction-sections
 CFLAGS += -std=gnu11
 CFLAGS += -Os -g
-# The packed receiver has just 327.68 us per bank with the display running.
-$(BUILD_DIR)/can_rx.o $(BUILD_DIR)/can_monitor.o $(BUILD_DIR)/stream.o: CFLAGS += -O2
+$(BUILD_DIR)/stream.o: CFLAGS += -O2
 # Preserve the same float operations and 4096-point CMSIS transform.
 $(BUILD_DIR)/fft.o $(BUILD_DIR)/arm_rfft_fast_f32.o $(BUILD_DIR)/arm_cfft_f32.o \
 $(BUILD_DIR)/arm_cfft_radix8_f32.o $(BUILD_DIR)/arm_cmplx_mag_f32.o: CFLAGS += -O2
@@ -270,6 +269,9 @@ CFLAGS += -DRESIDENT
 LDFLAGS += $(if $(filter guest-sdr,$(MAKECMDGOALS)),-Wl$(comma)--defsym=_radio=1) -Tld/resident.ld
 endif
 LDFLAGS += -T$(LDSCRIPT)
+# Expand after the resident build directory override. At 12.5 MS/s the
+# packed CAN receiver has 327.68 us per 4096-sample bank.
+$(BUILD_DIR)/can_rx.o $(BUILD_DIR)/can_monitor.o: CFLAGS += -O2
 LDFLAGS += -Wl,--gc-sections
 LDFLAGS += -Wl,-Map=$(BUILD_DIR)/firmware.map,--cref
 LDFLAGS += -lc -lm -lnosys
@@ -306,6 +308,9 @@ endif
 .PHONY: select-fpga-payload
 $(BUILD_DIR)/fpga_payload.o: select-fpga-payload
 $(BUILD_DIR)/fpga.o $(BUILD_DIR)/usb_debug.o: src/drivers/fpga_payload.h
+$(BUILD_DIR)/usb_debug.o: src/drivers/can_console.h
+$(BUILD_DIR)/can_listen.o $(BUILD_DIR)/can_monitor.o $(BUILD_DIR)/can_ui.o \
+$(BUILD_DIR)/fpga.o $(BUILD_DIR)/usb_debug.o: src/decode/can_monitor.h src/drivers/can_listen.h
 
 # The upper application lives outside the zero-wait window. Put the
 # 2048-point complex transform kernels in the startup RAM copy there only.

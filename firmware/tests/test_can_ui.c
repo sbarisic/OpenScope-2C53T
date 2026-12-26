@@ -27,6 +27,33 @@ void lcd_blit_rect(uint16_t x,uint16_t y,uint16_t w,uint16_t h,const uint16_t *p
 }
 static void key(unsigned k) { cl_key(k); cl_draw(); }
 
+static char reply[1500];
+static uint8_t shell_bus_scratch[2048];
+static void usb_send_str(const char *text)
+{
+    assert(strlen(reply)+strlen(text)<sizeof reply);
+    strcat(reply,text);
+}
+static void usb_debug_printf(const char *fmt,...) __attribute__((format(printf,1,2)));
+static void usb_debug_printf(const char *fmt,...)
+{
+    char line[256];
+    va_list ap;
+    va_start(ap,fmt);
+    int n=vsnprintf(line,sizeof line,fmt,ap);
+    va_end(ap);
+    assert(n>=0 && n<(int)sizeof line);
+    usb_send_str(line);
+}
+bool cl_copy_bank(uint8_t *p) { memset(p,0xab,520); return cl_state==CL_RUN; }
+#include "can_console.h"
+static const char *request(const char *args)
+{
+    reply[0]=0;
+    cmd_can(args);
+    return reply;
+}
+
 static void shot(const char *name)
 {
     const char *path=getenv("CAN_SHOTS");
@@ -103,6 +130,31 @@ int main(void)
     }
     cl_draw();
     assert(u.count==21 && u.chosen.id==m.id);
+    assert(strstr(request("status"),"rate=500000") && strstr(reply,"rows=21"));
+    assert(strstr(request("live 0"),"id=18DA1234") && strstr(reply,"count=2") &&
+           strlen(strstr(reply,"data="))==5+128+2);
+    assert(strstr(request("history 0"),"id=293"));
+    assert(strstr(request("live 21"),"empty"));
+    assert(strstr(request("history 512"),"can status"));
+    assert(strstr(request("live 0x1"),"can status"));
+    assert(strstr(request("live 99999999999"),"can status"));
+    assert(strlen(request("bank"))==9+1040+2);
+    assert(!strcmp(request("headers"),"CAN headers \r\n"));
+    cl_display_hold=true;
+    assert(cl_queue_key(BTN_MOVE));
+    cl_draw();
+    assert(!u.hist);
+    cl_display_hold=false;
+    cl_draw();
+    assert(u.hist);
+    key(BTN_MOVE);
+    cl_state=CL_STOPPED;
+    assert(strstr(request("bank"),"no bank"));
+    assert(strstr(request("history 0"),"id=293"));
+    cl_state=CL_OFF;
+    assert(strstr(request("exit"),"unavailable") && !cl_queue_key(BTN_OK));
+    assert(strstr(request("live 0"),"unavailable"));
+    cl_state=CL_RUN;
     shot("ids");
     key(BTN_SELECT);
     assert(u.page==DETAIL);

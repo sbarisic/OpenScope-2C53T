@@ -34,6 +34,10 @@ typedef struct {
     uint16_t watched;
     cm_config config;
     uint8_t low, high, range, raw;
+    uint8_t headers[32][8], header_count, bad_run;
+    uint32_t rejected, repaired, last_cycle;
+    uint16_t wire_tag;
+    bool masked_tag, wire_valid;
 } cm_session;
 
 bool cm_parse(cm_rule *, const char *digits);

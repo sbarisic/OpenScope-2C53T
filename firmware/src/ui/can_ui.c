@@ -49,15 +49,30 @@ void cl_ui_invalidate(void)
     memset(u.valid,0,sizeof u.valid);
 }
 
-void cl_key(unsigned k)
+volatile bool cl_display_hold;
+
+/* Both the input task and the CDC console can enqueue keys. Publish one
+ * key at a time and never retain a key for another instrument. */
+bool cl_queue_key(unsigned k)
 {
+    taskENTER_CRITICAL();
+    if (cl_state==CL_OFF || cl_state==CL_ENTER || cl_state==CL_LEAVE || u.exiting) {
+        taskEXIT_CRITICAL();
+        return false;
+    }
     unsigned next=(put+1)&15;
     if (next!=take) {
         keys[put]=k;
         __DMB();
         put=next;
+        taskEXIT_CRITICAL();
+        return true;
     }
+    taskEXIT_CRITICAL();
+    return false;
 }
+
+void cl_key(unsigned k) { (void)cl_queue_key(k); }
 
 /* Fixed cells let a payload keep its columns when digits change. Rasterize
  * only the rows whose characters or highlights changed. Use the leased
@@ -468,6 +483,9 @@ static void stats(cm_session *s)
 
 void cl_draw(void)
 {
+    /* Keep the same LCD shadow through both passes of screen dumpbin.
+     * The acquisition task continues to own and drain the DMA ring. */
+    if (cl_display_hold) return;
     if (u.exiting) {
 #ifndef CAN_UI_TEST
         static TickType_t deadline;

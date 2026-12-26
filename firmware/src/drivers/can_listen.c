@@ -23,6 +23,18 @@ static bool acquired, restore_fft, restore_persist;
 static persist_mode_t persist_previous;
 static TickType_t last_bank, last_break;
 
+/* Last consumed bank. With a one-slot-empty ring, DMA cannot start a
+ * write at rd-1: that would advance wr to rd, so it uses the discard
+ * buffer instead. Mask scheduling only for the copy, never USB I/O. */
+bool cl_copy_bank(uint8_t *dst)
+{
+    taskENTER_CRITICAL();
+    bool ok=cl_state==CL_RUN && cl_session && cl_session->rx.tagged;
+    if (ok) memcpy(dst,cl_session->packets[(rd+CM_PACKETS-1)%CM_PACKETS],520);
+    taskEXIT_CRITICAL();
+    return ok;
+}
+
 void cl_enter(void)
 {
     if (!fpga.initialized || fpga.bus_released || cl_active() || stream_active() || fw_loader_active()) return;
@@ -147,6 +159,54 @@ bool spi3_receive_body(volatile uint8_t *dst, unsigned count)
     return ok;
 }
 
+/* The instrument image on the bench emitted 0,1,2,3,0,1,2,3,8,...
+ * in CAN mode. Recognize this exact startup signature, never assume it
+ * for a future image. Track every transfer including queue discards.
+ * The FPGA produces a bank every 78643 cycles (240 MHz * 4096 / 12.5M).
+ * A four-bank loss aliases bit 2, so never bridge a delayed completion.
+ * Do not change any sample bits or relax the decoder's tag/CRC checks. */
+static void bank_header(cm_session *s, uint8_t *p, uint32_t now)
+{
+    unsigned n=s->header_count;
+    if (n<32) {
+        memcpy(s->headers[n],p,8);
+        s->header_count=n+1;
+    }
+    if (p[1]!=0xc3 || p[2]!=0x31 || p[3]!=0xd3) {
+        s->wire_valid=false;
+        return;
+    }
+    uint16_t tag=p[4]|((uint16_t)p[5]<<8);
+    uint32_t elapsed=now-s->last_cycle;
+    s->last_cycle=now;
+    if (n==4 && !tag && elapsed>39000 && elapsed<118000) {
+        s->masked_tag=true;
+        for (unsigned i=0;i<4;i++) {
+            const uint8_t *h=s->headers[i];
+            if (h[1]!=0xc3 || h[2]!=0x31 || h[3]!=0xd3 || h[4]!=i || h[5])
+                s->masked_tag=false;
+        }
+    }
+    if (tag&4) s->masked_tag=false;
+    if (s->masked_tag && s->wire_valid) {
+        uint16_t expected=s->wire_tag+1;
+        if (elapsed>=157286u) {
+            /* The sequence is ambiguous. Invalidate this packet so the
+             * consumer records a gap and discards any partial frame. */
+            p[3]=0;
+            s->wire_valid=false;
+            return;
+        }
+        if ((tag^expected)==4) {
+            p[4]|=4;
+            tag=expected;
+            s->repaired++;
+        }
+    }
+    s->wire_tag=tag;
+    s->wire_valid=true;
+}
+
 void DMA1_Channel1_IRQHandler(void)
 {
     uint32_t flags=DMA1->sts;
@@ -162,6 +222,8 @@ void DMA1_Channel1_IRQHandler(void)
     }
     uint32_t duration=DWT->CYCCNT-spi_begin;
     if (duration>cl_session->spi_cycles) cl_session->spi_cycles=duration;
+    if (!failed)
+        bank_header(cl_session,cl_session->packets[transfer==2 ? CM_PACKETS : wr],spi_begin);
     if (!failed && transfer==2) cl_session->discarded++;
     if (!failed && transfer==1) {
         __DMB();
@@ -242,6 +304,8 @@ void cl_poll(void)
         unsigned err=cl_analog_start(s);
         if (err) { fault(err); return; }
         cm_resume(s);
+        s->header_count=s->bad_run=0;
+        s->masked_tag=s->wire_valid=false;
         last_bank=last_break=xTaskGetTickCount();
         cl_error=CL_READY;
         cl_state=CL_RUN;
@@ -261,7 +325,12 @@ void cl_poll(void)
     }
     __DMB();
     uint32_t begin=DWT->CYCCNT;
-    if (!cr_bank(&s->rx,s->packets[rd])) { fault(CL_DMA); return; }
+    /* A rejected header breaks the decoder epoch. Discard its payload,
+     * then require a fresh frame start. Persistent faults still stop DMA. */
+    if (!cr_bank(&s->rx,s->packets[rd])) {
+        s->rejected++;
+        if (++s->bad_run>=3) { fault(CL_DMA); return; }
+    } else s->bad_run=0;
     uint32_t elapsed=DWT->CYCCNT-begin;
     if (elapsed>s->worst_cycles) s->worst_cycles=elapsed;
     __DMB();

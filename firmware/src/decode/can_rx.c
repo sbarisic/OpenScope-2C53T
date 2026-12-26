@@ -69,7 +69,9 @@ static inline unsigned consume(cr_parser *p, unsigned bit, unsigned data_period)
         return MORE;
     }
     if (p->field <= CHECK15 || (p->field == DELIMITER && p->repeated == 5)) {
-        if (p->field < CHECK15) fd_check(p,bit);
+        /* Past FDF, Classical frames need only the CRC-15 path. */
+        if (p->field <= FDF || ((f->flags & CR_FD) && p->field < CHECK15))
+            fd_check(p,bit);
         if (p->repeated == 5) {
             if (bit == p->prev) return BAD_STUFF;
             p->prev = bit;
@@ -325,19 +327,31 @@ void cr_feed(cr_rx *r, const uint8_t *bytes, unsigned len)
      * byte, particularly at the slow rates. */
     unsigned run = 0, current = r->last;
     for (unsigned i=0;i<len;i++) {
-        unsigned b = bytes[i];
-        unsigned transitions = (b ^ (b>>1) ^ (current<<7)) & 255;
+        /* One transition mask per 32 samples. memcpy permits the two-byte
+         * alignment of the DMA ring and arbitrary fragments in replay. */
+        uint32_t b;
+        unsigned width=8;
+        if (len-i>=4) {
+            memcpy(&b,bytes+i,4);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            b=__builtin_bswap32(b);
+#endif
+            width=32;
+            i+=3;
+        } else b=(uint32_t)bytes[i]<<24;
+        uint32_t transitions=b ^ (b>>1) ^ ((uint32_t)current<<31);
+        if (width==8) transitions&=0xff000000u;
         unsigned prev = 0;
         while (transitions) {
-            unsigned at = __builtin_clz(transitions)-24;
+            unsigned at = __builtin_clz(transitions);
             run += at-prev;
             if (run) span(r,current,run);
             current ^= 1;
             prev = at;
             run = 0;
-            transitions ^= 128u>>at;
+            transitions ^= 0x80000000u>>at;
         }
-        run += 8-prev;
+        run += width-prev;
         if (run >= 4096) { span(r,current,run); run = 0; }
     }
     if (run) span(r,current,run);

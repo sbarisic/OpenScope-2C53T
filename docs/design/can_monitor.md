@@ -1,10 +1,10 @@
 # Passive CAN monitor
 
-**Status** — offline prototype for the FNIRSI 2C53T. The FPGA timing report and the MCU build pass. Analog thresholds, the DMA path on silicon and sustained reception with the screen active still need a reference-bus comparison. The scope has no CAN transmit, ACK or termination path.
+**Status** — bench-tested with Classical CAN on the FNIRSI 2C53T. The scope has no CAN transmit, ACK or termination path. CAN FD and sustained reception still need a reference-bus comparison.
 
 ## Handheld controls
 
-Open **Settings → CAN Monitor**. A new session starts with differential input, automatic timing and a threshold estimated from the selected probe factors and zero references. The PC application and USB streaming are independent of this mode. History, filters and settings are kept in RAM until exit.
+Open **MENU → CAN Monitor**. A new session starts with differential input, automatic timing and a threshold estimated from the selected probe factors and zero references. The PC application and USB streaming are independent of this mode. History, filters and settings are kept in RAM until exit.
 
 | Key | Action |
 |---|---|
@@ -23,6 +23,30 @@ Live rows show the most recent payload, integer Hz from the last two timestamps 
 Up to 256 distinct (format, ID) keys retain their original rows. FULL means new IDs have stopped getting live rows. Their valid frames remain eligible for history. History retains the last 512 matching records, replacing the oldest first. Both standard and extended identifiers keep their original width. A gap or resume starts a new timing segment.
 
 Each filter allows 16 alternatives. An empty list passes everything. Select Add to start from the selected ID. MOVE changes identifier width, Left / Right selects a digit, Up / Down selects 0–F or X, and OK adds it. For example, `28X` selects 280–28F and `18DAXXXX` selects extended IDs 18DA0000–18DAFFFF. OK on a rule removes it. Display filtering hides rows in both views without deleting anything. Capture filtering applies only to future history entries. The live table continues to count all valid traffic.
+
+## USB diagnostics
+
+The instrument's USB serial console stays available in CAN Monitor.
+It accepts the following commands while the monitor owns acquisition.
+The binary scope and meter protocols stay disabled. Use a separate,
+isolated bench for USB testing. Both probe grounds share the USB return.
+
+| Command | Result |
+|---|---|
+| `can status` | Session state, fault, nominal lock in bit/s, totals, thresholds, errors, queue use and most recent bank tag. |
+| `can live 0` | First live ID, frame flags, DLC, length, occurrence count, segment, timestamp in hexadecimal 12.5 MHz ticks and payload in hex. |
+| `can history 0` | Most recent retained frame. Increase the zero-based age to walk backward. Pause before paging for a stable list. |
+| `can bank` | Most recently consumed FPGA packet as 520 hex-encoded bytes, including its 8-byte header with the corrected tag. Available only while running. |
+| `can headers` | First 32 raw 8-byte SPI headers since start or resume, concatenated in hex. Bytes 4 and 5 are the little-endian bank tag. |
+| `btn auto` | One handheld key press. The other button names also work. Repeated presses in a single command are blocked. |
+| `screen dumpbin` | LCD snapshot for scripts/screenshot.py. Display updates wait during the transfer. Reception continues. |
+| `can exit` | Return to mode selection from any CAN page. |
+
+States 0 through 5 mean off, entering, running, stopped, fault and leaving.
+Faults 0 through 5 mean none, FPGA version, input setup, DMA or packet
+integrity, timeout and memory. Frame flag bits 0 through 5 identify
+extended ID, remote request, FD, BRS, ESI and ACK respectively. The
+monitor reports an observed ACK. It never drives either CAN line.
 
 ## Input and timing
 
@@ -44,9 +68,11 @@ Invalid frames do not occupy history. Counters separate CRC, stuffing, format an
 
 ## Data path and budgets
 
-The FPGA compares unaveraged inputs at 12.5 MHz. Each decision is one bit, packed MSB first, with recessive equal to one. Each 520-byte read carries 4,096 decisions and an eight-byte header. That gives 327.68 µs per bank and 6.25 samples per 2 Mbit/s bit. The two FPGA banks share the existing capture RAM. The MCU reads over SPI3 with DMA1 channels 1 and 2. A 28-slot ring has 27 usable entries plus a separate discard destination. Tags expose skipped blocks without joining partial frames. The 16-bit tag wraps every 21.47 seconds. A bad marker, ambiguous tag jump, DMA fault or 100 ms stall stops reception.
+The FPGA compares unaveraged inputs at 12.5 MHz. Each decision is one bit, packed MSB first, with recessive equal to one. Each 520-byte read carries 4,096 decisions and an eight-byte header. That gives 327.68 µs per bank and 6.25 samples per 2 Mbit/s bit. The two FPGA banks share the existing capture RAM. The MCU reads over SPI3 with DMA1 channels 1 and 2. A 28-slot ring has 27 usable entries plus a separate discard destination. Tags expose skipped blocks without joining partial frames. The 16-bit tag wraps every 21.47 seconds. A rejected packet breaks the decoder epoch. Three consecutive rejections, a DMA fault or a 100 ms stall stop reception.
 
-The acquisition task owns SPI, the parser and the shared memory lease. The display task renders changed 320 × 16 strips. The input task queues key events. A session uses 94,968 of 99,840 shared bytes, including history, live rows, DMA buffers and a strip. Stop releases the hardware while retaining the session. Exit also releases the pool and restores any previously active FFT or persistence owner. The CAN monitor makes no calibration or configuration flash writes.
+On the instrument image with CRC `C9AAA62C`, the first tags read `0 1 2 3 0 1 2 3 8 9 10 11` at the normal SPI speed. A 30 MHz check reproduced the first backward jump. The driver recognizes the initial five headers and checks the bank cadence before enabling the bit 2 workaround (`masked=1`). Only the expected next tag with that single bit missing gets repaired. A delay of two bank periods breaks continuity. A real set bit disables the workaround. Compare `repaired` with `rejected`, queue drops (`discard`) and decoder gaps (`gaps`) in `can status`. The sample payload and CAN CRC checks are unchanged.
+
+The acquisition task owns SPI, the parser and the shared memory lease. The display task renders changed 320 × 16 strips. The input task and USB console queue key events. A session uses 95,240 of 99,840 shared bytes on ARM, including history, live rows, DMA buffers and a strip. Stop releases the hardware while retaining the session. Exit also releases the pool and restores any previously active FFT or persistence owner. The CAN monitor makes no calibration or configuration flash writes.
 
 At 240 MHz the gross budget is about 78,643 MCU cycles per bank. The performance screen shows peak SPI and decode durations in cycles, queue high water, discarded reads and known missing banks. SPI and decode can overlap. Stack and heap minima are sampled at stop. Overflow requires investigation even if the decoder later resynchronizes.
 
@@ -84,8 +110,23 @@ The 100 wire fixtures use output from [Pierre Molinaro's independent generators]
 | FPGA stream, hold, fast and slow acquisition | Passed. Timing checks reported 190 / 86 / 70 MHz for fast / SPI / slow. |
 | ARM guest | 734,860 bytes in the original CAN build, 736,380 with differential meter refresh. The image limit is 757,760 bytes. Stack vector, reset, EXINT0, DMA IRQ and both embedded bitstream copies verified. |
 
+## Classical CAN bench results
+
+![Handheld CAN Monitor showing both test payloads at 500 kbit/s](../screenshots/can-bench-500k.png)
+
+The resident OpenScope build with CRC `28C3DA9A` received short bursts from a USB-only LS_CANable v2.1 using two 1× probes in differential mode. Each fresh session started with automatic timing. ID `123` carried `11 22 33 44 AA 55 00 FF` and ID `456` carried `43 41 4E 00 55 AA FE 01`. The console returned both payloads at every speed. There was no ACK-capable peer. The counts include repeated transmissions of each test frame.
+
+| Auto lock | ID 123 | ID 456 | Peak queue out of 27 | Missing banks |
+|---|---:|---:|---:|---:|
+| 125 kbit/s | 206 | 202 | 2 | 0 |
+| 250 kbit/s | 413 | 404 | 2 | 0 |
+| 500 kbit/s | 827 | 809 | 2 | 0 |
+| 1 Mbit/s | 1,654 | 1,616 | 5 | 0 |
+
+No CRC errors, format errors, discarded reads or capture gaps were reported. The stuffing counter rose once per burst. During a separate 1 Mbit/s check it rose between the last in-burst read and the first read after controller reset. The 500 kbit/s session crossed a tag wrap without a gap. Remote statistics, screenshots, live IDs, history, pause, resume and exit worked over USB.
+
 ## Physical acceptance still open
 
-All ten nominal rates and both switched speeds remain unverified on every analog input. After separate approval to install and test, start with the E78A and an independent receiver. Confirm the nominal rate from the reference capture before evaluating Auto. Use 500 kbit/s only as a hypothesis. Compare frame order, identifiers, DLC, data and relative timestamps over a common interval. Include a run longer than 22 seconds for tag wrap, with each run capped at one minute. Repeat with the three input configurations, inspecting frames and stopping and resuming. Record gaps, queue depth, peak service times and memory margins. Verify return to scope, meter and USB streaming.
+The six slower presets, single-channel inputs and sustained reception on an acknowledged bus still need testing. Use an independent receiver to compare frame order, identifiers, DLC, data and relative timestamps over a common interval. Include a run longer than 22 seconds for tag wrap. Repeat with the three input configurations, inspecting frames and stopping and resuming. Record gaps, queue depth, peak service times and memory margins.
 
 Validate FD separately using a verified FD-capable source, ACK-capable peer and independent receiver on a controlled bench. Include mixed frames, extended IDs, 64-byte payloads and sustained switched traffic. Require matching frames and no unexplained loss before claiming continuous 2 Mbit/s support.

@@ -111,6 +111,10 @@ SECTIONS
     *arm_cfft_radix8_f32.o(.text .text.*)
     *arm_cmplx_mag_f32.o(.text .text.*)
     *arm_scale_f32.o(.text .text.*)
+    /* A 4096-sample CAN bank arrives every 327.68 us. The DMA driver
+     * alone cannot keep up if the per-edge decoder runs in slow flash. */
+    *can_rx.o(.text .text.* .rodata .rodata.*)
+    *can_monitor.o(.text.cm_store .text.cm_match)
     *(.text.fast .text.fast.*)
     . = ALIGN(4);
     _efast = .;
