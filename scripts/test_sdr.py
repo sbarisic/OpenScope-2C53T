@@ -83,7 +83,7 @@ def replay(folder, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--capture', type=Path)
-    parser.add_argument('--symbols', type=Path, help='replay an SDR symbols snapshot')
+    parser.add_argument('--symbols', type=Path, help='replay an SDR history or legacy symbols snapshot')
     parser.add_argument('--cc', default=os.environ.get('CC', 'cc'))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as d:
@@ -92,13 +92,26 @@ def main():
         subprocess.run(cc + [SRC/'als162.c', ROOT/'firmware/tests/test_als162.c', '-lm', '-o', binary], check=True)
         if args.symbols:
             data = args.symbols.read_bytes()
-            if len(data) != 3616:
-                parser.error('expected 3616-byte SDR symbols snapshot')
+            if len(data) not in (3616, 3736):
+                parser.error('expected SDR symbols or history snapshot')
             epoch, frames, count, tick = struct.unpack_from('<4I', data)
             if count > min(frames, 15):
                 parser.error('invalid symbol history')
             print(f'epoch={epoch} frames={frames} stored={count} tick={tick}', flush=True)
-            subprocess.run([binary, 'symbols'], input=data[16:16+count*240], check=True)
+            if len(data) == 3616:
+                print('Legacy symbols snapshot assumes consecutive minutes.', flush=True)
+                subprocess.run([binary, 'symbols'], input=data[16:16+count*240], check=True)
+            else:
+                groups = []
+                for i in range(count):
+                    ms, run = struct.unpack_from('<II', data, 3616+8*i)
+                    if not i or run != prev_run or not 58000 <= ((ms-prev_ms) & 0xffffffff) <= 62000:
+                        groups.append((i, ms, run))
+                    prev_ms, prev_run = ms, run
+                for j, (first, ms, run) in enumerate(groups):
+                    end = groups[j+1][0] if j+1 < len(groups) else count
+                    print(f'Run {run}, starting at frame {frames-count+first+1} ({ms} ms)', flush=True)
+                    subprocess.run([binary, 'symbols'], input=data[16+first*240:16+end*240], check=True)
             return
         for fault in ['clean','gap','date','parity','noise','am','marker','partial','inverted','fade']:
             print(fault, flush=True)

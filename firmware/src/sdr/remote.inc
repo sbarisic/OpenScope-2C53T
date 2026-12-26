@@ -34,18 +34,22 @@ static void describe(uint32_t now)
     unsigned age=(now-d->updated)/1000;
     char time[16],date[16];
     als_date t=clock_text(s,d,now,time,date);
-    if(!d->verified&&!d->estimated) age=0;
+    bool minute=time[3]!='-',hour=time[0]!='-',day=date[0]!='-';
+    bool visible=minute||hour||day;
+    if(!visible) age=0;
     snprintf(remote.status,sizeof remote.status,
         "OpenScope SDR v1\r\nBuild: " __DATE__ " " __TIME__ "\r\n"
         "online=%u center=%u epoch=%u blocks=%u gaps=%u drops=%u underruns=%u pixels=%lu\r\n"
-        "keys=%lu view=%u carrier=%u aligned=%u frames=%u score=%u verified=%u\r\n"
+        "keys=%lu view=%u carrier=%u aligned=%u frames=%u score=%u verified=%u kept=%u run=%u ranks=%u profiles=%u queue=%u slice_us=%u\r\n"
         "estimated=%u age=%u time=%s date=%s summer=%d offset_mHz=%d minute=%u hour=%u day=%u\r\n"
         "freq=%u span=%u range=%u clip=%u volume=%u filter=%u cursor=%u zoom=%u done=%u snap=%u usable=%u window=%u clip_n=%lu unstable=%u\r\n"
         "cache:  A=%lu/%08lX B=%lu/%08lX\r\n",
         online,center,(unsigned)applied,produced,loss,dropped,starved,(unsigned long)lcd_stat_px,
         (unsigned long)key_scans,page,s?s->carrier:0,s?s->aligned:0,s?s->frames:0,
-        s?(unsigned)s->quality:0,d->verified,d->estimated,age,time,date,d->verified?t.summer:-1,s?(int)(s->offset*1000):0,
-        d->confidence[0],d->confidence[1],d->confidence[2],
+        s?(unsigned)s->quality:0,d->verified,
+        s?als_stored(&ram->clock):0,s?ram->clock.run:0,s?ram->clock.ranked:0,s?ram->clock.profiles:0,peak_queue,peak_step/240,
+        visible&&d->estimated,age,time,date,d->verified?t.summer:-1,s?(int)(s->offset*1000):0,
+        minute?d->confidence[0]:0,hour?d->confidence[1]:0,day?d->confidence[2]:0,
         frequency,spans[span],range,clipped,volume,filter,cursor,zoom,done,snap,
         s?s->usable:0,s?s->window:0,(unsigned long)clip_count,s?s->unstable:0,
         (unsigned long)fw_loader_slot_size(0),(unsigned long)fw_loader_slot_crc(0),
@@ -96,11 +100,15 @@ static void service_remote(uint32_t now,uint16_t held_keys)
             started=now;
             remote.state=SAMPLING;
             return;
+        case R_PROFILE:
+            if(page!=CLOCK || !als_profile(&ram->clock)) {complete("need idle clock decoder");return;}
+            break;
+        case R_HISTORY:
         case R_SYMBOLS: {
             if(page!=CLOCK) {complete("clock only");return;}
             als_clock *a=&ram->clock;
             /* Exclude the in-progress row. Unused rows are zeroed. */
-            unsigned n=a->out.window<ALS_WINDOW ? a->out.window : ALS_WINDOW-1;
+            unsigned n=als_stored(a);
             uint32_t meta[]={trace_epoch,a->out.frames,n,now};
             uint8_t *p=ram->snapshot;
             memcpy(p,meta,sizeof meta);
@@ -109,6 +117,17 @@ static void service_remote(uint32_t now,uint16_t held_keys)
             for(unsigned j=0;j<n;j++)
                 memcpy(p+j*sizeof a->soft[0],a->soft[(a->frame-n+j)%ALS_WINDOW],sizeof a->soft[0]);
             remote.bytes=sizeof meta+(ALS_WINDOW-1)*sizeof a->soft[0];
+            if(op==R_HISTORY) {
+                /* Append timestamps and segment IDs in the same row order.
+                 * The original symbols layout remains a prefix. */
+                p=ram->snapshot+remote.bytes;
+                for(unsigned j=0;j<ALS_WINDOW-1;j++) {
+                    unsigned k=(a->frame-n+j)%ALS_WINDOW;
+                    uint32_t tag[]={j<n?a->boundary[k]:0,j<n?a->segment[k]:0};
+                    memcpy(p,tag,sizeof tag);p+=sizeof tag;
+                }
+                remote.bytes=p-ram->snapshot;
+            }
             remote.first=a->out.frames-n;
             remote.epoch=trace_epoch;
             break;
@@ -150,6 +169,7 @@ static void service_remote(uint32_t now,uint16_t held_keys)
         case R_HOME: case R_SPECTRUM: case R_AM: case R_CLOCK: case R_SCAN: case R_SETTINGS: {
             unsigned dest=op==R_HOME?HOME:op==R_CLOCK?CLOCK:op==R_SCAN?SCAN:
                           op==R_AM?AM:op==R_SETTINGS?SETTINGS:SPECTRUM;
+            if(dest==CLOCK && page==CLOCK) break; /* keep the running session */
             from_scan=done=false;
             if(dest==SCAN){cursor=frequency;zoom=0;}
             if(dest!=HOME) selection=dest-1;

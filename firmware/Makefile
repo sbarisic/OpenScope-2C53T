@@ -280,7 +280,7 @@ LDFLAGS += -lc -lm -lnosys
 TARGET = firmware
 ifneq (,$(filter guest-sdr,$(MAKECMDGOALS)))
 C_SOURCES += src/sdr/als162.c src/sdr/receiver.c src/sdr/radio_app.c
-CFLAGS += -Isrc/sdr -I$(BUILD_DIR)
+CFLAGS += -Isrc/sdr -I$(BUILD_DIR) -MMD -MP
 $(BUILD_DIR)/receiver.o $(BUILD_DIR)/als162.o $(BUILD_DIR)/radio_app.o: CFLAGS += -O2
 endif
 all: $(BUILD_DIR)/$(TARGET).bin
@@ -294,6 +294,12 @@ OBJECTS += $(addprefix $(BUILD_DIR)/,$(notdir $(ASM_SOURCES:.s=.o)))
 OBJECTS := $(OBJECTS:.S=.o)
 vpath %.s $(sort $(dir $(ASM_SOURCES)))
 vpath %.S $(sort $(dir $(ASM_SOURCES)))
+
+# SDR's UI and USB code share structure layouts and include remote.inc.
+# Rebuild their consumers together after header-only protocol changes.
+ifneq (,$(filter guest-sdr,$(MAKECMDGOALS)))
+-include $(OBJECTS:.o=.d)
+endif
 
 # The selector also depends on target-specific preprocessor flags.
 # Re-select on incremental links even when switching to an older header.

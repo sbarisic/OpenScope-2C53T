@@ -37,6 +37,8 @@ static QueueHandle_t buttons;
 static arm_cfft_instance_f32 fft;
 static uint8_t scratch[FW_LOADER_SCRATCH_MIN];
 static volatile unsigned wr,rd,pout,pin,dropped,starved,produced;
+static volatile unsigned peak_queue;
+static unsigned peak_step;
 static volatile bool sound,online,failed,parked,priming;
 static volatile uint32_t request,applied;
 static unsigned page,selection,frequency=162000,span,step=3,range=2,volume=4,filter=1;
@@ -59,7 +61,11 @@ static void clock_sample(float i,float q,unsigned flags)
     ++sample_seq;
     als_status *s=&ram->clock.out;
     bool had_estimate=s->estimated;
+    bool ranking=ram->clock.search.count && ram->clock.search.step<ALS_SEARCH_STEPS;
+    uint32_t start=DWT->CYCCNT;
     als_feed(&ram->clock,i,q,flags!=0,xTaskGetTickCount());
+    uint32_t elapsed=DWT->CYCCNT-start;
+    if(ranking && elapsed>peak_step) peak_step=elapsed;
     if(had_estimate && !s->estimated && !s->verified && !saved.verified)
         memset(&saved,0,sizeof saved);
 }
@@ -148,6 +154,8 @@ static SDR_HOT void capture(void *unused)
         if(!radio_read(b)) {vTaskDelay(1);continue;}
         if((b->tag>>24)!=(applied&255)) continue;
         produced++;
+        unsigned queued=full ? 31u : (next-rd)&31u;
+        if(queued>peak_queue) peak_queue=queued;
         if(full) dropped++;
         else {__DMB();wr=next;}
     }
@@ -168,7 +176,7 @@ static void tune(unsigned hz)
 {
     restart_dsp(); clipped=false;
     taskENTER_CRITICAL();
-    rd=wr; center=hz; generation=++request;
+    rd=wr; peak_queue=peak_step=0; center=hz; generation=++request;
     taskEXIT_CRITICAL();
     expect=0;
 }
@@ -280,9 +288,7 @@ static SDR_HOT void consume(radio_block *b)
         loss+=gap;
         restart_dsp();
         if(page==CLOCK) {
-            als_status s=ram->clock.out;
-            if(s.estimated || s.verified) saved=s;
-            als_init(&ram->clock);
+            als_reacquire(&ram->clock);
         }
     }
     capture_snapshot(b,gap);
@@ -383,6 +389,7 @@ static als_date clock_text(const als_status *s,const als_status *d,uint32_t now,
     if(second) {
         if(!minute && now-d->evidence[1]>=60000u) hour=false;
         if((!minute || !hour) && now-d->evidence[2]>=60000u) day=false;
+        second=minute||hour||day;
         als_advance(&t,age);
     }
     if(s && s->aligned) {t.second=((ram->clock.tick+ram->clock.offset)/80)%60; second=true;}
@@ -398,18 +405,19 @@ static void show_clock(uint32_t now)
 {
     als_status *s=&ram->clock.out;
     als_status *d=(s->estimated||s->verified)?s:&saved;
-    bool known=d->verified||d->estimated;
     unsigned age=(now-d->updated)/1000;
-    bool live=d==s && s->carrier && s->aligned && age<65;
     char b[60];
     char calendar[16];
     als_date date=clock_text(s,d,now,b,calendar);
+    bool known=b[0]!='-' || b[3]!='-';
+    bool live=known && d==s && s->carrier && s->aligned && age<65;
     label(40,b,live&&d->verified?LIVE:GOLD,&font_large);
     if(calendar[0]!='-')
         snprintf(b,sizeof b,"%s  %s",calendar,d->verified?(date.summer?"CEST":"CET"):"");
     else strcpy(b,"Allouis  /  162 kHz");
     textrow(78,b,INK);
-    if(live && d->estimated && !d->confidence[0]) strcpy(b,"Estimate / minute unclear");
+    if(!known && calendar[0]!='-') strcpy(b,"Date only / time unclear");
+    else if(live && d->estimated && !d->confidence[0]) strcpy(b,"Estimate / minute unclear");
     else if(live && d->estimated && !d->confidence[1]) strcpy(b,"Estimate / hour unclear");
     else if(known) snprintf(b,sizeof b,"%s%s   %us ago",live?"":"Local / ",d->verified?"Verified":"Estimated",age);
     else if(!s->aligned) strcpy(b,"Acquiring time");
@@ -620,6 +628,8 @@ void radio_start(void)
 #ifdef RESIDENT
     if(rs_request()==RS_TRIAL) watchdog_init();
 #endif
+    CoreDebug->DEMCR|=CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL|=DWT_CTRL_CYCCNTENA_Msk;
     ram=(radio_storage*)shared_mem_acquire(SHMEM_OWNER_SDR);
     lcd_fill_rect(0,0,320,240,BG);
     textrow(110,"Starting receiver...",BLUE);

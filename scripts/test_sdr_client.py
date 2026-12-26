@@ -33,7 +33,7 @@ class Client(unittest.TestCase):
         self.assertEqual(port.writes, [b'sdr view clock\r\n'])
 
     def test_snapshots(self):
-        for command, size in [('screen', 38432), ('bins', 320), ('iq', 16256), ('baseband', 12800), ('trace',3908), ('symbols',3616)]:
+        for command, size in [('screen', 38432), ('bins', 320), ('iq', 16256), ('baseband', 12800), ('trace',3908), ('symbols',3616), ('history',3736)]:
             raw = bytes(i & 255 for i in range(size))
             header = f'DATA {size} {zlib.crc32(raw):08x} epoch=1\r\n'.encode()
             port = Port(header + raw + STATUS)

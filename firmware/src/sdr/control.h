@@ -6,7 +6,7 @@
 typedef enum {
     R_INVALID, R_STATUS, R_SCREEN, R_BINS, R_IQ, R_BASEBAND,
     R_HOME, R_SPECTRUM, R_AM, R_CLOCK, R_SCAN, R_SETTINGS,
-    R_TUNE, R_SPAN, R_RANGE, R_VOLUME, R_FILTER, R_SNAP, R_CURSOR, R_ZOOM, R_PICK, R_TRACE, R_RETURN, R_SYMBOLS
+    R_TUNE, R_SPAN, R_RANGE, R_VOLUME, R_FILTER, R_SNAP, R_CURSOR, R_ZOOM, R_PICK, R_TRACE, R_RETURN, R_SYMBOLS, R_HISTORY, R_PROFILE
 } radio_op;
 
 static inline radio_op parse_request(const char *line,unsigned *value)
@@ -26,6 +26,8 @@ static inline radio_op parse_request(const char *line,unsigned *value)
 #ifdef RESIDENT
     if(!strcmp(line,"return confirm")) return R_RETURN;
 #endif
+    if(!strcmp(line,"profile")) return R_PROFILE;
+    if(!strcmp(line,"history")) return R_HISTORY;
     if(!strcmp(line,"symbols")) return R_SYMBOLS;
     if(!strcmp(line,"trace")) return R_TRACE;
     if(!strcmp(line,"pick")) return R_PICK;

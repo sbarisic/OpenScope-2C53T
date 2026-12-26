@@ -21,7 +21,7 @@ def request(port, command):
     if header.startswith(b'DATA '):
         fields = header.split()
         length = int(fields[1])
-        sizes = {'screen': 38432, 'iq': 16256, 'bins': 320, 'baseband': 12800, 'trace': 3908, 'symbols': 3616}
+        sizes = {'screen': 38432, 'iq': 16256, 'bins': 320, 'baseband': 12800, 'trace': 3908, 'symbols': 3616, 'history': 3736}
         if length != sizes.get(command):
             raise ValueError('unexpected snapshot length')
         # Firmware v1 ends bulk transfers on a 64-byte packet. A following
@@ -105,7 +105,7 @@ def main():
     if len(ports) != 1:
         parser.error('expected one connected receiver with that serial')
     cmd = ' '.join(args.command) or 'status'
-    if cmd in ('screen', 'bins', 'iq', 'baseband', 'trace', 'symbols') and not args.out:
+    if cmd in ('screen', 'bins', 'iq', 'baseband', 'trace', 'symbols', 'history') and not args.out:
         parser.error('use -o to save a snapshot')
     with serial.Serial(ports[0], 115200, timeout=2, write_timeout=1) as port:
         time.sleep(0.3)  # allow Windows to assert DTR

@@ -15,10 +15,10 @@ All sizes include the 128-byte component header. End addresses are exclusive. Th
 | scope.rs2 | 0x08007000 | 0x08087000 | 524288 | 508908 | 15380 |
 | instrument.rs2 | 0x08087000 | 0x080A3800 | 116736 | 115766 | 970 |
 | streaming.rs2 | 0x080A3800 | 0x080C0000 | 116736 | 115766 | 970 |
-| radio.rs2 | 0x080C0000 | 0x080E3000 | 143360 | 133876 | 9484 |
+| radio.rs2 | 0x080C0000 | 0x080E3000 | 143360 | 135680 | 7680 |
 | sdr.rs2 | 0x080E3000 | 0x080FF800 | 116736 | 115766 | 970 |
 
-The first 28 KiB and last 2 KiB remain outside the installer. Preserve the factory updater, unit-specific calibration, option bytes and settings. The resident links need 224 KiB SRAM. The link audits found 5160 and 4464 bytes free below the handoff after reserved allocations, respectively. Neither number measures runtime stack use. The receiver runs in upper flash with wait states. Its capture, DSP and drawing loops are copied into RAM at startup.
+The first 28 KiB and last 2 KiB remain outside the installer. Preserve the factory updater, unit-specific calibration, option bytes and settings. The resident links need 224 KiB SRAM. The link audits found 5160 and 4544 bytes free below the handoff after reserved allocations, respectively. Neither number measures runtime stack use. The receiver runs in upper flash with wait states. Its capture, DSP and drawing loops are copied into RAM at startup.
 
 Each FPGA package contains the original 115638 wire bytes exactly once. Offline 1 KiB LZ4 blocks measured 60435, 57717 and 47145 bytes including headers. DEFLATE with a 2 KiB window measured 40091, 37919 and 29258. Those are storage experiments, excluding target decoder and workspace. Neither codec has qualified configuration timing. The fixed regions already fit raw payloads and reject other codecs. A smaller package would reclaim no application pages without a new layout.
 

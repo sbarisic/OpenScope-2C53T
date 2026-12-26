@@ -63,7 +63,33 @@ static void time_only(void) {
         }
     }
 }
+static void retained(void) {
+    als_clock a;
+    als_init(&a);
+    for(unsigned n=1;n<=21;n++) {
+        a.soft[a.frame%ALS_WINDOW][0]=(float)n;
+        a.marker_gap=true;
+        als_finish(&a,n*60000);
+        if(n==11 || n==16) {
+            a.soft[a.frame%ALS_WINDOW][0]=42;
+            als_reacquire(&a);
+            assert(!a.out.window && !a.out.aligned && !a.out.carrier);
+            assert(!a.soft[a.frame%ALS_WINDOW][0]);
+        }
+    }
+    assert(a.out.frames==21 && a.out.window==5 && als_stored(&a)==15);
+    for(unsigned n=7;n<=21;n++) {
+        unsigned i=(n-1)%ALS_WINDOW;
+        assert(a.soft[i][0]==(float)n && a.boundary[i]==60000*n);
+        assert(a.segment[i]==(unsigned)(n>11)+(n>16));
+    }
+    assert(als_profile(&a) && !als_profile(&a));
+    for(unsigned i=0;i<ALS_SEARCH_STEPS;i++) als_feed(&a,0,0,false,i*5/2);
+    assert(a.profiles==1 && !a.ranked && !a.out.estimated && !a.out.verified);
+    assert(a.frame==21 && a.out.window==5 && als_stored(&a)==15);
+}
 int main(int argc,char **argv) {
+    retained();
     time_only();
     false_hour();
     weak_rows();
@@ -100,6 +126,7 @@ int main(int argc,char **argv) {
         case 'w': assert(a.out.aligned && !a.out.good && fabs(a.offset/80.-4.79)<.05);
             /* The six-minute recording starts just before the inferred
              * 23:26 announcement. 23:31 is the last complete boundary. */
+            assert(a.ranked && !a.profiles);
             assert(a.out.estimated && !a.out.verified &&
                    a.out.confidence[0] && a.out.confidence[1] && a.out.confidence[2]);
             assert(a.out.date.hour==23 && a.out.date.minute==31 &&

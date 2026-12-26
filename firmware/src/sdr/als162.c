@@ -5,6 +5,7 @@
 #include "hot.h"
 #include "als_codes.h"
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 
 static int days(int y,int m) {
@@ -113,7 +114,7 @@ static SDR_HOT int estimate(als_clock *a,int field,int minute)
  * contributes its soft score plus a bit-count term shared by every other
  * date of that weight. A second-best date matters even within one group.
  * No RTC, PC clock, or assumed year. */
-typedef struct {float best,second; int value;} ranking;
+typedef als_rank ranking;
 static inline void offer(ranking *r,float score,int value)
 {
     if(score>r->best) {
@@ -132,14 +133,14 @@ static part piece(const float *b,unsigned v,unsigned n)
     unsigned x=v%10+16*(v/10);
     return (part){dot(b,x,n),__builtin_popcount(x)};
 }
-static SDR_HOT void rank_dates(const float *b,ranking *group)
+static SDR_HOT void rank_dates(const float *b,ranking *group,unsigned first)
 {
     part day[32],week[8],month[13];
     for(unsigned j=1;j<=31;j++) day[j]=piece(b,j,6);
     for(unsigned j=1;j<=7;j++) week[j]=piece(b+6,j,3);
     for(unsigned j=1;j<=12;j++) month[j]=piece(b+9,j,5);
-    unsigned w=6; /* Saturday, 2000-01-01. */
-    for(unsigned y=0;y<100;y++) {
+    unsigned w=1+(5+365*first+(first+3)/4)%7; /* Saturday, 2000-01-01. */
+    for(unsigned y=first;y<first+5;y++) {
         part year=piece(b+14,y,8);
         for(unsigned m=1;m<=12;m++) {
             unsigned n=days(2000+y,m),ones=year.ones+month[m].ones;
@@ -157,11 +158,22 @@ static SDR_HOT void rank_dates(const float *b,ranking *group)
  * For each minute the four bit-count symbols depend only on the combined
  * weights, so cache them by half-weight instead of rescoring every date.
  * A midnight crossing keeps the simpler rollover-aware time path. */
-static SDR_HOT bool refine(als_clock *a,int *m,int *h,als_date *d)
+enum { DATE_STEPS=20, SEARCH_STEPS=ALS_SEARCH_STEPS };
+_Static_assert(SEARCH_STEPS==DATE_STEPS+60,"one step per minute hypothesis");
+static const ranking blank={-1e9f,-1e9f,-1};
+
+/* By the end of second 58 all payload bits are available. Spread the
+ * calendar and sequence search over 80 input samples (200 ms) during
+ * second 59. The capture queue only covers 39 ms. Publish at the actual
+ * minute boundary, or omit the refinement if synchronization changed. */
+static void prepare(als_clock *a)
 {
-    const unsigned count=a->out.window;
-    if(count<5) return false;
-    float sum[23]={0};
+    als_search *work=&a->search;
+    *work=(als_search){0};
+    unsigned count=a->out.window;
+    if(count<ALS_WINDOW) ++count;
+    if(count<5 || a->out.verified) return;
+    float *sum=work->sum;
     unsigned seen=0,marks=0;
     for(unsigned f=0;f<count;f++) {
         const float *b=a->soft[(a->frame-f)%ALS_WINDOW];
@@ -170,11 +182,20 @@ static SDR_HOT bool refine(als_clock *a,int *m,int *h,als_date *d)
         }
         for(unsigned j=3;j<=6;j++) marks+=fabsf(b[j])>=.08f;
     }
-    if(seen<4*18 || marks<12) return false;
-    ranking blank={-1e9f,-1e9f,-1},group[12],times=blank,plain=blank,date=blank;
-    for(int k=0;k<12;k++) group[k]=blank;
-    rank_dates(sum,group);
-    for(unsigned minute=0;minute<60;minute++) {
+    if(seen<4*18 || marks<12) return;
+    work->count=count;
+    work->times=work->plain=work->date=blank;
+    for(int k=0;k<12;k++) work->group[k]=blank;
+}
+static SDR_HOT void search_step(als_clock *a)
+{
+    als_search *work=&a->search;
+    unsigned count=work->count,step=work->step++;
+    ranking *group=work->group;
+    if(step<DATE_STEPS) {
+        rank_dates(work->sum,group,step*5);
+    } else {
+        unsigned minute=step-DATE_STEPS;
         float hour[2][7]={{0}}, extra[2][15]={{0}}, ms=0;
         for(unsigned f=0;f<count;f++) {
             const float *b=a->soft[(a->frame-f)%ALS_WINDOW];
@@ -189,7 +210,7 @@ static SDR_HOT bool refine(als_clock *a,int *m,int *h,als_date *d)
             unsigned wn=__builtin_popcount(now)/2,wp=__builtin_popcount(prev)/2;
             float s=ms+dot(hour[0],now,7)+dot(hour[1],prev,7);
             int id=60*t+minute;
-            offer(&plain,s,id);
+            offer(&work->plain,s,id);
             ranking r=blank;
             for(unsigned k=0;k<12;k++) {
                 if(group[k].value<0) continue;
@@ -197,10 +218,36 @@ static SDR_HOT bool refine(als_clock *a,int *m,int *h,als_date *d)
                 offer(&r,group[k].best+bonus,group[k].value);
                 offer(&r,group[k].second+bonus,-1);
             }
-            if(s+r.best>times.best) date=r;
-            offer(&times,s+r.best,id);
+            if(s+r.best>work->times.best) work->date=r;
+            offer(&work->times,s+r.best,id);
         }
     }
+    if(work->step==SEARCH_STEPS) {
+        if(work->profile) {
+            /* The USB timing probe must never publish an estimate. */
+            work->count=0;
+            ++a->profiles;
+        } else ++a->ranked;
+    }
+}
+/* Time one full-window pass on the receiver, even before 16 minutes
+ * have elapsed. Empty slots are zero. No results enter the live clock.
+ * The real search always preempts this optional diagnostic. */
+bool als_profile(als_clock *a)
+{
+    if(a->search.count) return false;
+    a->search=(als_search){.count=ALS_WINDOW,.profile=true,.times=blank,.plain=blank,.date=blank};
+    for(unsigned k=0;k<12;k++) a->search.group[k]=blank;
+    for(unsigned f=0;f<ALS_WINDOW;f++)
+        for(unsigned j=0;j<23;j++) a->search.sum[j]+=a->soft[f][36+j];
+    return true;
+}
+static bool refine(als_clock *a,int *m,int *h,als_date *d)
+{
+    als_search *work=&a->search;
+    unsigned count=work->count;
+    if(work->profile || !count || work->step!=SEARCH_STEPS || count!=a->out.window) return false;
+    ranking plain=work->plain,times=work->times,date=work->date;
     /* Time alone must support the same winner. Unstable minute estimates
      * need an extra observation and wider separation from alternatives. */
     float required=*m<0 ? 5.f : 3.f;
@@ -227,8 +274,20 @@ static bool calendar(const float *b,als_date *d)
     d->year=2000+y; d->month=mo; d->day=day;
     return true;
 }
-void als_finish(als_clock *a,uint32_t ms)
+static void commit_frame(als_clock *a,uint32_t ms)
 {
+    /* A lost boundary must never make two distant rows look consecutive.
+     * Timestamp subtraction is modulo 2^32, including across tick wrap. */
+    if(a->out.window) {
+        uint32_t elapsed=ms-a->boundary[(a->frame-1)%ALS_WINDOW];
+        if(elapsed<58000u || elapsed>62000u) {
+            ++a->run;
+            a->valid=a->out.window=a->search.count=0;
+            a->marker_gap=true;
+        }
+    }
+    a->boundary[a->frame%ALS_WINDOW]=ms;
+    a->segment[a->frame%ALS_WINDOW]=a->run;
     als_date d={0};
     als_status *s=&a->out;
     float *b=a->soft[a->frame%ALS_WINDOW];
@@ -282,9 +341,37 @@ void als_finish(als_clock *a,uint32_t ms)
             s->verified=0; s->estimated=1; s->date=t; s->updated=ms;
         }
     }
+    a->search.count=0;
     a->marker_gap=false;
     a->frame++;
     memset(a->soft[a->frame%ALS_WINDOW],0,sizeof a->soft[0]);
+}
+/* Host replay already has the entire row and no acquisition deadlines. */
+void als_finish(als_clock *a,uint32_t ms)
+{
+    prepare(a);
+    while(a->search.count && a->search.step<SEARCH_STEPS) search_step(a);
+    commit_frame(a,ms);
+}
+unsigned als_stored(const als_clock *a)
+{
+    return a->frame<ALS_WINDOW ? a->frame : ALS_WINDOW-1;
+}
+static void break_sequence(als_clock *a)
+{
+    if(a->out.window || a->out.aligned) ++a->run;
+    a->out.aligned=a->valid=a->out.window=0;
+    a->out.unstable=0;
+    a->search.count=0;
+    a->marker_gap=false;
+    memset(a->soft[a->frame%ALS_WINDOW],0,sizeof a->soft[0]);
+}
+void als_reacquire(als_clock *a)
+{
+    break_sequence(a);
+    memset((unsigned char*)a+offsetof(als_clock,search),0,sizeof *a - offsetof(als_clock,search));
+    a->out.carrier=0;
+    a->out.quality=a->out.peak=a->out.runner=a->out.offset=0;
 }
 void als_init(als_clock *a) {memset(a,0,sizeof *a);}
 static als_iq rotate(als_iq x,als_iq y) {
@@ -333,10 +420,7 @@ static SDR_HOT void lock_position(als_clock *a) {
     a->out.peak=pk; a->out.runner=second;
     if(a->out.quality<6 || pk<second*1.12f) {
         a->stable=0;
-        if(++a->lost>=8) {
-            a->out.aligned=a->valid=a->out.window=0;
-            memset(a->soft,0,sizeof a->soft);
-        }
+        if(++a->lost==8) break_sequence(a);
         return;
     }
     a->lost=0;
@@ -346,8 +430,7 @@ static SDR_HOT void lock_position(als_clock *a) {
     a->prev=which;
     if(a->stable>=3) {
         if(a->out.aligned && (which+4800-a->offset+2)%4800>4) {
-            a->out.window=a->valid=0;
-            memset(a->soft,0,sizeof a->soft);
+            break_sequence(a);
         }
         a->offset=which;
         a->out.aligned=1;
@@ -370,14 +453,11 @@ static SDR_HOT void process(als_clock *a,als_iq x,bool gap,uint32_t ms) {
         a->lo.i*=r; a->lo.q*=r;
         a->epoch=power<a->power*.06f ? a->epoch+1 : 0;
         if(a->epoch>=4) {
-            als_status s=a->out;
-            als_init(a); a->out=s;
-            a->out.window=a->out.carrier=a->out.aligned=0; return;
+            als_reacquire(a); return;
         }
     }
     float den=160*fmaxf(power,a->power*.15f);
     a->phase[k]=(v.q*a->sum.i-v.i*a->sum.q)/den;
-    a->level[k]=(v.i*a->sum.i+v.q*a->sum.q)/den;
     a->missing[k]=gap;
     if(t<239) return;
     // Correlate the last 800 ms against the 60 possible second positions.
@@ -400,8 +480,9 @@ static SDR_HOT void process(als_clock *a,als_iq x,bool gap,uint32_t ms) {
     if(loc%80) return;
     unsigned sec=loc/80;
     if(sec==59) {
+        if(a->out.window && ms-a->boundary[(a->frame-1)%ALS_WINDOW]<1000u) return;
         for(int j=0;j<80;j++) a->marker_gap|=a->missing[(start+j)%160];
-        als_finish(a,ms);
+        commit_frame(a,ms);
         return;
     }
     /* Coherent 400 Hz pulse detector. Match exp(i*phase)-1 against
@@ -422,12 +503,26 @@ static SDR_HOT void process(als_clock *a,als_iq x,bool gap,uint32_t ms) {
     };
     float val=0,energy=0;
     a->soft[a->frame%ALS_WINDOW][sec]=0;
-    if(power<a->power*.06f) return;
+    if(power<a->power*.06f) goto complete;
+    /* The timing search has 12.5 ms bins, while the data pulse has
+     * 2.5 ms samples. Fit the local peak and interpolate the I/Q samples
+     * in the opposite direction to the offset correction. Do not mix in
+     * a gap from either side of the fractional sampling point. */
+    float left=a->scores[(a->offset+4799)%4800],right=a->scores[(a->offset+1)%4800];
+    float curvature=2*a->scores[a->offset]-left-right;
+    float delta=curvature>0 ? fminf(2.5f,fmaxf(-2.5f,2.5f*(left-right)/curvature)) : 0;
+    int shift=(int)floorf(delta);
+    float fraction=delta-shift;
     for(unsigned i=0;i<40;i++) {
-        if(a->missing[(start+8+i/5)%160]) return;
+        unsigned sample=40+i+shift;
+        if(a->missing[(start+sample/5)%160] ||
+           (fraction>0 && a->missing[(start+(sample+1)/5)%160])) goto complete;
         als_iq u=unit[i/10%2 ? 9-i%10 : i%10];
         if(i>=20) u.q=-u.q;
-        als_iq y=a->pulse[((start%80)*5+40+i)%400];
+        unsigned index=((start%80)*5+sample)%400;
+        als_iq y=a->pulse[index],next=a->pulse[(index+1)%400];
+        y.i+=fraction*(next.i-y.i);
+        y.q+=fraction*(next.q-y.q);
         float re=y.i*a->sum.i+y.q*a->sum.q;
         float im=y.q*a->sum.i-y.i*a->sum.q;
         val+=re*u.i+im*u.q;
@@ -437,8 +532,11 @@ static SDR_HOT void process(als_clock *a,als_iq x,bool gap,uint32_t ms) {
      * Re(unit)=-|unit|^2/2 cancels the halfway decision threshold. */
     float soft=.88f*val/(160*power*energy);
     a->soft[a->frame%ALS_WINDOW][sec]=fmaxf(-3,fminf(3,soft));
+complete:
+    if(sec==58) prepare(a);
 }
 void als_feed(als_clock *a,float i,float q,bool gap,uint32_t ms) {
+    if(a->search.count && a->search.step<SEARCH_STEPS) search_step(a);
     if(!isfinite(i)||!isfinite(q)) gap=true;
     if(gap) i=q=0;
     if(a->out.carrier)

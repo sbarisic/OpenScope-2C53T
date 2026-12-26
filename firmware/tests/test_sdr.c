@@ -24,6 +24,8 @@ int main(void)
     assert(parse_request("sdr filter 2",&v)==R_FILTER && v==2);
     assert(parse_request("sdr pick",&v)==R_PICK);
     assert(parse_request("sdr symbols",&v)==R_SYMBOLS);
+    assert(parse_request("sdr history",&v)==R_HISTORY);
+    assert(parse_request("sdr profile",&v)==R_PROFILE);
     const char *invalid[]={"sdr key ok","sdr view openscope","sdr flash","fwapply",
         "sdr tune 6250000","sdr tune 0","sdr tune 4294967297","sdr tune 10x",
         "sdr span 3000","sdr range 10","sdr filter 3","sdr volume -1","sdr zoom "};
