@@ -121,7 +121,7 @@ The [audio controller](firmware/src/drivers/audio_service.c) gives continuity pr
 
 <a id="first-time-hardware-setup"></a>
 
-For **FM, AM, Band Scan and ALS162**, use the [resident build and installation guide](docs/design/resident.md). FM needs both the wideband SDR FPGA image and the matching Radio application.
+For **FM, AM, Band Scan and [Clock](docs/design/sdr.md#reading-the-clock) (ALS162 and HGA22)**, use the [resident build and installation guide](docs/design/resident.md). FM needs both the wideband SDR FPGA image and the matching Radio application.
 
 For **OpenScope without SDR**, build **`guest-stream`** from this branch. The [upstream releases](https://github.com/DavidClawson/OpenScope-2C53T/releases) have different feature sets. Use a Linux x86-64 checkout with LF line endings for the firmware and FPGA build.
 

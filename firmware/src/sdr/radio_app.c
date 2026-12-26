@@ -3,6 +3,8 @@
 #include "receiver.h"
 #include "control.h"
 #include "hot.h"
+// Optimize the sampling path for speed and the UI for space.
+#define RADIO_HOT SDR_HOT __attribute__((optimize("O2")))
 #include "menu_paint.h"
 #include "shared_mem.h"
 #include "app_pair.h"
@@ -31,7 +33,7 @@ _Static_assert(sizeof(radio_storage)<=SHMEM_POOL_SIZE,"SDR exceeds shared arena"
 enum {HOME, SPECTRUM, AM, SCAN, CLOCK, SETTINGS, RETURN, REFUSED, FM};
 static const unsigned menu[]={SPECTRUM,AM,SCAN,CLOCK,FM,SETTINGS,RETURN};
 static const char *const names[]={"Radio","Spectrum","AM Radio","Band Scan",
-    "ALS162 Clock","Settings","OpenScope","Switch refused","FM Radio"};
+    "Clock","Settings","OpenScope","Switch refused","FM Radio"};
 static const unsigned spans[]={50000,10000,2000},steps[]={1,10,100,1000,9000,10000,100000};
 static radio_storage *ram;
 static QueueHandle_t buttons;
@@ -51,6 +53,7 @@ static bool snap=true,done,from_scan,redraw,clipped;
 static unsigned expect,loss,generation,fft_count,divider,hold_start;
 static uint32_t last_draw,confirm_ms;
 static als_status saved;
+static hga_result hungary;
 static detector am;
 static float stages[2][4];
 static uint32_t clock_samples, recent_count, recent_pos, sample_seq, clip_count, trace_epoch;
@@ -97,7 +100,7 @@ static void mute(void)
     pin=pout=0;
     memset(&am,0,sizeof am);
 }
-static SDR_HOT void audio_push(int16_t v)
+static RADIO_HOT void audio_push(int16_t v)
 {
     unsigned next=(pin+1)&1023;
     if(next==pout) return;
@@ -133,7 +136,7 @@ static inline radio_block *bank(unsigned pos)
     return pos<32?&ram->banks[pos]:&ram->extra[pos-32];
 }
 
-static SDR_HOT void capture(void *unused)
+static RADIO_HOT void capture(void *unused)
 {
     radio_block trash;
     unsigned active_range=2;
@@ -182,6 +185,7 @@ static void restart_dsp(void)
     memset(delay,0,sizeof delay);
     clock_samples=recent_count=recent_pos=sample_seq=clip_count=sample_flags=0;
     settling=3;
+    if(page==CLOCK) hga_gap(&ram->hga);
     if(page==FM) {
         fm_reset(&ram->fm);
         audio_head=audio_tail=0; ++audio_run;
@@ -231,6 +235,7 @@ static void view(unsigned dest)
     page=dest; plot_dirty=true;
     if(dest==CLOCK) {
         als_init(&ram->clock);
+        hga_init(&ram->hga);
         tune(162000);
     } else if(dest==SPECTRUM || dest==SCAN) {
         plot_data *p=&ram->plot;
@@ -267,7 +272,7 @@ static void plot_bin(plot_data *p,unsigned k,unsigned width,uint8_t *row)
     if(page==SCAN && hz>=(int)scan_left && hz<(int)scan_right)
         survey_add(ram->survey,hz,level);
 }
-static SDR_HOT void spectrum(radio_iq x)
+static RADIO_HOT void spectrum(radio_iq x)
 {
     unsigned width=page==SCAN?50000:spans[span];
     unsigned dec=50000/width;
@@ -309,13 +314,14 @@ static inline __attribute__((always_inline)) float decimate(int k,int val,bool e
     }
     return (int64_t)c*(1.0f/15625000);
 }
-static SDR_HOT void consume(radio_block *b)
+static RADIO_HOT void consume(radio_block *b)
 {
     if((b->tag>>24)!=(generation&255) || !center) return;
     unsigned gap=radio_gap(b->tag,expect);
     expect=(b->tag+1)&0x7fffff;
     if(gap && page==CLOCK && gap<=64) {
         loss+=gap;
+        hga_gap(&ram->hga);
         memset(integ,0,sizeof integ); memset(delay,0,sizeof delay);
         clock_samples+=gap*BLOCK_N;
         while(clock_samples>=250) {
@@ -335,9 +341,11 @@ static SDR_HOT void consume(radio_block *b)
     bool clip=b->tag&0x800000;
     clipped|=clip;
     unsigned start=DWT->CYCCNT;
+    uint32_t block_ms=page==CLOCK?xTaskGetTickCount():0;
     for(int j=0;j<BLOCK_N;j++) {
         radio_iq x=b->data[j];
         if(page==CLOCK) {
+            hga_feed(&ram->hga,&hungary,x.i,x.q,block_ms);
             sample_flags|=clip;
             bool emit=++clock_samples==250;
             float i=decimate(0,x.i,emit),q=decimate(1,x.q,emit);
@@ -412,7 +420,7 @@ static void init_palette(void)
     palette[121]=PANEL; palette[122]=BG; palette[123]=BLUE; palette[124]=GOLD;
     lcd_index_palette(palette,lookup);
 }
-static SDR_HOT void graph(void)
+static RADIO_HOT void graph(void)
 {
     plot_data *p=&ram->plot;
     uint8_t row[320];
@@ -464,35 +472,55 @@ static als_date clock_text(const als_status *s,const als_status *d,uint32_t now,
     else strcpy(date,"----------");
     return t;
 }
+static void hga_text(char *b,uint32_t now)
+{
+    if(!hungary.accepted) {strcpy(b,"----------   --:--:--");return;}
+    als_date t=hungary.date;
+    als_advance(&t,(now-hungary.updated)/1000);
+    snprintf(b,48,"%04d-%02d-%02d   %02d:%02d:%02d",
+             t.year,t.month,t.day,t.hour,t.minute,t.second);
+}
+// One cached status per source. Bars show decoder progress, not RF power.
+static unsigned clock_icons[2];
+static const char *clock_status[2];
+static void clock_header(unsigned row,const char *status,unsigned bars,unsigned color)
+{
+    unsigned y=34+row*94;
+    unsigned key=bars+(color<<4);
+    if(clock_icons[row]==key && clock_status[row]==status) return;
+    clock_status[row]=status;
+    clock_icons[row]=key;
+    font_draw_string_box(10,y,150,row?"HGA22   135.6 kHz":"ALS162   162 kHz",
+                         BLUE,BG,&font_medium,FONT_ALIGN_LEFT);
+    font_draw_string_box(162,y+2,119,status,color,BG,&font_small,FONT_ALIGN_RIGHT);
+    for(unsigned j=0;j<3;j++)
+        lcd_fill_rect(289+7*j,y+11-4*j,5,4+4*j,j<bars?color:PANEL);
+}
 static void show_clock(uint32_t now)
 {
     als_status *s=&ram->clock.out;
     als_status *d=(s->estimated||s->verified)?s:&saved;
-    unsigned age=(now-d->updated)/1000;
-    char b[60];
-    char calendar[16];
+    char b[48],calendar[16];
     als_date date=clock_text(s,d,now,b,calendar);
-    bool known=b[0]!='-' || b[3]!='-';
-    bool live=known && d==s && s->carrier && s->aligned && age<65;
-    label(40,b,live&&d->verified?LIVE:GOLD,&font_large);
-    if(calendar[0]!='-')
-        snprintf(b,sizeof b,"%s  %s",calendar,d->verified?(date.summer?"CEST":"CET"):"");
-    else strcpy(b,"Allouis  /  162 kHz");
-    textrow(78,b,INK);
-    if(!known && calendar[0]!='-') strcpy(b,"Date only / time unclear");
-    else if(live && d->estimated && !d->confidence[0]) strcpy(b,"Estimate / minute unclear");
-    else if(live && d->estimated && !d->confidence[1]) strcpy(b,"Estimate / hour unclear");
-    else if(known) snprintf(b,sizeof b,"%s%s   %us ago",live?"":"Local / ",d->verified?"Verified":"Estimated",age);
-    else if(!s->aligned) strcpy(b,"Acquiring time");
-    else if(!s->window) strcpy(b,"Waiting for first frame");
-    else if(s->window<5) snprintf(b,sizeof b,"Combining weak frames %u/5",s->window);
-    else strcpy(b,"Time bits uncertain");
-    textrow(108,b,live?LIVE:GOLD);
-    textrow(136,s->aligned?(known?"Seconds locked":"Seconds only"):s->carrier?"Carrier acquired":"Searching for carrier",BLUE);
-    snprintf(b,sizeof b,"Frames %u    Parity errors %u",s->frames,s->parity_errors);
-    textrow(162,b,DIM);
-    snprintf(b,sizeof b,"Usable %u/59   Clip %lu",s->usable,(unsigned long)clip_count);
-    textrow(187,b,clip_count?WARN:DIM);
+    bool live=d==s && s->carrier && s->aligned && now-d->updated<65000;
+    bool known=d->verified||d->estimated;
+    const char *status=live?(d->verified?"Verified":"Estimated"):
+        known?"Holdover":s->aligned?"Seconds only":s->carrier?"Carrier":"Searching";
+    clock_header(0,status,live?3:s->aligned?2:s->carrier?1:0,
+                 live&&d->verified?LIVE:known||s->aligned?GOLD:s->carrier?BLUE:DIM);
+    label(58,b,live&&d->verified?LIVE:known?GOLD:INK,&font_large);
+    snprintf(b,sizeof b,"%s  %s",calendar,d->verified?(date.summer?"CEST":"CET"):"");
+    textrow(88,b,INK);
+
+    bool fresh=hungary.accepted && now-hungary.updated<25000;
+    unsigned count=ram->hga.count;
+    clock_header(1,fresh?"Checked":hungary.accepted?"Holdover":
+                 count==3?"Retrying":count==2?"2 / 3":count?"1 / 3":"Searching",
+                 fresh?3:hungary.accepted?0:count,
+                 fresh?LIVE:hungary.accepted||count==3?GOLD:count?BLUE:DIM);
+    hga_text(b,now);
+    label(157,b,!hungary.accepted?INK:fresh?LIVE:GOLD,&font_large);
+    textrow(187,hungary.accepted?(hungary.date.summer?"CEST":"CET"):"",DIM);
 }
 static void show_fm(void)
 {
@@ -520,9 +548,11 @@ static void render(uint32_t now)
     char b[64];
     if(redraw) {
         painted=7;
+        clock_icons[0]=clock_icons[1]=0;
         memset(labels,0,sizeof labels);
         lcd_fill_rect(0,0,320,240,BG);
         lcd_fill_rect(0,0,320,22,PANEL);
+        if(page==CLOCK) lcd_fill_rect(10,115,300,1,PANEL);
         font_draw_string(6,3,names[page],BLUE,PANEL,&font_medium);
         font_draw_string_right(313,4,"OpenScope SDR",DIM,PANEL,&font_small);
         redraw=false;
@@ -557,8 +587,10 @@ static void render(uint32_t now)
         textrow(156,"Keep power connected",GOLD);
         if(page==RETURN) help="MENU   Cancel       OK   Install";
 #endif
-    } else if(page==CLOCK) show_clock(now);
-    else if(page==FM) {
+    } else if(page==CLOCK) {
+        show_clock(xTaskGetTickCount());
+        help="Local time      /      MENU   Back";
+    } else if(page==FM) {
         if(radio_wide()) {
             show_fm();
             help="L/R   Tune      U/D   Vol      MENU   Back";

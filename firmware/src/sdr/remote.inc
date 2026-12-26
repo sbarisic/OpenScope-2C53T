@@ -39,6 +39,12 @@ static void describe(uint32_t now)
     bool visible=minute||hour||day;
     if(!visible) age=0;
     char fm_info[160]="";
+    if(page==CLOCK) {
+        char stamp[48];
+        hga_text(stamp,now);
+        snprintf(fm_info,sizeof fm_info,"hga=[%s] hga_summer=%d bursts=%u accepted=%u parity=%u\r\n",
+                 stamp,hungary.accepted?hungary.date.summer:-1,hungary.bursts,hungary.accepted,s->parity_errors);
+    }
     if(page==FM) {
         fm_state *f=&ram->fm;
         snprintf(fm_info,sizeof fm_info,

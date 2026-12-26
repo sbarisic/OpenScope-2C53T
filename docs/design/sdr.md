@@ -2,11 +2,11 @@
 
 For the two resident applications, see [resident layout and service](resident.md). The cache installation and switching instructions below apply only to legacy paired guests.
 
-The receiver runs on the handheld. CH1 feeds a dedicated FPGA downconverter. The MCU handles the spectrum, waterfall, AM and FM audio and ALS162 time decoder. The PC can query receiver status over USB. There is one tuner, so leaving the clock stops time-signal reception.
+The receiver runs on the handheld. CH1 feeds a dedicated FPGA downconverter. The MCU handles the spectrum, waterfall, AM and FM audio, and two time decoders. The PC can query receiver status over USB. There is one tuner, so leaving the clock stops time-signal reception.
 
-| Band Scan | ALS162 second lock |
+| Band Scan | Clock (firmware preview) |
 | --- | --- |
-| ![Full sweep from 0 to 6.25 MHz](../screenshots/sdr-scan.png) | ![Second markers locked with the hour and minute still unknown](../screenshots/sdr-clock.png) |
+| ![Full sweep from 0 to 6.25 MHz](../screenshots/sdr-scan.png) | ![ALS162 seconds and HGA22 date and time](../screenshots/sdr-clock-dual.png) |
 
 These are USB screenshots of the handheld. The screenshot palette approximates the LCD colors.
 
@@ -22,12 +22,22 @@ Once Radio reports **CH1 / AC coupled**, connect a passive receiving antenna to 
 | AM Radio | Left/right tune, OK changes step, up/down change volume, PRM cycles narrow, medium and wide filters. Zero volume mutes. |
 | FM Radio | Left/right tune the nominal 87.50–108.00 MHz dial. OK cycles 100, 50 and 10 kHz steps. Up/down adjust volume. PRM seeks the next stereo pilot. Press PRM again to cancel. |
 | Band Scan | Left/right move the cursor. Up/down zoom and rescan around the cursor. SELECT repeats the scan. OK opens the selected frequency in Spectrum. MENU returns to the survey. |
-| ALS162 Clock | Tunes 162 kHz independently of the previous station. Leave this view open for several minutes to collect frames. |
+| Clock | Listen to ALS162 and HGA22 together. Leave the screen open for at least 30 seconds for HGA22 and several minutes for ALS162. |
 | Settings | Left/right adjust the CH1 hardware range. OK toggles peak snapping. Lost blocks and audio misses are cumulative. |
 
 The baseband tuning ceiling is 6.25 MHz. This is the digital Nyquist limit. The analog passband still needs measurement. Strong signals outside the band can alias. Levels are relative. A sweep combines successive windows, so a short burst can be missed. The scan currently takes one transform per window. The 4,096 buckets cover the entire range even when zoomed, so high zoom exposes empty columns. Peak snapping selects the strongest nearby bin and can select noise. Increasing the ADC rate and qualifying reception up to 31.25 MHz are future work.
 
 ## Reading the clock
+
+Open **Radio → Clock**. Both readings come from the same CH1 stream centered on 162 kHz. Each decoder maintains its own time. The three bars show decoding progress. A dash means that field is unknown. **Holdover** means the local timer is advancing an earlier reading.
+
+### HGA22 · Hungary
+
+The [HGA22 decoder](../../firmware/src/sdr/hga22.c) shifts the 135.6 kHz channel to baseband and processes the two FSK tones at 2,000 complex samples per second. It scores 200-baud characters with even parity and combines three consecutive time telegrams spaced ten seconds apart. **Checked** requires a valid calendar and weekday and at least two matching checksums. The first reading normally takes 21–31 seconds with continuous reception. A missing telegram or sample gap restarts collection. After 25 seconds without another accepted reading the display switches to holdover.
+
+The decoder uses the end of the telegram as its approximate time reference. This is a display clock with uncalibrated latency. Time changes around midnight or daylight saving transitions can require three new telegrams. USB status reports the HGA22 timestamp, summer flag and cumulative burst and acceptance counts separately from the French fields.
+
+### ALS162 · France
 
 A carrier alone gives no time. The receiver searches for a residual frequency within ±8 Hz and uses phase modulation to align the seconds. It can show seconds while hour and minute remain unknown. A single valid frame can give tentative fields. The receiver searches for second positions at 80 Hz and measures the second pulse of each symbol with a 400 Hz complex matched filter. A parabolic fit to the timing peak locates the pulse between 80 Hz bins. The matched filter interpolates 400 Hz I/Q samples using that correction. The moving two-second carrier reference supplies local phase and amplitude. It ignores erased data windows.
 
@@ -37,9 +47,9 @@ Once five frames and enough calendar and count bits are available, the decoder r
 
 The search is split into 80 steps between the end of data bit 58 and the next minute. Twenty steps cover five calendar years each and sixty steps each score one minute across the 24 possible hours. At 400 samples/s the search spans 200 ms, allowing the acquisition task and queue consumer to run between steps.
 
-Contradictory frames can withdraw a tentative value. The screen distinguishes seconds-only sync, weak frames, uncertain fields and verified time. The parity counter counts frames with any failed field parity check. It includes partial frames. A missing date does not suppress usable time fields. Only consecutive, internally consistent full frames can produce a verified date and time. The checks include BCD ranges, parity, weekday, seasonal flags, bit count and minute rollover.
+Contradictory frames can withdraw a tentative value. The screen distinguishes seconds-only sync, estimated fields and verified time. The USB parity counter counts frames with any failed field parity check. It includes partial frames. A missing date does not suppress usable time fields. Only consecutive, internally consistent full frames can produce a verified date and time. The checks include BCD ranges, parity, weekday, seasonal flags, bit count and minute rollover.
 
-The local timer advances the last decoded value while reception is unavailable or another view owns the tuner. The display reports the age of that value. Holdover is volatile, can drift and cannot predict a seasonal change. No PC timestamp sets the clock. Weak reception can yield an incorrect estimate or no estimate at all.
+The local timer advances the last decoded value while reception is unavailable or another view owns the tuner. USB status reports the age of that value. Holdover is volatile, can drift and cannot predict a seasonal change. No PC timestamp sets the clock. Weak reception can yield an incorrect estimate or no estimate at all.
 
 The [position symbols](../../firmware/src/sdr/als_codes.h) are derived from [gr_ALS162_Receiver](https://github.com/henningM1r/gr_ALS162_Receiver/blob/34c8e6ca982308b64e51da38c3fa767f212f8a5a/python/ALS162_codes.py) under GPL-3.0.
 

@@ -52,4 +52,5 @@ void als_finish(als_clock *a,uint32_t ms);
 void als_init(als_clock *a);
 void als_feed(als_clock *a,float i,float q,bool gap,uint32_t ms);
 bool als_frame(const float *bits,als_date *out);
+bool clock_calendar(int y,int mo,int d,int w);
 void als_advance(als_date *d,unsigned seconds);

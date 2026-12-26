@@ -119,6 +119,9 @@ def main():
         if args.capture:
             for name in ['box.npz','fir.npz']:
                 subprocess.run([binary, 'w'], input=replay(args.capture,name), check=True)
+        subprocess.run(cc + [SRC/'als162.c', SRC/'hga22.c',
+                       ROOT/'firmware/tests/test_hga22.c', '-lm', '-o', binary], check=True)
+        subprocess.run([binary], check=True)
         subprocess.run(cc + ['-I'+str(ROOT/'firmware/src/drivers'), SRC/'receiver.c', SRC/'fm.c',
                        ROOT/'firmware/tests/test_sdr.c', '-lm', '-o', binary], check=True)
         subprocess.run([binary], check=True)

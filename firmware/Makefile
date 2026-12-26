@@ -279,9 +279,9 @@ LDFLAGS += -lc -lm -lnosys
 ######################################################################
 TARGET = firmware
 ifneq (,$(filter guest-sdr,$(MAKECMDGOALS)))
-C_SOURCES += src/sdr/als162.c src/sdr/receiver.c src/sdr/fm.c src/sdr/radio_app.c
+C_SOURCES += src/sdr/als162.c src/sdr/hga22.c src/sdr/receiver.c src/sdr/fm.c src/sdr/radio_app.c
 CFLAGS += -Isrc/sdr -I$(BUILD_DIR) -MMD -MP
-$(BUILD_DIR)/receiver.o $(BUILD_DIR)/als162.o $(BUILD_DIR)/radio_app.o: CFLAGS += -O2
+$(BUILD_DIR)/receiver.o $(BUILD_DIR)/als162.o: CFLAGS += -O2
 endif
 all: $(BUILD_DIR)/$(TARGET).bin
 

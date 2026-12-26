@@ -12,6 +12,12 @@ static int days(int y,int m) {
     static const char n[]={0,31,28,31,30,31,30,31,31,30,31,30,31};
     return n[m]+(m==2 && y%4==0 && (y%100!=0 || y%400==0));
 }
+bool clock_calendar(int y,int mo,int d,int w) {
+    if(y<0 || y>99 || mo<1 || mo>12 || d<1 || d>days(y+2000,mo)) return false;
+    int dow=5+y*365+(y+3)/4+d-1;
+    for(int j=1;j<mo;j++) dow+=days(y+2000,j);
+    return w==1+dow%7;
+}
 void als_advance(als_date *d,unsigned seconds) {
     unsigned t=d->second+60*(d->minute+60*d->hour)+seconds;
     d->hour=t/3600%24; d->minute=t/60%60; d->second=t%60;
@@ -34,11 +40,7 @@ bool als_frame(const float *b,als_date *out) {
        __builtin_parity(bits(b+36,23))) return false;
     int m=decimal(bits(b+21,7)),h=decimal(bits(b+29,6)),d=decimal(bits(b+36,6));
     int w=bits(b+42,3),mo=decimal(bits(b+45,5)),y=decimal(bits(b+50,8));
-    if(y<0 || mo<1 || mo>12 || d<1 || d>days(y+2000,mo) ||
-       h<0 || h>23 || m<0 || m>59) return false;
-    int dow=5+y*365+(y+3)/4+d-1;
-    for(int j=1;j<mo;j++) dow+=days(y+2000,j);
-    if(w!=1+dow%7) return false;
+    if(!clock_calendar(y,mo,d,w) || h<0 || h>23 || m<0 || m>59) return false;
     unsigned count=__builtin_popcount(bits(b+21,15))+__builtin_popcount(bits(b+36,23));
     for(unsigned j=3;j<=6;j++)
         if(!isfinite(b[j]) || fabsf(b[j])<.08f || (b[j]>0)!=((count>>(j-2))&1u)) return false;

@@ -1,5 +1,5 @@
 #pragma once
-#include "als162.h"
+#include "hga22.h"
 
 enum { IQ_RATE=100000, SPECTRUM_N=2048, SURVEY_N=4096, RF_LIMIT=6250000, BLOCK_N=127 };
 typedef struct {int16_t i,q;} radio_iq;
@@ -37,7 +37,7 @@ typedef struct {
         // FM reuses the inactive plot and clock arena. Keep the 32 common
         // banks in place so other views never depend on the FM layout.
         struct {fm_state fm; int16_t audio[FM_RING]; radio_block extra[64];};
-        struct {als_clock clock; als_iq recent[1600]; uint8_t flags[1600];};
+        struct {als_clock clock; hga_clock hga; als_iq recent[1600]; uint8_t flags[1600];};
         struct {plot_data plot; peak survey[SURVEY_N];};
     };
     uint8_t snapshot[19200];
