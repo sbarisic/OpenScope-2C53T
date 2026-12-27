@@ -609,12 +609,12 @@ module tb;
         tend = $realtime; gap_ms = -1; #100000;
         if (gap_ms >= 0) begin errors++; $display("FAIL T4b hold did not come back"); end
         tend = 0;
-        // T4c: diagnostics (op 0E): marker, mode/hold-off bits, osc count, tail
+        // T4c: diagnostics (op 0E): marker, mode/hold-off bits, counter ID, tail
         window(8'h0D, 8'h10, 2); window(8'h0E, 8'hFF, 40);
-        if (rx[3] !== 8'hA5 || rx[8][4:0] !== 5'h10 || {rx[22], rx[23]} !== 16'd16 ||
+        if (rx[3] !== 8'hA5 || rx[8][4:0] !== 5'h10 || rx[30] !== 8'hC1 ||
             rx[13][5:0] === 6'd0 || {rx[24], rx[25]} !== 16'd512 || rx[26] !== 8'h80 || rx[39] !== 8'h80) begin
             errors++; $display("FAIL T4c diag: %h %h %h%h %h %h", rx[3], rx[8], rx[22], rx[23], rx[13], rx[24]); end
-        else $display("T4c diagnostics ok (status %h, osc count %0d)", rx[8], {rx[22], rx[23]});
+        else $display("T4c diagnostics ok (status %h, counter %h)", rx[8], rx[30]);
         window(8'h0D, 8'h00, 2); window(8'h0E, 8'hFF, 40);
         if (rx[3] !== 8'hA5 || rx[8][4:0] !== 5'h00) begin errors++; $display("FAIL T4c diag after 0D 00: %h", rx[8]); end
         // T5: level above the signal (0xF0 -> L 240 > 215): no strobe in 30 ms

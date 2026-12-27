@@ -92,8 +92,8 @@
 //     holds {adc_q, ph[1:0], src[2:0], 2'b0} per sample instead of the right
 //     bus, so a record shows each pin across the ADC clock cycle.
 //   Diagnostics (op 0x0E) bytes 13..: {lock, lock_lost, win[5:0]}, then
-//     16-bit counts MSB first for CLKOUT, CLKOUTP, CLKOUTD, CLKOUTD3, OSC/1024
-//     (the last is a sanity check: 2^20/1024 = 1024 exactly).
+//     stream capabilities. Instrument bytes 20..23 and 30..31
+//     carry the gated edge counter (see fpga/README.md).
 //
 // cap1's header follows for the protocol and the decimated path. Its clocking
 // paragraph is history: M63c moved the ADC clock to a fabric flop, and this
@@ -159,7 +159,9 @@ module cap3_top #(parameter WBITS = 20, parameter HOLD = 4950000) (
     localparam [15:0] LAST_BIT = 16'd1027 * 16'd8 - 16'd1;
 
     // ======================= SCLK domain: protocol ==========================
-    reg [15:0] cnt;
+    // Longest SPI read is 1027 bytes (8216 bits). Avoid a redundant
+    // pair of counter stages and wide decode gates on this small FPGA.
+    reg [13:0] cnt;
     initial cnt = 16'd0;                          // GSR value; CSN never rises before frame 1
     // M63: the async clear goes through one LUT. csn arrives on a clock-capable
     // pin, so nextpnr routes it straight off the IBUF on long-wire segments, and
@@ -198,6 +200,13 @@ module cap3_top #(parameter WBITS = 20, parameter HOLD = 4950000) (
     wire       f_full, f_hit, f_armed;
     wire [9:0] f_waddr;
     wire [7:0] f_rd1, f_rd2;
+`ifndef STREAM_BITMAP
+    wire [23:0] fc_total;
+    wire [7:0] fc_stamp;
+    // Two SPI stamp bytes bracket the three gate-held data bytes.
+    // Reject a change or an invalid gate in software. Each boundary
+    // has at least eight SPI clocks of margin.
+`endif
     reg [15:1] npost;                             // M68: "0B hh ll", bit 0 is always 0
     reg        pos_tog;                           // toggles with every write of it
     initial begin npost = 15'd256; pos_tog = 1'b0; end
@@ -223,9 +232,9 @@ module cap3_top #(parameter WBITS = 20, parameter HOLD = 4950000) (
     reg [9:0]  waddr, base3;
     initial base3 = 10'h3FD;
     // PLL counter results (osc domain, below), read quasi-statically
-    reg [5:0]  win;
-    reg [15:0] f_out, f_outp, f_outd, f_outd3, f_osc;
     reg        lock_s, lock_lost;
+    reg [5:0] win = 0;
+    reg [WBITS-1:0] wcnt = 0;
     // osc-domain diagnostics, read quasi-statically in the 0x05 window
     reg [7:0] d_r, seen1, seen0, fills, d2_r, seen1b, seen0b;
     initial begin d_r = 8'h00; seen1 = 8'h00; seen0 = 8'h00; fills = 8'h00;
@@ -246,7 +255,13 @@ module cap3_top #(parameter WBITS = 20, parameter HOLD = 4950000) (
         end
         if (!csn && cnt == 16'd15 && op == 8'h01)
 begin reg01 <= {sr, si};              // timebase write "01 xx"
-                  fast  <= {sr, si} < 8'h07 || {sr, si} == 8'h08; end
+`ifdef STREAM_BITMAP
+                  // The streaming image uses the slow ADC engine exclusively.
+                  fast <= 1'b0;
+`else
+                  fast  <= {sr, si} < 8'h07 || {sr, si} == 8'h08;
+`endif
+              end
         if (!csn && cnt == 16'd15 && op == 8'h0F)
             reg0f <= {sr[0], si};
         // M65: trigger level "08 cc"; M70: "08 cc ff". Between the two bytes the
@@ -289,22 +304,127 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
         if (!csn && cnt == LAST_BIT && (op == 8'h04 || op == 8'h05))
             got4 <= op == 8'h04 && fvalid;
     end
-    assign drdy_n = ~drdy;
+    // Streaming is opt-in. 30 01 selects CH1, 30 03 selects the test ramp,
+    // 30 00 returns both ports to the trigger recorder. SPI 31 reads a bank.
+    // The SPI clock can stop. Generate PC0 from osc-domain ownership, not
+    // from an SPI edge. Tags remain stable from publication through release.
+    reg stream = 0, pattern = 0, re = 0, re2 = 0, test_src = 0;
+    // Instrument-only 30 81: continuous slow-recorder samples. One
+    // SPI 31 bank is 256 simultaneous CH1/CH2 pairs, oldest first.
+`ifdef STREAM_BITMAP
+    wire waterfall = 0;
+`else
+    reg wf_select = 0, wf1 = 0, wf2 = 0;
+    always @(posedge sclk)
+        if (!csn && cnt == 15 && op == 8'h30) wf_select <= sr[6];
+    always @(posedge osc) begin wf1 <= wf_select; wf2 <= wf1; end
+    wire waterfall = wf2 && re2;
+`endif
+    // Monitor control is programmed with production stopped. Write 32 (low),
+    // 33 (high), 34 (bit 0 differential, 1 use CH2, 2 inverted polarity),
+    // then 30 05. Values remain stable until 30 00 and the next setup.
+    // 35 loads the integer CH1 decimator while stopped. 30 bit 3 selects
+    // the variable-length repeat bitmap. Legacy transfers stay 520 bytes.
+`ifdef STREAM_BITMAP
+    reg [5:0] divisor = 50;
+`else
+    // Only the startup pattern and the post-test refill use this
+    // clock in the instrument image. Both request divisor 12.
+    localparam [5:0] divisor = 12;
+`endif
+`ifdef STREAM_BITMAP
+    // Eight 512-byte banks per plane. A producer may reuse a bank
+    // only after its release toggle has crossed back from SCLK.
+    localparam BANK_BITS = 3;
+    localparam MIN_DIV = 2;
+`else
+    localparam BANK_BITS = 1;
+    localparam MIN_DIV = 12;
+`endif
+    localparam BANKS = 1 << BANK_BITS;
+    reg [BANK_BITS-1:0] wr_bank = 0, rd_bank = 0;
+    reg valid_bank = 0;
+    // Diagnostic bytes 18:19 identify the active image. The instrument
+    // image retains fast capture. The streaming image trades
+    // fast capture for the optional lossless encoder, keeping raw V1.
+`ifdef STREAM_BITMAP
+    localparam BITMAP_SUPPORTED = 1'b1;
+    reg repeat_test = 0, adaptive = 0, triangle = 0;
+    reg [1:0] encodings [0:BANKS-1];
+    wire [1:0] encoding = encodings[rd_bank];
+`else
+    localparam BITMAP_SUPPORTED = 1'b0;
+    wire repeat_test = 0, triangle = 0, adaptive = 0;
+    wire [1:0] encoding = 0;
+`endif
+    reg codec = 0;
+    reg [9:0] sizes [0:BANKS-1];
+    wire [9:0] stored = sizes[rd_bank];
+    wire [9:0] extent = codec ? stored : 10'd512;
+    wire [12:0] last_stream_bit = {extent,3'b000} + 13'd63;
+    reg [BANKS-1:0] published = 0, ps1 = 0, ps2 = 0, released = 0, rs1 = 0, rs2 = 0;
+    reg [15:0] tags [0:BANKS-1];
+    reg [15:0] block_no = 0;
+    wire [15:0] tag = tags[rd_bank];
+    always @(posedge sclk) begin
+        ps1 <= published; ps2 <= ps1;
+        if (!csn && cnt == 7)
+            valid_bank <= ps2[rd_bank] != released[rd_bank];
+        if (!csn && cnt == 15 && op == 8'h30) begin
+            stream <= si;
+            pattern <= sr[0];
+`ifdef STREAM_BITMAP
+            adaptive <= sr[4];
+            triangle <= sr[5];
+            repeat_test <= sr[3]; // bit 4, stable before re2
+`endif
+            codec <= BITMAP_SUPPORTED && sr[2] && !sr[1];
+`ifdef STREAM_BITMAP
+            if (!si) divisor <= 50;
+`endif
+            if (!si) begin released <= 0; rd_bank <= 0; end
+        end
+`ifdef STREAM_BITMAP
+        if (!csn && !stream && cnt == 15) begin
+            case (op)
+                8'h35: if ({sr[4:0],si} >= MIN_DIV && {sr[4:0],si} <= 50)
+                           divisor <= {sr[4:0],si};
+            endcase
+        end
+`endif
+        // A truncated transaction does not free or advance the bank.
+        if (!csn && stream && op == 8'h31 && cnt == {3'b0,last_stream_bit} && valid_bank) begin
+            released[rd_bank] <= ~released[rd_bank];
+            rd_bank <= rd_bank + 1'b1;
+        end
+    end
+    assign drdy_n = re2 ? (published == rs2) : ~drdy;
 
     // Record read: rdata after edge e holds sample ((e + 2) >> 3) - 3, i.e.
     // the byte whose bits launch on edges 8k-1 .. 8k+6.
     // M69: {whole, fraction}; the fraction uses the half of each block RAM
     // that 1024 x 8 left empty.
-    reg  [15:0] mem [0:1023];
+`ifdef STREAM_BITMAP
+    reg [7:0] mem [0:512*BANKS-1], mem2 [0:512*BANKS-1];
+`else
+    reg [15:0] mem [0:1023], mem2 [0:1023];
+`endif
     reg  [15:0] rd1;
     wire [7:0]  rdata  = fast ? (op[4] ? 8'h00 : f_rd1) : op[4] ? rd1[7:0] : rd1[15:8];
     wire [15:0] c2    = cnt + 16'd2;
     wire [9:0]  raddr = c2[12:3] + base3;       // base3 = start - 3
-    always @(posedge sclk) rd1 <= mem[raddr];
-    reg  [15:0] mem2 [0:1023];
+    wire [8:0] str_addr = c2[11:3] - 9'd8;
+
     reg  [15:0] rd2;
     wire [7:0]  rdata2 = fast ? (op[4] ? 8'h00 : f_rd2) : op[4] ? rd2[7:0] : rd2[15:8];
-    always @(posedge sclk) rd2 <= mem2[raddr];
+`ifdef STREAM_BITMAP
+    always @(posedge sclk) rd1 <= {mem[{rd_bank,str_addr}],8'b0};
+    always @(posedge sclk) rd2 <= {mem2[{rd_bank,str_addr}],8'b0};
+`else
+    // A word spans two successive bytes in paired mode.
+    always @(posedge sclk) rd1 <= mem[stream ? {rd_bank,str_addr[8:1],str_addr[0] && !wf_select} : raddr];
+    always @(posedge sclk) rd2 <= mem2[stream ? {rd_bank,str_addr} : raddr];
+`endif
 
     wire [15:0] j    = cnt + 16'd1;
     wire [12:0] bidx = j[15:3];
@@ -315,34 +435,57 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
     reg  [7:0]  diag_q;
     always @(posedge sclk) case (c2[15:3])
                  13'd3:   diag_q <= 8'hA5;
+                 // Parallel bus bring-up masks are diagnostic-only. The
+                 // production marker replaces these four fields with the
+                 // reserved 0x80 response, freeing LUTs for the divider.
+`ifdef ADC_PAD_DIAGNOSTICS
                  13'd4:   diag_q <= seen1;   // left bus (CH1 record)
                  13'd5:   diag_q <= seen0;
                  13'd6:   diag_q <= seen1b;  // right bus (CH2 record)
                  13'd7:   diag_q <= seen0b;
+`endif
                  13'd8:   diag_q <= {armed, hit, full_r, holden, mode};
                  13'd9:   diag_q <= d_r;
                  13'd10:  diag_q <= d2_r;
+`ifdef ADC_PAD_DIAGNOSTICS
                  13'd11:  diag_q <= fills;
+`endif
                  13'd12:  diag_q <= {iob7b, ior1b, 1'b0, reg0a[1:0], 3'd0};
                  13'd13:  diag_q <= {lock_s, lock_lost, win};
-                 13'd14:  diag_q <= f_out[15:8];
-                 13'd15:  diag_q <= f_out[7:0];
-                 13'd16:  diag_q <= f_outp[15:8];
-                 13'd17:  diag_q <= f_outp[7:0];
-                 13'd18:  diag_q <= f_outd[15:8];
-                 13'd19:  diag_q <= f_outd[7:0];
-                 13'd20:  diag_q <= f_outd3[15:8];
-                 13'd21:  diag_q <= f_outd3[7:0];
-                 13'd22:  diag_q <= f_osc[15:8];
-                 13'd23:  diag_q <= f_osc[7:0];
+                 // 14..21 used to report uncalibrated PLL counters.
+                 // Stream design marker; clock verification uses a known tone.
+                 13'd14:  diag_q <= 8'h53;
+                 13'd15:  diag_q <= 8'h01;
+                 13'd18:  diag_q <= 8'hD2;
+                 13'd19:  diag_q <= {2'b0,{5{BITMAP_SUPPORTED}},1'b1};
+
                  13'd24:  diag_q <= npost[15:8];
                  13'd25:  diag_q <= {npost[7:1], 1'b0};
                  13'd26:  diag_q <= {5'b10000, reg0a};
                  13'd27:  diag_q <= reg08;
                  13'd28:  diag_q <= {reg08f, 4'd0};
                  13'd29:  diag_q <= {1'b1, f_armed, f_hit, f_full, fast, fast ? f_asked : asked, reg0f};
+`ifndef STREAM_BITMAP
+                 13'd30:  diag_q <= 8'hC1;
+                 13'd20:  diag_q <= fc_stamp;
+                 13'd21:  diag_q <= fc_total[23:16];
+                 13'd22:  diag_q <= fc_total[15:8];
+                 13'd23:  diag_q <= fc_total[7:0];
+                 13'd31:  diag_q <= fc_stamp;
+`endif
                  default: diag_q <= 8'h80;
     endcase
+    reg [7:0] str_q;
+    always @(posedge sclk) begin
+        case (c2[15:3])
+            3: str_q <= valid_bank && stream ? 8'hD3 : 8'h00;
+            4: str_q <= tag[7:0];
+            5: str_q <= tag[15:8];
+            6: str_q <= codec ? stored[7:0] : 8'd0;
+            7: str_q <= codec ? {encoding,4'b0,stored[9:8]} : 0;
+            default: str_q <= 0;
+        endcase
+    end
     always @* begin
         if (bidx == 13'd0)      bval = {1'b0, frames};
         else if (bidx == 13'd1) bval = 8'hC3;
@@ -351,6 +494,11 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             8'h04, 8'h14: bval = rdata;
             8'h05, 8'h15: bval = rdata2;
             8'h0E:   bval = diag_q;
+            8'h31:   bval = bidx < 8 ? str_q :
+`ifndef STREAM_BITMAP
+                            wf_select && bidx[0] ? rd1[7:0] :
+`endif
+                            (extent[9] ? rd1[15:8] : rd2[15:8]);
             default: case (bidx[1:0])
                          2'd3: bval = 8'h54;
                          2'd0: bval = 8'h50;
@@ -421,8 +569,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
 `endif
     wire raw  = m2[3];
     reg        he1, he2, holding;                 // M65d
-    reg [22:0] hcnt;
-    initial begin he1 = 1'b0; he2 = 1'b0; holding = 1'b0; hcnt = 23'd0; end
+    initial begin he1 = 1'b0; he2 = 1'b0; holding = 1'b0; end
     wire s_en = raw || ph[0];
 
     always @(posedge osc) if (s_en) begin d_r <= adc_d; d2_r <= adc2; end
@@ -549,11 +696,11 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             ahi1 <= ahi1 + {11'd0, acy1}; acy1 <= 1'b0;
             ahi2 <= ahi2 + {11'd0, acy2}; acy2 <= 1'b0;
         end
-        if (tog3 != tog2 || fm1[0] != fm2[0] || fm1[2] != fm2[2] || tb1 != tb2 || pt3 != pt2) begin  // pair read: hold, then refill
+        if (((re || re2) && !(waterfall && re)) || tog3 != tog2 || fm1[0] != fm2[0] || fm1[2] != fm2[2] || tb1 != tb2 || pt3 != pt2) begin  // pair read: hold, then refill
             fl <= 1'b0; pfirst <= 1'b1;
             alo1 <= 8'd0; ahi1 <= 12'd0; acy1 <= 1'b0; shl <= nsh;
             alo2 <= 8'd0; ahi2 <= 12'd0; acy2 <= 1'b0;
-            holding <= he2 && !raw; hcnt <= 23'd0;
+            holding <= he2 && !raw;
             full_r <= 1'b0; div <= 15'd0; ack_tog <= tog2;
             if (raw) waddr <= 10'd0;              // M65: ring continues (stock); raw stays linear
             pre <= 10'd0; post <= 16'd0; armed <= 1'b0; hit <= 1'b0;
@@ -562,8 +709,12 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             seen1 <= 8'h00; seen0 <= 8'h00; fills <= fills + 8'd1;
             seen1b <= 8'h00; seen0b <= 8'h00;
         end else if (holding) begin               // M65d: buffer frozen, nothing armed
-            hcnt <= hcnt + 23'd1;
-            if (hcnt == HOLD - 1 || raw || !he2) holding <= 1'b0;
+            // Pre/post counters are otherwise idle during the hold.
+            pre <= pre + 1'b1;
+            if (&pre) post <= postn;
+            if ({post,pre} == HOLD - 1 || raw || !he2) begin
+                pre <= 0; post <= 0; holding <= 1'b0;
+            end
         end else begin
             if (s_en) begin seen1 <= seen1 | adc_d; seen0 <= seen0 | ~adc_d;
                             seen1b <= seen1b | adc2; seen0b <= seen0b | ~adc2; end
@@ -574,7 +725,7 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
                 if (!lt) qlo <= 1'b0; else if (ts < lo)  qlo <= 1'b1;
                 if (lt)  qhi <= 1'b0; else if (ts >= hi) qhi <= 1'b1;
             end
-            if (we) begin
+            if (we && !waterfall) begin
                 waddr <= waddr + 10'd1;
                 if (!armed) begin
                     pre <= pre + 10'd1;
@@ -622,14 +773,181 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             end
         end
     end
-    always @(posedge osc) if (we) mem[waddr] <= {wdata, wfr};
-    always @(posedge osc) if (we) mem2[waddr] <= {wdata2, wfr2};
+    // CH1 uses IOR1B for bit 7 (see adc2 above). Average D
+    // readings per output. A restoring divide uses eight spare osc
+    // ticks instead of a large combinational divider on this small part.
+    reg [5:0] phase50 = 0;
+    reg [13:0] sum50 = 25, quotient = 0;
+    reg [3:0] steps = 0;
+    reg [8:0] column = 0;
+    reg skip = 0;
+`ifdef STREAM_BITMAP
+    // Keep the ADC pins off the adder carry path. Accumulate the registered
+    // CH1 sample one oscillator tick later, with its own matching enable.
+    // The first average must not include a stale sample from before START.
+    reg adc_valid = 0;
+    always @(posedge osc) adc_valid <= re2 && s_en;
+    wire [13:0] total50 = sum50 + d2_r;
+`else
+    // Only the dedicated USB image needs the variable divider.
+    // Instrument 30 01 is the post-RAM-test refill: keep the last
+    // raw code in each group. Scope averaging uses the other engine.
+    wire [13:0] total50 = {6'b0,adc2};
+`endif
+    wire [6:0] trial = quotient[13:7];
+    wire [6:0] diff50 = trial - {1'b0,divisor}; // negative iff MSB set (trial < 2*D)
+    wire busy = published[wr_bank] != rs2[wr_bank];
+    wire discard = column == 0 ? busy : skip;
+    // d2_r and d_r are the registered CH1/CH2 values before the 50-sample
+    // audio averager. Never subtract unsigned codes at 8 bits: negative
+    // differences would wrap into the dominant range. The selected threshold
+    // depends on the previous level, giving hysteresis on noisy edges.
+    // Samples arrive at least 4 osc ticks apart. Write each literal
+    // immediately and the bitmap byte one tick later. Only publish on
+    // the following tick so the last byte is stable before the CDC toggle.
+    reg [8:0] literals = 0;
+    reg [7:0] prev_sample = 0, bitmap = 0;
+    reg [6:0] mask_addr = 0;
+    reg mask_last = 0;
+    reg mask_wr = 0, commit = 0;
+    reg [BANK_BITS-1:0] mask_bank = 0;
+    wire put_byte = waterfall ? we : steps == 1;
+    wire push = re2 && put_byte && !discard;
+    wire [7:0] pattern_code = repeat_test ? {2'b0,column[8:3]} : column[7:0] ^ {7'd0,column[8]};
+    wire [7:0] triangle_code = {block_no[2],column[4:0] ^ {5{column[5]}},block_no[1:0]};
+    wire [7:0] sample8 = test_src ?
+                          (triangle ? triangle_code : pattern_code ^ block_no[7:0]) : quotient[7:0];
+
+    // Estimate costs from a prefix of each bank and choose a predictor for
+    // the next bank. Each bank starts with an absolute literal. Guessing
+    // wrong affects only length, never reconstruction or the raw fallback.
+    reg [1:0] coding = 0; // 0 repeat bitmap, 1 first difference, 2 second, 3 exact slope
+    reg [7:0] prev_step = 0;
+    reg [7:0] cost_repeat = 0, cost_step = 0, cost_curve = 0, cost_exact = 0;
+    wire [7:0] step = sample8-prev_sample;
+    wire [7:0] curve = step-prev_step;
+    wire small_step = step==0 || step==1 || step==255;
+    wire small_curve = curve==0 || curve==1 || curve==255;
+    wire [7:0] residue = coding[1] ? curve : step;
+    wire packed2 = ^coding;
+    wire literal = column==0 || (packed2 ? !(coding[1] ? small_curve : small_step) : residue!=0);
+    wire [1:0] symbol = literal ? 3 : residue==0 ? 0 : residue[7] ? 2 : 1;
+    wire [8:0] capacity = packed2 ? 384 : 448;
+    wire [8:0] nlit = literals + (literal && literals < capacity);
+    wire [9:0] coded_size = {1'b0,nlit} + (packed2 ? 10'd128 : 10'd64);
+    wire best_one = cost_exact < cost_repeat;
+    wire best_two = cost_curve < cost_step;
+    wire [1:0] choice = (best_one ? cost_exact : cost_repeat) <= (best_two ? cost_curve : cost_step) ?
+                        (best_one ? 3 : 0) : (best_two ? 2 : 1);
+    always @(posedge osc) begin
+        if (!re2) coding <= triangle ? 3 : 0;
+        else if (push && adaptive) begin
+            if (column==0) begin
+                // The 128-byte symbol plane costs 16 extra bytes per 128 samples.
+                cost_repeat <= 0; cost_exact <= 0; cost_step <= 16; cost_curve <= 16;
+            end else if (column<128) begin
+                cost_repeat <= cost_repeat + (step!=0);
+                cost_step <= cost_step + !small_step;
+                cost_curve <= cost_curve + !small_curve;
+                cost_exact <= cost_exact + (curve!=0);
+            end
+            if (&column) coding <= choice;
+        end
+    end
+    // With only 2*D ticks per average, D=2,4 use a shift and D=3
+    // consumes two bits per tick. The remainder is at most 2, making
+    // the next trial at most 11. Append two quotient bits each time.
+    wire by3 = BITMAP_SUPPORTED && divisor==3;
+    wire by4 = BITMAP_SUPPORTED && divisor==4, by2 = BITMAP_SUPPORTED && divisor==2;
+    wire [3:0] trial3 = quotient[9:6];
+    wire [1:0] digit3 = trial3>=9 ? 3 : trial3>=6 ? 2 : trial3>=3 ? 1 : 0;
+    wire [1:0] rem3 = trial3[1:0] + digit3; // subtract 3*digit modulo 4
+    wire group_end = phase50 == 1;
+    always @(posedge osc) begin
+        re <= stream; re2 <= re; test_src <= pattern;
+        rs1 <= released; rs2 <= rs1;
+        if (!re2) begin
+            phase50 <= divisor; sum50 <= divisor[5:1];
+            mask_wr <= 0; commit <= 0; literals <= 0; steps <= 0;
+            column <= 0; wr_bank <= 0; published <= 0; block_no <= 0;
+        end else begin
+`ifdef STREAM_BITMAP
+            if (adc_valid) begin
+`else
+            if (s_en) begin
+`endif
+                phase50 <= group_end ? divisor : phase50 - 1'b1;
+                sum50 <= group_end ? {9'd0,divisor[5:1]} : total50;
+                if (group_end) begin
+                    quotient <= by2 ? total50>>1 : by4 ? total50>>2 : total50;
+                    steps <= !BITMAP_SUPPORTED || by2 || by4 ? 1 : by3 ? 5 : 9;
+                end
+            end
+            if (steps != 0) steps <= steps - 1'b1;
+            if (BITMAP_SUPPORTED && steps > 1)
+                quotient <= by3 ? {4'd0,rem3,quotient[5:0],digit3} :
+                            {diff50[6] ? trial[5:0] : diff50[5:0], quotient[6:0], !diff50[6]};
+            mask_wr <= push && codec && (packed2 ? &column[1:0] : &column[2:0]);
+            mask_last <= &column;
+            commit <= mask_wr && mask_last;
+            if (commit) published[mask_bank] <= ~published[mask_bank];
+            if (push && codec) begin
+                mask_addr <= packed2 ? column[8:2] : {1'b0,column[8:3]};
+                mask_bank <= wr_bank;
+                bitmap <= packed2 ? {symbol,bitmap[7:2]} : {!literal,bitmap[7:1]};
+                prev_step <= column==0 ? 0 : step;
+                prev_sample <= sample8;
+                literals <= &column ? 0 : nlit;
+                if (&column) begin
+                    sizes[wr_bank] <= coded_size;
+`ifdef STREAM_BITMAP
+                    encodings[wr_bank] <= coded_size[9] ? 0 : coding;
+`endif
+                end
+            end
+            if (put_byte) begin
+                if (column == 0) skip <= busy;
+                column <= column + (waterfall ? 9'd2 : 9'd1);
+                if (&column[8:1] && (column[0] || waterfall)) begin
+                    block_no <= block_no + 1'b1;
+                    if (!discard) begin
+                        tags[wr_bank] <= block_no;
+                        if (!codec) published[wr_bank] <= ~published[wr_bank];
+                        wr_bank <= wr_bank + 1'b1;
+                    end
+                end
+            end
+        end
+    end
+`ifdef STREAM_BITMAP
+    wire lit_wr = push && codec && literal && literals < capacity;
+    wire [8:0] lit_addr = literals + (packed2 ? 9'd128 : 9'd64);
+    wire [BANK_BITS+8:0] enc_addr = mask_wr ? {mask_bank,2'b0,mask_addr} :
+                                     {wr_bank,lit_addr};
+    always @(posedge osc) if (push) mem[{wr_bank,column}] <= sample8;
+    always @(posedge osc) if (mask_wr || lit_wr)
+        mem2[enc_addr] <= mask_wr ? bitmap : sample8;
+`else
+    always @(posedge osc) if (re2 ? push : we)
+        mem[re2 ? {wr_bank,column} : waddr] <= waterfall ? {wdata,wdata2} :
+            re2 ? {sample8,8'b0} : {wdata,wfr};
+    // Reuse CH2 RAM only while CH1 owns both capture ports. When
+    // 64 + literals >= 512 the raw bank wins and no literal wraps.
+    wire lit_wr = push && codec && literal && literals < 448;
+    wire [9:0] enc_addr = mask_wr ? {mask_bank,2'b0,mask_addr} :
+                                     {wr_bank,literals+9'd64};
+    always @(posedge osc) if (re2 ? (mask_wr || lit_wr) : we)
+        mem2[re2 ? enc_addr : waddr] <= re2 ? {mask_wr ? bitmap : sample8,8'b0} : {wdata2,wfr2};
+`endif
     assign full = fast ? f_full : full_r;
 
     fastcap u_fast (
         .clk(clkoutd), .run(fast), .code(reg01[3:0]), .nn({npost, 1'b0}), .edge_sel(reg09[1:0]),
         .src(src), .lvl(lv2), .lo(lo), .hi(hi), .chg(lv_tog), .pos(pos_tog), .rd(rd_tog), .rq(rq_tog),
         .adc1(adc2), .adc2(adc_d), .neg(reg0f),
+`ifndef STREAM_BITMAP
+        .fc_gate(win[0]), .fc_total(fc_total), .fc_stamp(fc_stamp),
+`endif
         .full(f_full), .hit(f_hit), .armed(f_armed), .asked(f_asked), .waddr(f_waddr),
         .rclk(sclk), .raddr(raddr), .q1(f_rd1), .q2(f_rd2));
 
@@ -648,42 +966,18 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
         .CLKOUTD3(clkoutd3), .LOCK(lock)
     );
 
-    wire d_out, d_outp, d_outd, d_outd3, d_osc;
-    rdiv1024 u_r0 (.clk(clkout),   .msb(d_out));
-    rdiv1024 u_r1 (.clk(clkoutp),  .msb(d_outp));
-    rdiv1024 u_r2 (.clk(clkoutd),  .msb(d_outd));
-    rdiv1024 u_r3 (.clk(clkoutd3), .msb(d_outd3));
-    rdiv1024 u_r4 (.clk(osc),      .msb(d_osc));
-
-    // Count rising edges of each /1024 signal over 2^20 osc cycles (41.9 ms).
-    reg [WBITS-1:0] wcnt;
-    reg [2:0]  s0, s1, s2, s3, s4;
-    reg [15:0] c_out, c_outp, c_outd, c_outd3, c_osc;
-    reg [1:0]  lk;
-    initial begin
-        wcnt = {WBITS{1'b0}}; win = 6'd0; s0 = 3'd0; s1 = 3'd0; s2 = 3'd0; s3 = 3'd0; s4 = 3'd0;
-        c_out = 16'd0; c_outp = 16'd0; c_outd = 16'd0; c_outd3 = 16'd0; c_osc = 16'd0;
-        f_out = 16'd0; f_outp = 16'd0; f_outd = 16'd0; f_outd3 = 16'd0; f_osc = 16'd0;
-        lk = 2'd0; lock_s = 1'b0; lock_lost = 1'b0;
-    end
-    wire e0 = s0[1] & ~s0[2], e1 = s1[1] & ~s1[2], e2 = s2[1] & ~s2[2],
-         e3 = s3[1] & ~s3[2], e4 = s4[1] & ~s4[2];
+    // Expose the running window itself instead of counting a
+    // synchronous divide of the same oscillator against itself.
     always @(posedge osc) begin
-        s0 <= {s0[1:0], d_out};  s1 <= {s1[1:0], d_outp}; s2 <= {s2[1:0], d_outd};
-        s3 <= {s3[1:0], d_outd3}; s4 <= {s4[1:0], d_osc};
+        wcnt <= wcnt + 1'b1;
+        if (&wcnt) win <= win + 1'b1;
+    end
+    reg [1:0] lk = 0;
+    initial begin lock_s = 0; lock_lost = 0; end
+    always @(posedge osc) begin
         lk <= {lk[0], lock};
         lock_s <= lk[1];
         if (lock_s && !lk[1]) lock_lost <= 1'b1;
-        wcnt <= wcnt + 1'b1;
-        if (&wcnt) begin
-            f_out <= c_out; f_outp <= c_outp; f_outd <= c_outd;
-            f_outd3 <= c_outd3; f_osc <= c_osc; win <= win + 6'd1;
-            c_out <= {15'd0, e0}; c_outp <= {15'd0, e1}; c_outd <= {15'd0, e2};
-            c_outd3 <= {15'd0, e3}; c_osc <= {15'd0, e4};
-        end else begin
-            c_out <= c_out + e0; c_outp <= c_outp + e1; c_outd <= c_outd + e2;
-            c_outd3 <= c_outd3 + e3; c_osc <= c_osc + e4;
-        end
     end
 endmodule
 
@@ -703,6 +997,11 @@ module fastcap (
     input  wire        rq,                        // M74, toggle: no trigger came, fire
     input  wire [7:0]  adc1, adc2,
     input  wire [1:0]  neg,
+`ifndef STREAM_BITMAP
+    input wire fc_gate,
+    output wire [23:0] fc_total,
+    output wire [7:0] fc_stamp,
+`endif
     output reg         full, hit, armed,
     output reg         asked,                     // it was the request that fired
     output reg  [9:0]  waddr,
@@ -773,6 +1072,10 @@ module fastcap (
         else begin settle <= settle + {5'd0, !settle[5]}; go <= settle[5]; end
     end
 
+`ifndef STREAM_BITMAP
+    ch1_counter counter(.clk(clk), .run(r2), .window(fc_gate), .sample(a1), .level(lvl[11:4]),
+                        .total(fc_total), .stamp(fc_stamp));
+`endif
     // Sample k enters x on step k and is written on step k + 1. It is compared
     // on steps k + 2 to k + 4, fr says it fired on k + 5, hit follows on k + 6.
     reg  [7:0]  x1, x2, t;
@@ -810,6 +1113,11 @@ module fastcap (
     reg  [6:0]  wh;
     reg  [7:0]  pre;
     reg  [12:0] rh;
+    // Register the borrow with rhz. The counter changes at most once in
+    // eight record steps, and the arm + hit pipeline guarantees a settling
+    // clock after loading rem0. Splitting the decrement shortens the fast
+    // critical path without changing trigger position or counter width.
+    reg rh_borrow = 0;
     reg         pc, pz, rz, rhz;                  // pl == 7, pre == 0, rl == 0, rh == 0
     // st: a step of the record, en of a fill that is not full. wc: st, and
     // wl == 7. Both are registers: a counter enabled by logic on this clock
@@ -823,6 +1131,7 @@ module fastcap (
                   rl = 0; rh = 0; rz = 0; rhz = 0; end
     always @(posedge clk) begin
         pz <= pre == 8'd0; rhz <= rh == 13'd0;
+        rh_borrow <= rh[7:0] == 0;
         st <= stn; wc <= stn && (st ? wl == 3'd6 : wl == 3'd7);
         if (st) wl <= wl + 3'd1;
         if (wc) wh <= wh + 7'd1;
@@ -838,7 +1147,10 @@ module fastcap (
             if (!fr && qp && armed && !hit) asked <= 1'b1;
             if (hit) begin
                 rl <= rl - 3'd1; rz <= rl == 3'd1;
-                if (rz) rh <= rh - 13'd1;
+                if (rz) begin
+                    rh[7:0] <= rh[7:0] - 8'd1;
+                    if (rh_borrow) rh[12:8] <= rh[12:8] - 5'd1;
+                end
             end
             if (last) full <= 1'b1;
         end
@@ -913,3 +1225,54 @@ module rdiv1024 (input wire clk, output wire msb);
     assign msb = q[9];
 endmodule
 `default_nettype wire
+
+// Count rising crossings on ADC1 independently of capture handovers.
+// The 125 MHz PLL never stops. Only report complete gates with the fast
+// ADC clock active and the trigger level stable. A 4-code dead band
+// suppresses chatter. Firmware differences adjacent cumulative totals.
+module ch1_counter (
+    input wire clk, run, window,
+    input wire [7:0] sample, level,
+    output reg [23:0] total = 0,
+    output reg [7:0] stamp = 0
+);
+    reg [5:0] ref2=0, prev=0;
+    reg above=0, below=0, armed=0, pulse=0;
+    always @(posedge clk) begin
+        ref2 <= level[7:2]; prev <= ref2;
+        above <= sample[7:2] > ref2; below <= sample[7:2] < ref2;
+        if (below) armed <= 1;
+        if (above) armed <= 0;
+        pulse <= above && armed;
+    end
+
+    // Pipeline each carry. Capture the next byte one cycle later.
+    // Complete all bytes within 16 ns, well inside one SPI byte.
+    reg [2:0] sync=0;
+    wire gate=sync[2]!=sync[1];
+    reg [7:0] a=0,b=0,c=0;
+    reg ab=0,bc=0;
+    reg [1:0] delayed=0;
+
+    always @(posedge clk) begin
+        if (pulse) a <= a+1'b1;
+        if (ab) b <= b+1'b1;
+        if (bc) c <= c+1'b1;
+        ab <= pulse && &a; bc <= ab && &b;
+        delayed <= {delayed[0],gate};
+        if (gate) total[7:0] <= a;
+        if (delayed[0]) total[15:8] <= b;
+        if (delayed[1]) total[23:16] <= c;
+    end
+
+    // Use both transitions of the existing 2^20-tick oscillator window.
+    reg clean=0;
+    always @(posedge clk) begin
+        sync <= {sync[1:0],window};
+        if (gate) begin
+            stamp <= {clean && run,stamp[6:0]+1'b1};
+            clean <= 1;
+        end
+        if (!run || prev!=ref2) clean <= 0;
+    end
+endmodule
