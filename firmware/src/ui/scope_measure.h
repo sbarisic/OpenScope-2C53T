@@ -79,10 +79,8 @@ typedef struct {
     uint8_t  pp_robust;
     /* The two ends of that trimmed span (pp_robust == hi_robust - lo_robust).
      * The measurement strip's +Pk / -Pk are hi_robust - mean and
-     * mean - lo_robust: peaks ABOUT THE MEAN, the only levels this
-     * instrument can put in volts, since its calibration is gain only and
-     * has no 0 V reference (scope_cal.h, finding F44). Their sum is the Vpp
-     * shown beside them, by construction. */
+     * mean - lo_robust: peaks about the mean. Their sum is the Vpp
+     * shown beside them. DC Levels uses scope_dc.h for absolute values. */
     uint8_t  lo_robust;
     uint8_t  hi_robust;
     /* A sample sits on an ADC rail as stored (adc_rail.h: at or above 227,
@@ -117,9 +115,9 @@ typedef struct {
      * (src/tasks/measurement.c) produced that nothing else here did. It now
      * lives in this module, in the instrument's honest horizontal unit, gated
      * on level_valid like duty and cycles. The 10/90 references are taken from
-     * the TRIMMED span [pp_robust], so a few noise-tail outliers do not stretch
-     * them. Multiply by the sample interval for seconds the day a timebase
-     * exists — the same one-multiply wiring job as period_samples. */
+     * the plateau medians of two well-populated, concentrated bands.
+     * Other signals use the trimmed span. Multiply by the sample interval
+     * for seconds, as for period_samples. */
     float    rise_samples;
     bool     rise_valid;
     float    fall_samples;
@@ -138,6 +136,8 @@ typedef struct {
  * samples/n may be NULL/0 — the result is then simply invalid, all fields
  * zero. Never reads outside [0, n).
  */
+/* Same amplitude results, without crossings, duty and edge scans. */
+void scope_measure_levels(const uint8_t *samples, uint16_t n, scope_measure_t *out);
 void scope_measure_record(const uint8_t *samples, uint16_t n,
                           scope_measure_t *out);
 

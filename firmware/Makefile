@@ -1750,3 +1750,7 @@ $(addprefix $(BUILD_DIR)/,font_small.o font_medium.o font_large.o): $(BUILD_DIR)
 endif
 $(BUILD_DIR)/trimmed_font_%.c: src/fonts/font_%.c ../scripts/trim_font.py | $(BUILD_DIR)
 	python3 ../scripts/trim_font.py $< $@
+.PHONY: test-readout
+test-readout: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Werror -Isrc/ui -Isrc/dsp tests/test_readout.c src/ui/scope_measure.c -lm -o $(BUILD_DIR)/test_readout
+	$(BUILD_DIR)/test_readout

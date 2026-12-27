@@ -289,6 +289,9 @@ void draw_siggen_screen(uint32_t frame);
 void draw_siggen_hints(void);      /* in the bottom bar */
 
 /* settings_ui.c */
+void scope_timing_init(void);
+void scope_timing_reset(void);
+bool scope_readout_due(void);
 void draw_settings_screen_update(void);
 void draw_settings_screen(void);
 #ifdef DISPLAY_PIPELINE

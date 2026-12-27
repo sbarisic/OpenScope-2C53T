@@ -352,6 +352,10 @@ static void draw_run_stop(const scope_state_t *ss, const theme_t *th)
  * uses (see draw_demo_waveform), so the badges and the trace can never
  * disagree about whether what is on screen is real.
  */
+#ifdef GUARDED_GUEST
+#include <stddef.h>
+#include "scope_timing.inc"
+#else
 static bool measure_live_channel(const volatile uint8_t *buf,
                                  scope_measure_t *m)
 {
@@ -378,6 +382,7 @@ static bool measure_live_channel(const volatile uint8_t *buf,
 }
 
 
+#endif
 /*
  * Vertical calibration now lives in scope_cal.c, per CHANNEL as well as per
  * range, because the two channels have different frontends and measure
@@ -524,6 +529,7 @@ static void draw_mask_slot(const theme_t *th)
  * HELD across a short run of refusals so the cell does not strobe at the
  * tearing rate; after FREQ_HOLD_FRAMES refusals it blanks, because a stale
  * number with no expiry is a wrong number that used to be right. */
+#ifndef GUARDED_GUEST
 static float    g_freq_hz[2];
 static uint16_t g_freq_stale[2];
 static bool     g_freq_fs_low[2];
@@ -571,21 +577,40 @@ static float strip_freq(uint8_t ch, bool have, const volatile uint8_t *buf, floa
     return g_freq_hz[ch];
 }
 
+#endif
 static void strip_gather(const scope_state_t *ss, uint8_t ch, scope_strip_input_t *in)
 {
     const channel_state_t *c = ch ? &ss->ch2 : &ss->ch1;
-    const volatile uint8_t *buf = ch ? fpga_get_ch2_buf() : fpga_get_ch1_buf();
     memset(in, 0, sizeof *in);
     in->enabled = c->enabled;
     if (!c->enabled)
         return;
     in->peak = fpga_acq_record_peak();
+#ifdef GUARDED_GUEST
+    const reading_t *r=&readings[ch];
+    in->have=r->amplitude.valid;
+    in->m=r->amplitude;
+    in->m.level_valid=r->edges.level_valid;
+    in->m.duty_pct=r->edges.duty_pct;
+    in->m.period_samples=r->edges.period_samples;
+    in->m.period_valid=r->edges.period_valid;
+    in->m.rise_samples=r->edges.rise_samples;
+    in->m.rise_valid=r->edges.rise_valid;
+    in->m.fall_samples=r->edges.fall_samples;
+    in->m.fall_valid=r->edges.fall_valid;
+    in->hz=r->clock.hz;
+    in->fs_low=r->clock.low;
+#else
+    const volatile uint8_t *buf = ch ? fpga_get_ch2_buf() : fpga_get_ch1_buf();
     in->have = measure_live_channel(buf, &in->m);
+#endif
     in->peak = in->peak || fpga_acq_record_peak();   /* either side of the pass */
     in->k  = scope_cal_volts_per_count((uint8_t)(ch + 1u), c->vdiv_idx);
     /* timebase_idx IS the reg-0x01 code; status_bar.c reads it the same way. */
     in->fs = scope_timebase_sample_rate(ss->timebase_idx);
+#ifndef GUARDED_GUEST
     in->hz = strip_freq(ch, in->have && !in->peak, buf, in->fs, &in->fs_low);
+#endif
 }
 
 static void draw_strip(const scope_state_t *ss, const theme_t *th)

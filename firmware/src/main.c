@@ -561,6 +561,9 @@ static void vDisplayTask(void *pvParameters)
     /* Initial draw */
     (void)scope_layout_service();
     lcd_clear(COLOR_BLACK);
+#ifdef GUARDED_GUEST
+    scope_timing_init();
+#endif
     draw_status_bar();
     draw_info_bar();
     if (current_mode == MODE_MULTIMETER) {
@@ -631,6 +634,9 @@ static void vDisplayTask(void *pvParameters)
              * references here. Coming back into X-Y saves them again. */
             if (current_mode != MODE_OSCILLOSCOPE)
                 scope_xy_note_view(false);
+#endif
+#ifdef GUARDED_GUEST
+            scope_timing_reset();
 #endif
             redraw_gate_invalidate(&scope_gate);
             redraw_gate_invalidate(&siggen_gate);
@@ -832,6 +838,14 @@ static void vDisplayTask(void *pvParameters)
                 }
             }
 #ifndef EMULATOR_BUILD
+#ifdef GUARDED_GUEST
+            if (!scope_popup_active() && scope_readout_due()) {
+                drawstat_mark_t mark;
+                drawstat_begin(&mark);
+                scope_ui_strip_refresh();
+                drawstat_end(DS_STRIP,&mark);
+            }
+#else
             /* Measurement strip: refresh at most every 250 ms, only when a
              * new capture has been committed, never on a heartbeat frame.
              * The 2026-08-14 attempt ran this at the capture rate from the
@@ -853,6 +867,7 @@ static void vDisplayTask(void *pvParameters)
                     g_badge_gen = gen;
                 }
             }
+#endif
 #endif
             if (ss_anim->running) {
                 /* ── Scope heartbeat / acquisition re-arm ───────────
