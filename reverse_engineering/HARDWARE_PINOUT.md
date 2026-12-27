@@ -2,6 +2,8 @@
 
 *Compiled from Ghidra decompilation of V1.2.0 firmware, hardware probing on 2C53T-V1.4 board, and custom firmware validation.*
 
+[V1.4 board photo gallery](../docs/images/2c53t-v1.4/README.md) includes both sides of the PCB, the FPGA test pads, SWD header and power circuitry.
+
 ---
 
 ## 1. MCU: Artery AT32F403A
