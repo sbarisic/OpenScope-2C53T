@@ -45,6 +45,20 @@ cc -std=c11 -O2 -Ifirmware/src/drivers docs/validation/battery/gauge_replay.c -l
 /tmp/gauge-replay < docs/validation/battery/discharge-10runs.csv > /tmp/gauge-replay.csv
 ```
 
+## Charging on USB in Normal mode
+
+![Voltage in the first ten minutes on USB](usb-normal.svg)
+
+The [first 41 readings](logs/usb-normal.csv) cover 10 min 05 s immediately after run 10, with Normal selected, full backlight and acquisition unparked. The logger queried `battery` about every 15 seconds. The [first response](logs/run10/battery.txt) and [40 subsequent replies](logs/usb-normal.jsonl) match the CSV. All showed PC7 low, PC14 high and charger state 2. Percentages in this log came from the original marked gauge.
+
+Voltage rose from **3.306 to 3.354 V**. Excluding the first three minutes to reduce the influence of the initial rebound, the least-squares slopes were **+141 mV/h** filtered and **+138 mV/h** for the one-second samples. This is consistent with charging under load. The early slope can still include voltage recovery. Extrapolating it to a full charge or translating it directly to milliamps would require more evidence.
+
+Recreate the chart from the repository root with Python 3.10 or later. The script checks for gaps, resets, invalid windows and changes in load profile. It reads a saved CSV without opening the serial port.
+
+```sh
+python3 docs/validation/battery/charge_plot.py docs/validation/battery/logs/usb-normal.csv /tmp/usb-normal.svg
+```
+
 ## Run 4 and the earlier forecast
 
 ![Run 4 in detail. Voltage dropped 72 mV between the first and last minute averages.](discharge-latest.png)
