@@ -1711,3 +1711,20 @@ endif
 .PHONY: test-boot-assets
 test-boot-assets:
 	python3 tests/test_boot_assets.py
+
+ifeq ($(BACKPORTS),1)
+$(BUILD_DIR)/fft.o: CFLAGS += -DFFT_COMPACT -O2
+$(BUILD_DIR)/fft.o: src/dsp/fft_compact.h $(BUILD_DIR)/fft_quarter.h
+$(BUILD_DIR)/arm_rfft_fast_f32.o $(BUILD_DIR)/arm_cfft_f32.o $(BUILD_DIR)/arm_cfft_radix8_f32.o: CFLAGS += -O2
+endif
+.PHONY: test-fft-compact
+$(BUILD_DIR)/fft_quarter.h: ../scripts/fft_quarter.py | $(BUILD_DIR)
+	python3 $< $@
+
+test-fft-compact: $(BUILD_DIR)/fft_quarter.h
+	$(HOST_CC) -std=c11 -O2 -fno-strict-aliasing -D__GNUC_PYTHON__ -ICMSIS-DSP/Include -Isrc/dsp -I$(BUILD_DIR) \
+	    -DARM_DSP_CONFIG_TABLES -DARM_FFT_ALLOW_TABLES -DARM_TABLE_TWIDDLECOEF_RFFT_F32_4096 \
+	    -DARM_TABLE_TWIDDLECOEF_F32_2048 -DARM_TABLE_BITREVIDX_FLT_2048 tests/test_fft_compact.c \
+	    $(addprefix CMSIS-DSP/Source/TransformFunctions/,arm_cfft_f32.c arm_cfft_init_f32.c arm_cfft_radix8_f32.c arm_rfft_fast_f32.c arm_rfft_fast_init_f32.c) \
+	    CMSIS-DSP/Source/CommonTables/arm_common_tables.c CMSIS-DSP/Source/CommonTables/arm_const_structs.c -lm -o $(BUILD_DIR)/test_fft_compact
+	$(BUILD_DIR)/test_fft_compact

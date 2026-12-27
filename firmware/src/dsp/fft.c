@@ -17,6 +17,10 @@
 
 #ifdef USE_CMSIS_DSP
 #include "arm_math.h"
+#ifdef FFT_COMPACT
+#include "fft_compact.h"
+_Static_assert(FFT_SIZE==4096,"scalar transform size");
+#endif
 static arm_rfft_fast_instance_f32 fft_instance;
 #endif
 
@@ -390,7 +394,11 @@ void fft_init(const fft_config_t *cfg)
 
     compute_window(cfg->window);
 #ifdef USE_CMSIS_DSP
+#ifdef FFT_COMPACT
+    fft_compact_init(&fft_instance,fft_cmsis_output);
+#else
     arm_rfft_fast_init_f32(&fft_instance, FFT_SIZE);
+#endif
 #else
     compute_twiddles();
 #endif
@@ -466,7 +474,11 @@ void fft_process(const int16_t *samples, uint16_t num_samples,
         fft_input[i] = 0.0f;
 
     /* Step 2: Real FFT */
+#ifdef FFT_COMPACT
+    fft_compact_forward(&fft_instance,fft_input,fft_cmsis_output,magnitude_buf);
+#else
     arm_rfft_fast_f32(&fft_instance, fft_input, fft_cmsis_output, 0);
+#endif
 
     /* Step 3: Magnitude in dB.
      * arm_rfft_fast_f32 packs DC and Nyquist in first two elements:
