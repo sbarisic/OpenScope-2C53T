@@ -60,6 +60,7 @@ static void scan_probe(present_clock_t *c,uint32_t now,uint32_t dt,uint16_t line
 {
     if (dt>12*PRESENT_PERIOD) {
         c->good=0;
+        c->have_anchor=false;
         c->probe_lines=c->probe_ticks=0;
         return;
     }
@@ -72,12 +73,30 @@ static void scan_probe(present_clock_t *c,uint32_t now,uint32_t dt,uint16_t line
     }
     if (c->probe_lines<96u) return;
     unsigned slope=(c->probe_ticks+c->probe_lines/2)/c->probe_lines;
-    int32_t elapsed=(int32_t)dt+((int)c->line-line)*(int)slope;
+    /* A 1 ms polling interval gives many samples within one sweep.
+     * Compare similar phases a sweep apart instead of extrapolating
+     * nearly the entire period from one short interval at rollover.
+     * Sparse reads across long paints still use the adjacent pair. */
+    unsigned prev=c->line;
+    if (dt<2400000u) {
+        if (!c->have_anchor) {
+            c->anchor_tick=now;
+            c->anchor_line=line;
+            c->have_anchor=true;
+            return;
+        }
+        dt=now-c->anchor_tick;
+        prev=c->anchor_line;
+        if (dt<2600000u || (dt<5200000u && (line>prev+48u || prev>line+48u))) return;
+        c->anchor_tick=now;
+        c->anchor_line=line;
+    } else c->have_anchor=false;
+    int32_t elapsed=(int32_t)dt+((int)prev-line)*(int)slope;
     if (elapsed>=6000000 && elapsed<=10400000) elapsed=(elapsed+1)/2;
     if (elapsed<3000000 || elapsed>5200000) return;
     uint32_t per=(uint32_t)elapsed;
     unsigned lines=(per+slope/2)/slope;
-    if (lines<318 || lines>420 || line>lines+6u || c->line>lines+6u) return;
+    if (lines<318 || lines>420 || line>lines+6u || prev>lines+6u) return;
     if (c->good && (per<=c->probe_period-c->probe_period/20 ||
                     per>=c->probe_period+c->probe_period/20)) c->good=0;
     c->probe_period=c->good ? (c->probe_period*3+per)/4 : per;

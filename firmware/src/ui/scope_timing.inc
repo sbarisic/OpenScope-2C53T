@@ -45,8 +45,11 @@ void scope_timing_init(void)
 {
     /* Created after scheduler startup. Leave room for later acquisition
      * scratch and optional views. The malloc hook is fatal on this port. */
+    /* A continuous dual trace can keep the display runnable indefinitely.
+     * Share its time slice so timing completes during RUN as well as STOP.
+     * Acquisition and input retain their higher priorities. */
     if (xPortGetFreeHeapSize()>6500 && xPortGetMinimumEverFreeHeapSize()>4096)
-        xTaskCreate(timing_worker,"timing",512,NULL,tskIDLE_PRIORITY,&timing_task);
+        xTaskCreate(timing_worker,"timing",512,NULL,uxTaskPriorityGet(NULL),&timing_task);
 }
 
 void scope_timing_reset(void)
@@ -60,7 +63,7 @@ static bool timing_finish(uint32_t now,bool running,uint32_t gen)
     if (__atomic_load_n(&job.state,__ATOMIC_ACQUIRE)!=TIMING_DONE) return false;
     reading_t *r=&readings[job.ch];
     bool accept=r->version==job.version && (running ? now-job.captured<2000 : gen==job.generation);
-    if (accept && job.result.why==SCOPE_FREQ_WHY_TORN) {
+    if (accept && job.result.why==SCOPE_FREQ_WHY_BUSY) {
         r->clock.generation=0; /* scratch held by USB, retry without spinning */
         accept=false;
     }

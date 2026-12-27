@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from openscope.link import FlushFailed, SerialLink  # noqa: E402
@@ -37,10 +38,15 @@ def link(ser, timeout=0.05):
 
 
 class TestBoundedDrain(unittest.TestCase):
-    def test_returns_once_the_os_queue_is_empty(self):
+    @patch("openscope.link.time")
+    def test_returns_once_the_os_queue_is_empty(self, clock):
+        # An overloaded build host can deschedule this test for longer
+        # than the whole 50 ms deadline between two simulated USB polls.
+        clock.time.side_effect = [0, 0, 0.005, 0.010]
         ser = FakeSer(drains_after=3)
         link(ser).write(b"abc")
         self.assertEqual(ser.writes, [b"abc"])
+        self.assertEqual(ser.polls, 4)
 
     def test_a_device_that_never_accepts_data_is_bounded(self):
         with self.assertRaises(FlushFailed):

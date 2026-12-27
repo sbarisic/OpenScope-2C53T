@@ -130,6 +130,7 @@ typedef enum {
     SCOPE_FREQ_WHY_TORN,        /* not sharp: power smeared off the harmonic comb */
     SCOPE_FREQ_WHY_LOW_BIN,     /* peak below SCOPE_FREQ_MIN_BIN: too close to DC */
     SCOPE_FREQ_WHY_FS_LOW,      /* fewer than SCOPE_FREQ_MIN_SPP samples per period */
+    SCOPE_FREQ_WHY_BUSY,        /* shared FFT scratch unavailable, retry later */
 } scope_freq_why_t;
 
 typedef struct {

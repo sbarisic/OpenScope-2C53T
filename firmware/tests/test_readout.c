@@ -15,6 +15,9 @@ static void test_scope(void)
     timing_accept(&c,1100,1000,false);
     timing_accept(&c,1200,0,true);
     assert(c.low && !c.hz);
+    assert(!timing_expire(&c,3199));
+    assert(timing_expire(&c,3200) && !c.low);
+    assert(!timing_expire(&c,3201));
     static uint8_t samples[65535];
     for (unsigned i=0;i<sizeof samples;i++) samples[i]=(i*179u)^(i>>3);
     for (unsigned n=2;n<=65535;n=n<1024 ? n*2 : n==1024 ? 65535 : 65536) {

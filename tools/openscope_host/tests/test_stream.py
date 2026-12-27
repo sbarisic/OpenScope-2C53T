@@ -34,6 +34,18 @@ class Loop:
 
 
 class TestStream(unittest.TestCase):
+    def test_pair_generator_ack(self):
+        reader = s.Frames()
+        replies = []
+        for state in (1, 0):
+            wire = s.packet(0x95, bytes([state]))
+            for byte in wire:
+                replies.extend(reader.feed(bytes([byte])))
+        self.assertEqual(replies, [(0x95, b"\x01"), (0x95, b"\x00")])
+        self.assertEqual(reader.errors, 0)
+        self.assertEqual(list(reader.feed(s.packet(0x95, b"xx"))), [])
+        self.assertEqual(reader.errors, 1)
+
     def test_fragmented(self):
         reader=s.Frames()
         out=[]

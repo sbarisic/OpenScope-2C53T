@@ -61,6 +61,20 @@ static void panel(void)
 
 static void busy_panel(void)
 {
+    /* Irregular scheduler wakes and an occasional paint during probing.
+     * Exercise both short phase comparisons and longer intervals. */
+    present_clock_t probe;
+    uint32_t now=UINT32_MAX-9000000u, elapsed_ticks=0;
+    present_init(&probe,now);
+    for (unsigned i=0;i<600 && !probe.locked;i++) {
+        unsigned line=(elapsed_ticks%4080000u)*345u/4080000u;
+        assert(present_scan(&probe,now,line));
+        unsigned step=i%49==48 ? 6000000u : 225000u+(i*971u)%30000u;
+        now+=step;
+        elapsed_ticks+=step;
+    }
+    assert(probe.locked && probe.period>4040000 && probe.period<4120000);
+
     present_clock_t slow;
     present_init(&slow,0);
     for (unsigned i=0;i<32 && !slow.locked;i++) {

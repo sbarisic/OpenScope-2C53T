@@ -27,6 +27,9 @@
 #include "button_scan.h"
 #ifdef DISPLAY_PIPELINE
 #include "presenter.h"
+#ifdef GUARDED_GUEST
+#include "measure_stats.h"
+#endif
 #endif
 
 /* On the bench unit USB CDC never enumerates (error -71, unsolved), yet
@@ -861,6 +864,16 @@ static void cmd_usbstat(void)
     usb_debug_printf("capture generation=%lu presented=%lu stack_words=%lu\r\n",
         (unsigned long)fpga_acq_frame_generation(), (unsigned long)display_stats.presented,
         (unsigned long)display_stats.stack_words);
+#ifdef GUARDED_GUEST
+    usb_debug_printf("scan lost=%lu fails=%lu ignored=%lu reason=%u lines=%u raw=%u\r\n",
+        (unsigned long)display_stats.lost_sync, (unsigned long)display_stats.scan_fails,
+        (unsigned long)display_stats.scan_ignored, display_stats.fail_reason,
+        display_clock.lines, display_stats.raw_scan);
+    usb_debug_printf("readout levels=%lu,%lu timing=%lu,%lu delayed=%lu dropped=%lu\r\n",
+        (unsigned long)measure_stats.levels[0], (unsigned long)measure_stats.levels[1],
+        (unsigned long)measure_stats.timing[0], (unsigned long)measure_stats.timing[1],
+        (unsigned long)measure_stats.delayed, (unsigned long)measure_stats.dropped);
+#endif
     edge_reading_t edge=fpga_edge_reading();
     usb_debug_printf("edge_valid=%u gates=%u edges=%lu Hz=%lu\r\n",
         edge.valid,edge.gates,(unsigned long)edge.edges,
@@ -3715,6 +3728,7 @@ static void cmd_fpga_scope_freq(const char *args)
                          ok ? "ANSWER" :
                          r.why == SCOPE_FREQ_WHY_FS_LOW  ? "fs-low" :
                          r.why == SCOPE_FREQ_WHY_TORN    ? "torn" :
+                         r.why == SCOPE_FREQ_WHY_BUSY    ? "busy" :
                          r.why == SCOPE_FREQ_WHY_LOW_BIN ? "low-bin" : "refuse",
                          (unsigned long)(mhz / 1000u), (unsigned long)(mhz % 1000u),
                          (unsigned long)r.bin,
@@ -9163,6 +9177,9 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
     uint8_t *s2 = shell_bus_scratch + FPGA_ADC_BUF_SIZE;
     uint32_t g0 = 0, g1 = 1;
     bool ordered = false;
+#ifdef GUARDED_GUEST
+    fpga_record_config_t captured = {0};
+#endif
 
     if (current_mode != MODE_OSCILLOSCOPE)
         return ESP_WAVE_WRONG_MODE;
@@ -9189,6 +9206,13 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
         w->paired_ch1=fpga_acq_paired();
 #endif
         ordered = fpga_acq_record_time_ordered();   /* published inside the same seqlock */
+#ifdef GUARDED_GUEST
+        /* STOP can keep this generation live across changes to both axes.
+         * fpga_acq_frames_commit publishes record_config with the two
+         * buffers. Read it before the second generation check as well. */
+        captured = fpga_record_config();
+        __DMB();
+#endif
         g1 = fpga_acq_frame_generation();
         if (g1 == g0)
             break;
@@ -9198,13 +9222,20 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
         return ESP_WAVE_BUSY;
 
     const scope_state_t *ss = scope_state_get();
-    const uint8_t code = fpga_acq_rate_idx_get();   /* what the FPGA samples at */
+#ifdef GUARDED_GUEST
+    const uint8_t code = captured.rate;
+#else
+    const uint8_t code = fpga_acq_rate_idx_get();
+#endif
 
     w->frame_id           = g0;
     w->timebase_idx       = code;
     /* Same rule as fft_live_rate_in_force(): a rate is claimed only when the
      * display and the hardware agree on the code (the 2026-08-19 divergence). */
     w->timebase_disagrees = (code != ss->timebase_idx);
+#ifdef GUARDED_GUEST
+    w->timebase_disagrees |= code != fpga_acq_rate_idx_get();
+#endif
     w->timebase_tier      = (uint8_t)scope_timebase_get_tier(code);
     w->sample_rate_hz     = round_u32(scope_timebase_sample_rate(code));
     w->time_ordered       = ordered;
@@ -9213,7 +9244,11 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
     w->head_skip          = SCOPE_RECORD_HEAD_SKIP;
     for (uint8_t c = 0; c < 2; c++) {
         const uint8_t ch = (uint8_t)(c + 1u);
+#ifdef GUARDED_GUEST
+        const uint8_t r = captured.range[c];
+#else
         const uint8_t r = c ? ss->ch2.vdiv_idx : ss->ch1.vdiv_idx;
+#endif
         if (!(mask & (1u << c)))
             continue;
         w->ch[c].samples    = c ? s2 : s1;

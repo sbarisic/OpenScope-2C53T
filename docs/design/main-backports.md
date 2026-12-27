@@ -160,7 +160,9 @@ Set `REUSE_FPGA=1` only after a successful FPGA build with unchanged inputs. Wit
 - 145 linked ARM FFT comparisons matched, including averaging, hold and peak metadata. Across 22 measurement fixtures the interrupted rise on deterministic noise changed from about 23.84 samples to 0.915315. An independent crossing calculation matched the new result.
 - 810 incremental Graph and Stats updates matched full redraws. The strip test covered 1,296,000 cells. Firmware tests also cover input, continuity priority, settings migration, invalid calibration, guard failures and probe cleanup.
 
-### Hardware checks still open
+### Hardware validation
+
+See the [dual 10× GEN loopback report](../validation/main-backports-gen/README.md) for the measured results, fixes, screenshots and remaining checks. The checklist below covers the full qualification scope.
 
 No physical performance results are inferred from these tests. On a compatible, approved unit, compare each workload with the baseline separately in runs under one minute. Record `usbstat` deltas, task watermarks, faults and capture counts before and after each run. Keep settings, inputs and host load fixed.
 

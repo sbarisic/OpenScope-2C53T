@@ -29,8 +29,9 @@ static inline void timing_accept(timing_clock_t *c, uint32_t captured, float hz,
 
 static inline bool timing_expire(timing_clock_t *c, uint32_t now)
 {
-    if (!c->hz || now - c->good < 2000u) return false;
+    if ((!c->hz && !c->low) || now - c->good < 2000u) return false;
     c->hz = 0;
+    c->low = false;
     return true;
 }
 #endif

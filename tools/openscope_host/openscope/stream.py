@@ -47,7 +47,10 @@ class Frames:
             if len(b) < 4:
                 return
             cmd, n = struct.unpack_from(">BH", b, 1)
-            if n > 540 or cmd not in (0x82, 0x98, *range(0xa0, 0xa7)):
+            # The CH1 pair tool uses request() for both GEN lease edges.
+            # Its one-byte ACK is distinct from the 0x94 waveform data.
+            if n > 540 or (cmd not in (0x82, 0x98, *range(0xa0, 0xa7))
+                           and (cmd != 0x95 or n != 1)):
                 del b[0]
                 self.errors += 1
                 continue

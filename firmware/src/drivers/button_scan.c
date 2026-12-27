@@ -6,6 +6,7 @@
 #include "task.h"
 
 static QueueHandle_t s_button_queue;
+#ifndef EMULATOR_BUILD
 static const button_id_t bit_to_button[15] = {
     BTN_POWER,    /* bit 0:  PC8 passive */
     BTN_AUTO,     /* bit 1:  PE2 + PC10 */
@@ -23,6 +24,7 @@ static const button_id_t bit_to_button[15] = {
     BTN_RIGHT,    /* bit 13: PE2 + PA8 */
     BTN_OK,       /* bit 14: PB0 + PC10 (PLAY/PAUSE = OK in our UI) */
 };
+#endif
 static key_repeat_t keys;
 static volatile uint16_t raw_state;
 

@@ -175,8 +175,10 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         name="waveform: payload length unchecked",
-        old="    if (pkt->payload_len != 1) {\n        esp_comm_send_nak(ESP_ERR_BAD_LENGTH);\n        return;\n    }\n    mask = pkt->payload[0];",
-        new="    mask = pkt->payload[0];",
+        # Remove the ordinary waveform guard while retaining the zero-byte
+        # CH1 lane requirement in the shared handler.
+        old="if (pkt->payload_len != (lanes ? 0 : 1)) {",
+        new="if (lanes && pkt->payload_len != 0) {",
     ),
     Mutation(
         name="waveform: sample count bound removed",

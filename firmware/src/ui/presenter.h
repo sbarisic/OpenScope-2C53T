@@ -12,6 +12,9 @@ typedef struct {
     uint16_t line, lines;
     uint8_t good, divisor, misses, window;
     bool initialized, locked, have_line, suspect;
+    uint32_t anchor_tick;
+    uint16_t anchor_line;
+    bool have_anchor;
 } present_clock_t;
 typedef struct {
     uint32_t slots, skipped, late, frames, pixels, windows, lost_sync;

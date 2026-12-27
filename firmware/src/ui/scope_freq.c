@@ -265,7 +265,7 @@ bool scope_freq_estimate(const uint8_t *samples, uint16_t n,
 #ifdef DISPLAY_PIPELINE
     static uint8_t busy;
     if (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) {
-        if (out) *out = (scope_freq_t){ .why = SCOPE_FREQ_WHY_TORN };
+        if (out) *out = (scope_freq_t){ .why = SCOPE_FREQ_WHY_BUSY };
         return false;
     }
     bool ok = estimate(samples, n, fs, out);
