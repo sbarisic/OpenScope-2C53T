@@ -19,7 +19,9 @@
 
 ## Battery diagnostics
 
-Open **MENU → Toolset → Battery Diagnostics** for the estimated voltage, charge indicators, ADC spread and one minute of history. USB host detection is separate from charger activity. The percentage uses the factory voltage bands. See [battery monitoring and verification](docs/design/battery.md) for the conversion, limitations and USB command.
+Open **MENU → Toolset → Battery Diagnostics** for voltage, charger status and a live 60-second graph. Press **SELECT** to change power profiles or **RIGHT** to set a full-charge reference. The gauge uses a provisional discharge curve. After at least ten minutes on battery, a steady decline allows the instrument to estimate runtime.
+
+The USB command `battery history` retrieves up to 60 one-minute averages from RAM. Reconnect without restarting. See the [discharge measurements and graphs](docs/validation/battery/README.md) and [how the gauge works](docs/design/battery.md).
 
 ## Choose a capture mode
 

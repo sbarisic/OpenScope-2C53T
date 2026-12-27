@@ -16,7 +16,81 @@ The USB `battery` command reports the effective `profile` and the acquisition ta
 
 A USB host connection and charger activity are independent indicators. USB means the USB device stack reports a configured connection. It cannot detect a power-only cable.
 
-### Profile check on one USB-connected 2C53T
+## Estimated runtime
+
+[Three discharge runs, 97 samples and a replay tool](../validation/battery/README.md) show how the estimates vary with the load history and cell model.
+
+The streaming instrument tracks battery discharge in the background. Open
+**Toolset → Battery Diagnostics** to see the estimate above the 60-second
+graph. **Run 3/10 min** shows progress toward the first estimate.
+**Run ~3h 05m** gives a projection at the recent load, rounded to five
+minutes. **Unsteady** means there is no consistent downward trend.
+**Run --** means there is no usable discharge history or the device is
+connected to USB, charging, or close to shutdown.
+
+### Capacity and consumption
+
+The provisional curve in `battery_filter.h` interpolates voltage in mV to
+hundredths of a percent. It approximates the mean remaining fractions at
+the same voltage on two 25 °C, 0.2 C discharge plots for 3,000 mAh cells.
+They are [Honcell HCP104060, p. 2](https://www.honcell.com/Public/Uploads/uploadfile/files/20240704/DATASHEETHCP1040603.7V3000mAhCELL2024.pdf#page=2)
+and [FP 4064118, p. 4](https://www.fpbattery.com/wp-content/uploads/2024/06/fpbattery-4064118-3.7V-3000mAh-Lithium-Polymer-Battery-Specification.pdf#page=4).
+For the time plot, divide elapsed time by the full duration of the 0.2 C test to obtain discharged fraction.
+The endpoints are rounded to 0% at 2.80 V and 100% at 4.15 V.
+The references differ by about 33 percentage points near 3.70 V.
+Neither characterizes this particular cell, load or ADC divider.
+
+Every 30 seconds the instrument maps the mean voltage to capacity. It fits
+capacity against time over the most recent 20–60 half-minute points.
+The inferred current is the fractional loss per hour times 3,000 mAh.
+Usable charge is the fraction left above the raw shutdown threshold
+converted at the current ADC reference, times the same nominal capacity.
+Dividing usable charge by current gives hours. The assumed cell size cancels
+in this ratio. Changes in load, settling after unplugging and errors in the
+shape of the curve can still dominate the prediction.
+
+The fit needs at least 8 mV of fitted decline, a falling trend in both
+halves and capacity R² of at least two thirds. A step over 18 mV between
+points starts a new fit. USB, charger activity, profile changes, missed
+seconds, invalid readings and low voltage also break the fit.
+
+The USB `battery` command reports `runtime_min`, `last_runtime_min`,
+`trend_samples`, `last_estimated_mA` and `last_usable_mAh`. Connecting USB
+clears the active trend but preserves the last result until a new trend
+starts or the device restarts. Zero minutes means unavailable. The charge
+and current figures are model estimates. Reset charged affects only the gauge.
+
+### Temporary research history
+
+The instrument shell command `battery history` returns the last 60 complete
+one-minute battery averages in RAM, oldest first, followed by `minutes=N`.
+The CSV columns are the ending battery update tick modulo 65536, profile
+(0 Normal, 1 Eco, 2 Deep charge), a new-run flag and mean mV. Each minute
+uses 60 valid one-second trimmed means. A host connection, charging,
+profile change, missed update, invalid sample or low voltage discards the
+partial minute. Completed minutes survive these events. A voltage jump
+alone stays in the research record even when it resets the live fit.
+The first row after a break has `new_run=1`. The oldest row may belong to a
+run that started before the buffer rolled over.
+
+Read the log before restarting or switching applications. No history is
+written to flash. Define `BATTERY_NO_RESEARCH` to omit the temporary log
+and its command while retaining runtime estimation and the 60-second graph.
+
+## Manual full reference
+
+**Settings → Reset charged** or **RIGHT** in Battery Diagnostics opens the gauge settings. Confirming **Set current voltage to 100%** stores the filtered reading at the time of the press. The accepted reference range is 3740–4500 mV. These bounds validate a display preference, and do not specify cell charging limits. USB connection and power profile can shift the reading. Use comparable conditions when marking and reading the gauge.
+
+The default display rounds the interpolated capacity. With a saved full
+mark, the display divides the interpolated capacity by the capacity at
+that mark. For marks above 4.15 V it stretches the last segment to the
+mark. Above the saved mark the gauge continues at one percentage point
+per 8 mV up to 255%. A value above 100% means the estimate exceeded your
+mark. It cannot diagnose overcharge. The fill bars and ESP protocol stay
+within 0–100%. The USB `battery` command reports the displayed percentage
+and `full_mV`, where zero selects the default curve.
+
+## Profile check on one USB-connected 2C53T
 
 With the meter in DC voltage and GEN off, collect 12 consecutive battery ticks per profile. Use the median of the final seven one-second `sample_mV` estimates in each interval. The first reading can still contain samples taken before the keypress.
 
@@ -62,7 +136,7 @@ The 1 kHz scan tick schedules up to 64 ADC sequences per second, spaced 12–17 
 
 The [AT32F403A datasheet, table 54](https://printers.niim.blue/hardware/files/b21_c2b/unbrick/DS_AT32F403A_V2.04_EN.pdf#page=78) specifies a typical 1.20 V internal reference with a 1.16–1.24 V range and at least 5.1 µs of sampling. The aperture here is 239.5 cycles at 20 MHz. Estimated ADC supply is 4096 × 1.20 V / mean reference count. Each battery estimate uses 2 × 1.20 V × PB1 count / reference count, assuming a 2:1 input divider. The supply estimate describes the ADC reference rail. Neither the divider nor this unit’s internal reference has been calibrated independently.
 
-ADC shows the trimmed mean PB1 count and Ref the mean internal reference count. Span includes the extremes of all valid paired voltage estimates. The graph shows the one-second estimates after trimming one eighth from each end. Fewer than 48 valid pairs leave a gap. The large readout smooths these estimates with a 1/8 exponential update after three valid windows. The percentage uses the factory voltage bands with 11 mV hysteresis on the corrected estimate. CHG indicates the charger pin state.
+ADC shows the trimmed mean PB1 count and Ref the mean internal reference count. Span includes the extremes of all valid paired voltage estimates. The graph shows the one-second estimates after trimming one eighth from each end. Fewer than 48 valid pairs leave a gap. The large readout smooths these estimates with a 1/8 exponential update after three valid windows. The gauge uses the nonlinear discharge curve on the smoothed estimate. CHG indicates the charger pin state.
 
 The USB shell command `battery` includes the latest window and the last usable window after five settled updates in each USB state. `last_host0` means no configured USB host and `last_host1` means configured. Records live only in RAM. To compare power sources, keep the same view running, unplug USB for 20 seconds, then reconnect and read the records without restarting.
 
