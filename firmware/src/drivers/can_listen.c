@@ -180,7 +180,7 @@ static void bank_header(cm_session *s, uint8_t *p, uint32_t now)
         return;
     }
 #ifdef CAN_IMAGE
-    /* v2 carries the complete counter. Never infer a missing tag. */
+    /* v2 and later carry the complete counter. Never infer a missing tag. */
     (void)now;
 #else
     uint16_t tag=p[4]|((uint16_t)p[5]<<8);

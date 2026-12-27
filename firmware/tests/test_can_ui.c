@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "font.h"
 #define CAN_UI_TEST
 #define FONT_MONO_DEFINE
 #define taskENTER_CRITICAL() ((void)0)
@@ -19,11 +20,45 @@ void cl_request(bool run,bool leave)
 {
     cl_state=leave ? CL_OFF:run ? CL_RUN:CL_STOPPED;
 }
+static unsigned bar_draws;
+void lcd_set_pixel(uint16_t x,uint16_t y,uint16_t color)
+{
+    assert(x<LCD_WIDTH && y>=SOFTKEY_BAR_Y && y<LCD_HEIGHT);
+    screen[y][x]=color;
+}
+void lcd_fill_rect(uint16_t x,uint16_t y,uint16_t w,uint16_t h,uint16_t color)
+{
+    assert(x+w<=LCD_WIDTH && y>=ROWS*16 && y+h<=LCD_HEIGHT);
+    if (!x && y==SOFTKEY_BAR_Y && w==LCD_WIDTH) bar_draws++;
+    for (unsigned j=y;j<y+h;j++) for (unsigned i=x;i<x+w;i++) screen[j][i]=color;
+}
 void lcd_blit_rect(uint16_t x,uint16_t y,uint16_t w,uint16_t h,const uint16_t *p)
 {
-    assert(x==0 && w==320 && h==16 && y+h<=240);
-    memcpy(screen[y],p,2*w*h);
-    draws++;
+    assert(x+w<=LCD_WIDTH && y+h<=LCD_HEIGHT);
+    if (y<SOFTKEY_BAR_Y) {
+        assert(x==0 && w==LCD_WIDTH && h==16 && y+h<=ROWS*16);
+        draws++;
+    }
+    for (unsigned j=0;j<h;j++) memcpy(&screen[y+j][x],p+j*w,2*w);
+}
+static void check_bar(const char *move,const char *select,const char *trig,const char *prm)
+{
+    const char *expected[]={move,select,trig,prm};
+    softkey_bar_t bar=can_bar();
+    assert(softkey_bar_valid(&bar) && u.bar_valid && u.bar_epoch==softkey_bar_epoch(&bar));
+    for (unsigned i=0;i<SOFTKEY_N;i++) {
+        const softkey_t *k=&bar.key[i];
+        if (!expected[i]) { assert(!k->label); continue; }
+        char value[SOFTKEY_VALUE_MAX];
+        assert(k->label && k->value);
+        k->value(value,sizeof value);
+        assert(!strcmp(value,expected[i]));
+        assert(font_string_width(k->label,&font_small)<=SOFTKEY_CELL_W-5);
+        assert(font_string_width(value,&font_medium)<=SOFTKEY_CELL_W-5);
+    }
+    for (unsigned x=SOFTKEY_CELL_W-1;x<LCD_WIDTH-1;x+=SOFTKEY_CELL_W)
+        for (unsigned y=SOFTKEY_BAR_Y;y<LCD_HEIGHT;y++)
+            assert(screen[y][x]==theme_get()->grid_center);
 }
 static void key(unsigned k) { cl_key(k); cl_draw(); }
 
@@ -45,7 +80,7 @@ static void usb_debug_printf(const char *fmt,...)
     assert(n>=0 && n<(int)sizeof line);
     usb_send_str(line);
 }
-bool cl_copy_bank(uint8_t *p) { memset(p,0xab,520); return cl_state==CL_RUN; }
+bool cl_copy_bank(uint8_t *p) { memset(p,0xab,520); p[6]=p[7]=0; return cl_state==CL_RUN; }
 #include "can_console.h"
 static const char *request(const char *args)
 {
@@ -80,10 +115,12 @@ static void check_antialiasing(void)
         theme_init(id);
         const theme_t *t=theme_get();
         cl_ui_invalidate();
+        draw_bar();
+        check_bar("Live IDs",NULL,"Off","Diff");
         for (unsigned style=0;style<4;style++) {
             uint16_t bg=style==1 ? t->menu_selected_bg : style==2 ? t->status_bar_bg : t->background;
             uint16_t fg=style==2 ? t->ch2 : style==3 ? t->warning : t->text_primary;
-            line(14,style,UINT64_C(1)<<39,"8%39s","8");
+            line(ROWS-1,style,UINT64_C(1)<<39,"8%39s","8");
             for (unsigned i=0;i<2;i++) {
                 uint16_t palette[16], ink=i ? t->highlight : fg;
                 coverage_palette(palette,bg,ink);
@@ -92,8 +129,8 @@ static void check_antialiasing(void)
                 for (unsigned y=0;y<16;y++) for (unsigned x=0;x<8;x++) {
                     unsigned pair=can_font['8'-33][4*y+x/2];
                     unsigned a=x&1 ? pair&15 : pair>>4;
-                    uint16_t pixel=screen[224+y][312*i+x];
-                    assert(pixel==palette[a] && screen[224+y][8+x]==bg);
+                    uint16_t pixel=screen[(ROWS-1)*16+y][312*i+x];
+                    assert(pixel==palette[a] && screen[(ROWS-1)*16+y][8+x]==bg);
                     if (pixel!=bg && pixel!=ink) edges++;
                 }
                 assert(ink==bg || edges>0);
@@ -102,19 +139,96 @@ static void check_antialiasing(void)
     }
 }
 
+static void check_units(void)
+{
+    static const struct { uint32_t ticks; const char *text; } cases[]={
+        {0,"-"},{3191,"0.255"},{3192,"0.255"},{12500,"1.000"},
+        {125000,"10.000"},{12499993,"999.999"},{12499994,"1000.00"},
+        {12500000,"1000.00"},{124999999,"10000.0"},{1250000000,"100000"},
+        {UINT32_MAX,"343597"}
+    };
+    char buf[20];
+    for (unsigned i=0;i<sizeof cases/sizeof cases[0];i++) {
+        interval_ms(buf,cases[i].ticks);
+        assert(!strcmp(buf,cases[i].text) && strlen(buf)<=7);
+    }
+    nominal_kbps(buf,3); assert(!strcmp(buf,"33.333 kbps"));
+    nominal_kbps(buf,10); assert(!strcmp(buf,"1000 kbps"));
+    cm_start(&arena);
+    cl_ui_reset();
+    cl_state=CL_STOPPED;
+    arena.rx.rate=5;
+    arena.rx.confirmed_fd=2;
+    arena.rx.clipped=arena.untracked=1;
+    cl_draw();
+    assert(!memcmp(u.cache[0],"CAN STOP 83.333 kbps FD 2 Mbps CLIP FULL",COLS));
+    u.draft.rate=9; u.draft.data_rate=2;
+    options(&arena);
+    assert(!memcmp(u.cache[5]+16,"500 kbps",8));
+    assert(!memcmp(u.cache[6]+16,"2000 kbps",9));
+    cl_state=CL_RUN;
+    draws=bar_draws=0;
+}
+
+#ifdef CAN_IMAGE
+static void check_swcan(void)
+{
+    cm_start(&arena);
+    cl_ui_reset();
+    cl_state=CL_RUN;
+    key(BTN_PRM); key(BTN_LEFT);
+    assert(u.draft.source==CM_SWCAN && !u.draft.invert && !u.draft.rate);
+    shot("sw-setup");
+    key(BTN_DOWN); assert(u.option==3);
+    key(BTN_RIGHT); assert(u.draft.rate==CR_SW_NORMAL);
+    key(BTN_RIGHT); assert(u.draft.rate==CR_SW_FAST);
+    key(BTN_DOWN); assert(u.option==5);
+    key(BTN_AUTO); key(BTN_OK); cl_draw();
+    cm_resume(&arena);
+    assert(arena.rx.swcan && !arena.rx.manual);
+    arena.rx.rate=CR_SW_NORMAL;
+    arena.rx.wakes=2;
+    cr_frame m={.flags=CR_SWCAN|CR_EXT,.id=0x18da1234,.len=3,.dlc=3,.data={1,2,3}};
+    cm_store(&arena,&m);
+    cl_draw();
+    check_bar("Live IDs","Details","Off","SWCAN");
+    assert(!memcmp(u.cache[0],"SW RUN 33.333 kbps Wake 2",25));
+    assert(strstr(request("status"),"wakes=2"));
+    assert(strstr(request("live 0"),"GM pri=6 pid=06D0 rsv=12 src=34"));
+    key(BTN_SELECT);
+    const char *fields="GM Pri 6  PID 06D0  Rsv 12  Src 34";
+    assert(!memcmp(u.cache[5],fields,strlen(fields)));
+    shot("sw-id");
+    key(BTN_SELECT); key(BTN_PRM); key(BTN_RIGHT); key(BTN_OK); cl_draw();
+    assert(arena.config.source==CM_DIFF && !arena.config.rate);
+    cm_resume(&arena);
+    assert(!arena.rx.swcan);
+    m.flags=CR_EXT;
+    cm_store(&arena,&m);
+    cl_draw(); key(BTN_SELECT);
+    assert(u.cache[5][0]==' ' && !strstr(request("live 0"),"GM pri"));
+    assert(strstr(request("history 1"),"GM pri=6"));
+}
+#endif
+
 int main(void)
 {
     cm_session *s=&arena;
     theme_init(THEME_DARK_BLUE);
+#ifdef CAN_IMAGE
+    check_swcan();
+#endif
+    check_units();
     cm_start(s);
     s->low=21; s->high=25;
     cl_ui_reset();
     cl_draw();
-    assert(draws==15 && !u.selected);
+    assert(draws==ROWS && bar_draws==1 && !u.selected);
+    check_bar("Live IDs",NULL,"Off","Diff");
     cl_draw();
-    assert(draws==15);
+    assert(draws==ROWS && bar_draws==1);
     cl_ui_invalidate(); cl_draw();
-    assert(draws==30);
+    assert(draws==2*ROWS && bar_draws==2);
     cr_frame m={.id=0x18da1234,.flags=CR_FD|CR_EXT|CR_BRS|CR_ACK,.len=64,.dlc=15};
     for(unsigned i=0;i<64;i++) m.data[i]=i*39;
     m.data[47]=0x7b;
@@ -130,6 +244,10 @@ int main(void)
     }
     cl_draw();
     assert(u.count==21 && u.chosen.id==m.id);
+    assert(!memcmp(u.cache[0],"CAN RUN 500 kbps FD 2 Mbps",26));
+    assert(!memcmp(u.cache[2]+9,"dt (ms)",7));
+    assert(!memcmp(u.cache[3]+9," 10.000 F ",10));
+    assert(!memcmp(u.cache[4]+9,"      -",7));
     assert(strstr(request("status"),"rate=500000") && strstr(reply,"rows=21"));
     assert(strstr(request("live 0"),"id=18DA1234") && strstr(reply,"count=2") &&
            strlen(strstr(reply,"data="))==5+128+2);
@@ -147,6 +265,8 @@ int main(void)
     cl_display_hold=false;
     cl_draw();
     assert(u.hist);
+    assert(!memcmp(u.cache[2]+9,"Time ms",7));
+    assert(!memcmp(u.cache[3]+9,"     17",7));
     key(BTN_MOVE);
     cl_state=CL_STOPPED;
     assert(strstr(request("bank"),"no bank"));
@@ -155,12 +275,19 @@ int main(void)
     assert(strstr(request("exit"),"unavailable") && !cl_queue_key(BTN_OK));
     assert(strstr(request("live 0"),"unavailable"));
     cl_state=CL_RUN;
+    check_bar("Live IDs","Details","Off","Diff");
+    unsigned before=bar_draws;
+    key(BTN_DOWN); key(BTN_UP);
+    assert(bar_draws==before);
     shot("ids");
     key(BTN_SELECT);
     assert(u.page==DETAIL);
+    check_bar("Live IDs","< Back","Off","Hex");
+    assert(!memcmp(u.cache[12]+29,"AUTO stats",10));
     shot("hex");
     key(BTN_PRM);
     assert(u.fmt==1);
+    check_bar("Live IDs","< Back","Off","Decimal");
     shot("dec");
     key(BTN_PRM);
     for(int j=0;j<11;j++) key(BTN_DOWN);
@@ -170,11 +297,13 @@ int main(void)
     cm_store(s,&m);
     cl_draw();
     assert(u.offset==47 && u.fmt==2 && u.marks[6]);
+    check_bar("Live IDs","< Back","Off","Binary");
     shot("bin");
     key(BTN_OK);
     assert(cl_state==CL_STOPPED);
     key(BTN_MOVE);
     assert(u.hist && u.page==LIST && u.count==23);
+    check_bar("History","Details","Off","Diff");
     shot("history");
     key(BTN_SELECT);
     assert(u.prior[47]==4);
@@ -186,21 +315,33 @@ int main(void)
     assert(!strcmp(u.pattern,"280"));
     key(BTN_RIGHT); key(BTN_RIGHT); key(BTN_DOWN);
     assert(!strcmp(u.pattern,"28X"));
+    check_bar("11-bit",NULL,NULL,"< Back");
     shot("edit");
     key(BTN_OK);
     assert(s->filter[0].n==1);
     key(BTN_RIGHT); key(BTN_OK); key(BTN_OK);
     assert(s->filter[1].n==1);
+    check_bar("Capture",NULL,NULL,"< Back");
     shot("filters");
     key(BTN_MENU);
     assert(u.count==16 && s->retained==23);
+    key(BTN_TRIGGER); key(BTN_MOVE);
+    check_bar("Display",NULL,NULL,"< Back");
+    key(BTN_OK); key(BTN_MOVE);
+    check_bar("29-bit",NULL,NULL,"< Back");
+    key(BTN_PRM); assert(u.page==FILTERS);
+    key(BTN_PRM); assert(u.page==LIST);
+    key(BTN_PRM); key(BTN_RIGHT); key(BTN_PRM);
+    assert(u.page==LIST && !s->config.source);
     key(BTN_PRM); key(BTN_RIGHT);
+    check_bar(NULL,NULL,NULL,"< Back");
     shot("setup");
     key(BTN_OK);
     cl_draw();
     assert(s->config.source==1 && cl_state==CL_RUN);
     key(BTN_AUTO);
     assert(u.page==STATS);
+    check_bar("Live IDs","Details","Both","CH1");
     shot("stats");
     key(BTN_RIGHT); assert(u.perf);
     shot("timing");

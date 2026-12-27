@@ -256,6 +256,20 @@ static void vectors(const char *file)
         bool fd=code>=18, brs=code>=34, rtr=code>=9 && !fd;
         unsigned dlc=fd ? (code-18)%16:code%9;
         unsigned lengths[]={0,1,2,3,4,5,6,7,8,12,16,20,24,32,48,64};
+        if (!fd && !rtr) {
+            for (unsigned rate=CR_SW_NORMAL;rate<=CR_SW_FAST;rate++) {
+                cm_start(&s);
+                s.config.source=CM_SWCAN;
+                cm_resume(&s);
+                replay_banks(render(bits,rate,2,0,3),NULL);
+                if (rate==4) assert(!s.total && !s.rx.rate); /* exclude 50 kbit/s */
+                else {
+                    cm_gm gm;
+                    assert(s.total==3 && s.rx.rate==rate);
+                    assert(cm_gm_id(cm_back(&s,0),&gm)==!!ext);
+                }
+            }
+        }
         /* Auto acquires lock at the end of the second frame. Explicitly
          * exercise locked parsing from SOF, including malformed streams,
          * and compare the entire state after each encoded or packed bank. */
@@ -578,9 +592,74 @@ static void replay(const char *file)
     fclose(f);
     printf("Classical CAN payload replay: %u frames OK\n",frames);
 }
+static void sw_replay(const char *file,const char *path,unsigned rate,bool generate)
+{
+    FILE *f=fopen(file,"r");
+    char bits[900];
+    assert(f && (rate==CR_SW_NORMAL || rate==CR_SW_FAST));
+    for (unsigned i=0;i<=58;i++) assert(fgets(bits,sizeof bits,f));
+    fclose(f);
+    bits[strcspn(bits,"\r\n")]=0;
+    size_t n=(render(bits,rate,2,0,3)+511)/512;
+    f=fopen(path,generate ? "wb":"rb");
+    assert(f);
+    if (generate) assert(fwrite(packed,512,n,f)==n);
+    else {
+        cm_start(&s);
+        s.config.source=CM_SWCAN;
+        cm_resume(&s);
+        uint8_t packet[520];
+        for (size_t i=0;i<n;i++) {
+            assert(fread(packet,1,sizeof packet,f)==sizeof packet);
+            assert(cr_bank(&s.rx,packet));
+        }
+        assert(fgetc(f)==EOF && s.rx.wakes==1 && !s.rx.wake_high);
+        assert(s.rx.rate==rate && !s.rx.missed && !s.rx.clipped && s.total==3);
+        for (unsigned i=0;i<3;i++) {
+            const cr_frame *m=cm_back(&s,i);
+            cm_gm gm;
+            assert(m && m->id==0x18da1234 && m->len==8 && cm_gm_id(m,&gm));
+            assert(gm.priority==6 && gm.pid==0x6d0 && gm.reserved==0x12 && gm.source==0x34);
+            for (unsigned j=0;j<8;j++) assert(m->data[j]==(uint8_t)(39*j));
+        }
+        printf("SWCAN RTL %u bps: 3 extended frames, 1 wake burst, GM fields OK\n",cr_baud[rate]);
+    }
+    fclose(f);
+}
+
+static void sw_banks(void)
+{
+    uint8_t bank[520]={0,0xc3,0x31,0xd3,0,0,CR_WAKE_BANK};
+    memset(bank+8,255,512);
+    cm_start(&s);
+    assert(!cr_bank(&s.rx,bank) && !s.rx.wakes);
+    s.config.source=CM_SWCAN;
+    cm_resume(&s);
+    assert(cr_bank(&s.rx,bank) && s.rx.wakes==1);
+    bank[4]++;
+    assert(cr_bank(&s.rx,bank) && s.rx.wakes==1);
+    bank[4]++;
+    bank[6]=0;
+    assert(cr_bank(&s.rx,bank));
+    bank[4]++;
+    bank[6]=CR_WAKE_BANK|0x10;
+    assert(!cr_bank(&s.rx,bank) && s.rx.wakes==1);
+    bank[4]++;
+    bank[6]=CR_WAKE_BANK;
+    assert(cr_bank(&s.rx,bank) && s.rx.wakes==2);
+    s.config.source=CM_DIFF;
+    cm_resume(&s);
+    assert(s.rx.wakes==2 && !s.rx.swcan && !cr_bank(&s.rx,bank));
+}
+
 int main(int argc,char **argv)
 {
     assert(argc>=2);
+    if (argc==5 && (!strcmp(argv[2],"--sw-wave") || !strcmp(argv[2],"--sw-spi"))) {
+        sw_replay(argv[1],argv[3],atoi(argv[4]),!strcmp(argv[2],"--sw-wave"));
+        return 0;
+    }
+    sw_banks();
     if (argc==4 && (!strcmp(argv[2],"--wave") || !strcmp(argv[2],"--spi"))) {
         spi_replay(argv[1],argv[3],!strcmp(argv[2],"--wave"));
         return 0;

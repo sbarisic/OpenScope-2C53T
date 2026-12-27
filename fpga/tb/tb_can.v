@@ -123,16 +123,22 @@ module tb_can;
     // in the middle of a bank and data-rate switches inside a frame.
     string wavefile,spifile;
     task automatic replay_wire;
-        integer f,g,i,j,banks,x;
+        integer f,g,i,j,banks,x,sw;
         begin
             if(!$value$plusargs("spi=%s",spifile)) $fatal(1,"missing output");
             f=$fopen(wavefile,"rb"); g=$fopen(spifile,"wb");
             if(!f || !g || $fseek(f,0,2)) $fatal(1,"wire files");
             banks=$ftell(f)/512;
             if(!banks || $ftell(f)%512 || $rewind(f)) $fatal(1,"wire size");
-            cfg(48,0); cfg(50,20); cfg(51,25); cfg(52,1);
+            sw=$test$plusargs("swcan");
+            cfg(48,0);
+            if(sw) begin
+                cfg(50,136); cfg(51,140); cfg(52,0); cfg(53,169);
+            end else begin
+                cfg(50,20); cfg(51,25); cfg(52,1);
+            end
             x=$fgetc(f);
-            adc=x[7] ? 110 : 130; #200;
+            adc=sw ? 128 : (x[7] ? 110 : 130); #200;
             fork
                 begin
                     cfg(48,5);
@@ -147,12 +153,45 @@ module tb_can;
                     for(i=1;i<banks*4096;i=i+1) begin
                         @(negedge osc); if(!dut.adc_q) @(negedge osc);
                         if(i%8==0) x=$fgetc(f);
-                        adc=x[7-i%8] ? 110 : 130;
+                        // CH1 at ~193.5 mV/count. The first SOF has a
+                        // high-voltage pulse, later dominant bits are ~4.6 V.
+                        if(sw) adc=x[7-i%8] ? 128 : (i<4800 ? 190:152);
+                        else adc=x[7-i%8] ? 110 : 130;
                     end
                 end
             join
             $fclose(f); $fclose(g);
             $display("PASS wire replay %0d SPI banks",banks);
+        end
+    endtask
+    task automatic check_wake;
+        begin
+            cfg(48,0); adc=128; adc_l=128;
+            cfg(50,138); cfg(51,142); cfg(52,0); cfg(53,180);
+            cfg(48,5);
+            wait(dut.pos==50); adc=160;  // normal dominant
+            wait(dut.pos==400); adc=200;
+            wait(dut.pos==527); adc=128; // reject a 127-sample overshoot
+            wait(dut.pos==4000); adc=180;
+            readbank(520);
+            if(rx[6][3]!==0) $fatal(1,"early wake");
+            readbank(520);
+            if(rx[6][3]!==1) $fatal(1,"cross-bank wake");
+            adc=128;
+            readbank(520);
+            if(rx[6][3]!==1) $fatal(1,"held wake");
+            readbank(520);
+            if(rx[6][3]!==0) $fatal(1,"wake not released");
+            wait(dut.pos==1200); adc=190;
+            wait(dut.pos==1328); adc=179;
+            readbank(520);
+            if(rx[6][3]!==1) $fatal(1,"minimum wake");
+            cfg(48,0); cfg(53,0); adc=250; cfg(48,5);
+            readbank(520);
+            if(rx[6][3]!==0) $fatal(1,"disabled wake");
+            cfg(48,0); cfg(53,180); cfg(52,1); cfg(48,5);
+            readbank(520);
+            if(rx[6][3]!==0) $fatal(1,"differential wake");
         end
     endtask
     initial begin #100000000 $fatal(1,"timeout"); end
@@ -164,7 +203,7 @@ module tb_can;
         #200 csn=0; byteio(0,8'h0e);
         for(k=1;k<18;k=k+1) byteio(k,0);
         #20 csn=1; #100;
-        if({rx[16],rx[17]}!==16'hca02) $fatal(1,"signature");
+        if({rx[16],rx[17]}!==16'hca03) $fatal(1,"signature");
         cfg(48,7); readbank(16); #1400000;
         for(k=0;k<3;k=k+1) begin
             readbank(520); seq={rx[5],rx[4]} ^ ((k&1) ? 16'haaaa : 16'h5555);
@@ -184,6 +223,7 @@ module tb_can;
         cfg(48,0); cfg(52,6); cfg(48,5); readbank(520);
         if(rx[8]!==255) $fatal(1,"inverted L");
         for(k=0;k<5;k=k+1) check_wave(k);
+        check_wake;
         $display("PASS can"); $finish;
     end
 endmodule

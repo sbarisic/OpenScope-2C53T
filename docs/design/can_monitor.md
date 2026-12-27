@@ -1,10 +1,12 @@
 # Passive CAN monitor
 
-**Status** — bench-tested with Classical CAN on the FNIRSI 2C53T. The scope has no CAN transmit, ACK or termination path. Classical CAN has passed isolated 1 Mbit/s stress tests. Sustained reception on an acknowledged bus and physical CAN FD still need a reference receiver.
+**Status** — bench-tested with Classical CAN on the FNIRSI 2C53T. The scope has no CAN transmit, ACK or termination path. Classical CAN has passed isolated 1 Mbit/s stress tests. SWCAN has passed synthetic replay at both rates. Physical SWCAN and CAN FD still need testing, as does sustained reception on an acknowledged bus.
 
 ## Handheld controls
 
 Open **MENU → CAN Monitor**. Resident OpenScope restarts into a dedicated CAN FPGA design. Leaving CAN restarts back to the mode picker. USB briefly disconnects on both transitions. The switch reloads volatile FPGA memory without reinstalling firmware or changing the update caches. Normal settings saves still apply. Legacy guest builds keep using the instrument design. A new session starts with differential input, automatic timing and a threshold estimated from the selected probe factors and zero references. The PC application and USB streaming are independent of this mode. History, filters and settings are kept in RAM until exit.
+
+The four cells along the bottom align with MOVE, SELECT, TRIGGER and PRM. In the lists, they show the current view, frame details, active filters and input source. Frame details become available once a row is selected. In a frame, SELECT takes you back and PRM changes the byte format.
 
 | Key | Action |
 |---|---|
@@ -13,16 +15,36 @@ Open **MENU → CAN Monitor**. Resident OpenScope restarts into a dedicated CAN 
 | Up / Down | Select a row. In details, move by a row of bytes. |
 | Left / Right | Move by a page of records or by one byte in details. |
 | SELECT | Inspect the chosen frame. A live ID continues to update. A history frame stays pinned. Press again to go back. |
-| PRM | From a list, change input, threshold and timing. From details, cycle hex, decimal and binary. |
-| TRIGGER | Open filters. Left / Right selects Display or Capture. |
+| PRM | From a list, change input, threshold and timing. From details, cycle hex, decimal and binary. In setup and filter editors, go back without applying pending edits. |
+| TRIGGER | Open filters. Left / Right or MOVE selects Display or Capture. |
 | AUTO | Open statistics. Left / Right toggles receiver performance. AUTO returns to the list. |
 | MENU | Cancel, go back or leave the session from a list. |
 
-Live rows show the most recent payload, integer Hz from the last two timestamps and the length. A dash means no usable interval. F marks FD. The first eight bytes are visible in the list. A plus indicates more data and an asterisk indicates changes beyond byte 7. Detail offsets on the left are hexadecimal. The byte number at the bottom is decimal. History timestamps count acquisition time, excluding pauses. The list shows milliseconds modulo 10,000,000. The detail timestamp shows microseconds modulo 2³².
+The top line shows the nominal CAN bus speed in kbps once Auto locks or you set a manual rate. The separate `FD` field shows the confirmed data rate in Mbps or `--` while unconfirmed.
+
+In Live IDs, `dt (ms)` is the interval between the last two frames with the same ID and identifier width. For example, `0.255` means 255 microseconds between frames. A dash means there is no usable interval yet. Intervals under one second show three decimal places. Longer intervals use fewer decimals to fit the column.
+
+Each row shows the latest payload and its length. F marks FD. The first eight bytes are visible in the list. A plus indicates more data and an asterisk indicates changes beyond byte 7. Detail offsets on the left are hexadecimal. The byte number at the bottom is decimal. History timestamps count acquisition time, excluding pauses. In History, `Time ms` shows elapsed milliseconds modulo 10,000,000. The detail timestamp shows microseconds modulo 2³².
 
 Up to 256 distinct (format, ID) keys retain their original rows. FULL means new IDs have stopped getting live rows. Their valid frames remain eligible for history. History retains the last 512 matching records, replacing the oldest first. Both standard and extended identifiers keep their original width. A gap or resume starts a new timing segment.
 
 Each filter allows 16 alternatives. An empty list passes everything. Select Add to start from the selected ID. MOVE changes identifier width, Left / Right selects a digit, Up / Down selects 0–F or X, and OK adds it. For example, `28X` selects 280–28F and `18DAXXXX` selects extended IDs 18DA0000–18DAFFFF. OK on a rule removes it. Display filtering hides rows in both views without deleting anything. Capture filtering applies only to future history entries. The live table continues to count all valid traffic.
+
+## SWCAN and GMLAN
+
+On resident OpenScope, press **PRM** from the list. With **Source** highlighted, press **LEFT** once from the default differential input to select **SWCAN (CH1)**. Press **OK** to apply. Entering or leaving the preset resets the timing and threshold selections. Match the probe factor to CH1 in scope mode first. See the input precautions below.
+
+| CH1 preset on the device | Extended frame in the host UI test |
+|---|---|
+| ![SWCAN preset with timing and voltage thresholds](../screenshots/can-sw-preset.png) | ![Simulated GM priority, parameter, reserved and source fields](../screenshots/can-sw-example.png) |
+
+**Timing.** Auto searches only 33.333 and 83.333 kbps. Select either manually for isolated frames. The preset accepts Classical CAN and uses a rising dominant signal with hysteresis centered near 2 V. Range selection reserves headroom for high-voltage wake pulses. The voltage estimates depend on probe settings and calibration.
+
+**Wake.** The top row counts candidate high-voltage bursts independently of traffic, filters and CRC. The dedicated FPGA (`CA 03`) compares CH1 against a second threshold near 8 V, programmed through register `0x35`. Zero disables it. At least 128 consecutive samples above or at that threshold (10.24 µs) set byte 6 bit 3 of the bank header. A pulse can straddle banks. Consecutive flagged banks count once. A complete unflagged bank re-arms detection. Pausing and resuming starts a new detection segment. The total persists until session reset or exit. AUTO shows the full count.
+
+This is a voltage observation. Transients may trigger it, missing banks can hide events, and it cannot establish that an ECU woke up. The thresholds are engineering estimates informed by the [NCV7356 electrical and timing specifications](https://www.onsemi.com/download/data-sheet/pdf/ncv7356-d.pdf). No SWCAN transceiver or wake transmitter is present.
+
+**GM fields.** SELECT shows a [GMLAN interpretation](https://media.distrelec.com/Web/Downloads/_m/an/WS510-CAN-CANFD_eng_man.pdf#page=11) for extended Classical frames captured with this preset. Priority uses bits 28–26 (decimal), parameter ID 25–13, reserved 12–8 and source 7–0 (hex). For example, `18DA1234` displays `Pri 6  PID 06D0  Rsv 12  Src 34`. This interpretation assumes GMLAN without identifying the protocol or assigning vehicle-specific meanings. The raw ID remains available. Ordinary CAN and standard IDs retain their normal display.
 
 ## USB diagnostics
 
@@ -48,7 +70,11 @@ For an end-to-end screenshot check, run `python3 scripts/screenshot.py can.png -
 States 0 through 5 mean off, entering, running, stopped, fault and leaving. State 6 is a transient session clear.
 Faults 0 through 5 mean none, FPGA version, input setup, DMA or packet
 integrity, timeout and memory. Frame flag bits 0 through 5 identify
-extended ID, remote request, FD, BRS, ESI and ACK respectively. The
+extended ID, remote request, FD, BRS, ESI and ACK respectively. Bit 6
+marks frames received under the SWCAN preset. For extended SWCAN frames,
+`can live` and `can history` prefix the usual output with a GM field line.
+`can status` reports `input=3`, the raw `wake_level` and `wakes` in SWCAN.
+The
 monitor reports an observed ACK. It never drives either CAN line.
 
 ## Input and timing
@@ -63,7 +89,7 @@ Use the [project's CAN measurement guidance](../../modules/automotive/can_bus_wa
 
 These are starting estimates for conventional high-speed CAN signaling. A slow rate preset alone does not establish physical compatibility with a different bus. Match the scope's probe factors to the probes first. The firmware selects DC coupling, chooses a range for headroom and uses a four-count hysteresis band. A missing zero reference falls back to nominal ADC center. Manual thresholds are raw counts, or a difference in counts for differential mode. CLIP latches until the next acquisition segment. Check the analog waveform and probe settings if it appears.
 
-PRM opens a draft configuration. AUTO there resets threshold and timing. OK applies it and restarts reception, keeping retained history and rules. MENU cancels. Auto tests 10, 20, 33⅓, 50, 83⅓, 100, 125, 250, 500 and 1,000 kbit/s using bounded parallel parsers. Two valid frames at distinct start times confirm a nominal rate. Until then the first frame stays private. Manual nominal timing can show a single frame. Silence preserves lock. Eight consecutive rejected attempts or 1,024 falling edges without an accepted frame restart automatic search.
+PRM opens a draft configuration. AUTO there resets threshold and timing. OK applies it and restarts reception, keeping retained history and rules. MENU cancels. Outside the SWCAN preset, Auto tests 10, 20, 33⅓, 50, 83⅓, 100, 125, 250, 500 and 1,000 kbit/s using bounded parallel parsers. Two valid frames at distinct start times confirm a nominal rate. Until then the first frame stays private. Manual nominal timing can show a single frame. Silence preserves lock. Eight consecutive rejected attempts or 1,024 falling edges without an accepted frame restart automatic search.
 
 Classical CAN supports base and extended data and remote frames. ISO CAN FD supports both identifiers, DLCs 0–15, ESI and up to 64 bytes. Without BRS the entire frame stays at nominal speed. With BRS the decoder tries 1 and 2 Mbit/s, switching at the BRS sample point and returning at the CRC delimiter. Two consistent switched frames confirm the data rate. Auto starts at 80% and can retry 75%, 87% and 70% on subsequent frames after a failed switch. Manual timing allows 60–90%. The same sample fraction applies to both phases. Sparse or unusual traffic may require manual timing. Non-ISO FD and higher switched data rates are outside this build.
 
@@ -151,6 +177,14 @@ The 100 wire fixtures use output from [Pierre Molinaro's independent generators]
 | DMA queue saturation, two discarded banks, stop while busy, timeout and restore | Simulated driver passed |
 | FPGA stream, hold, fast and slow acquisition | Passed. Timing checks reported 190 / 86 / 70 MHz for fast / SPI / slow. |
 | ARM guest | 734,860 bytes in the original CAN build, 736,380 with differential meter refresh. The image limit is 757,760 bytes. Stack vector, reset, EXINT0, DMA IRQ and both embedded bitstream copies verified. |
+
+## SWCAN replay and Classical CAN regression
+
+Build `71A732D8` passed the 102-frame Classical and FD replay. At each SWCAN speed the simulated ADC pins drove three extended frames, including a high-voltage start pulse. Both the host decoder and linked Cortex-M4 code recovered three matching IDs and payloads and one burst. Separate FPGA tests cover a 127-sample spike, a 128-sample pulse, a pulse across a bank boundary, a held level and disabled detection.
+
+The physical 2C53T loaded the preset, selected range 8 with 1× CH1 and reported zero wake events on the idle CANable. Back in differential mode, all ten Classical rates from 10 to 1,000 kbps matched the test ID and payload. CH1 and CH2 separately passed 125, 500 and 1,000 kbps. An extended frame at 500 kbps kept the ordinary CAN detail view. There were no dropped or rejected banks. Some bursts showed a stuffing error between the last live poll and the post-stop poll. This isolated adapter had no ACK peer. No physical SWCAN signal was available.
+
+![500 kbps differential test with per-ID intervals on the handheld](../screenshots/can-sw-regression.png)
 
 ## Classical CAN bench results
 

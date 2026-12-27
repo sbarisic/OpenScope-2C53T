@@ -7,6 +7,7 @@
 #include "task.h"
 #endif
 #include "theme.h"
+#include "softkey.h"
 #include "can_font.h"
 #include "font_blend.h"
 #include "lcd.h"
@@ -15,9 +16,14 @@
 #include <stdarg.h>
 
 enum { LIST, DETAIL, SETUP, FILTERS, EDIT, STATS };
-enum { ROWS=15, COLS=40, PAGE=10 };
+enum { ROWS=SOFTKEY_BAR_Y/16, COLS=40, PAGE=10 };
+_Static_assert(ROWS==PAGE+3,"CAN body must fit above the softkeys");
 static const char digits[]="0123456789ABCDEFX";
-static const char *const source[]={"CH1 - CH2","CH1 only","CH2 only"};
+static const char *const source[]={"CH1 - CH2","CH1 only","CH2 only"
+#ifdef CAN_IMAGE
+    ,"SWCAN (CH1)"
+#endif
+};
 static const char *const faults[]={"","FPGA version","Probe / range","SPI / DMA","No bank","Memory"};
 static volatile uint8_t keys[16], put, take;
 static struct {
@@ -26,7 +32,8 @@ static struct {
     char pattern[9];
     cm_config draft;
     cr_frame chosen;
-    bool selected, invalid;
+    bool selected, invalid, bar_valid;
+    uint32_t bar_epoch;
     uint16_t choices[CM_HISTORY];
     unsigned count;
     uint32_t anchor;
@@ -49,6 +56,7 @@ void cl_ui_reset(void)
 void cl_ui_invalidate(void)
 {
     memset(u.valid,0,sizeof u.valid);
+    u.bar_valid=false;
 }
 
 volatile bool cl_display_hold, cl_display_busy;
@@ -172,6 +180,8 @@ static void choices(cm_session *s)
     }
 }
 
+static void filter_type_press(void) { u.which^=1; u.item=0; }
+
 static void edit_key(cm_session *s,unsigned k,int d)
 {
     cm_filter *f=&s->filter[u.which];
@@ -182,11 +192,6 @@ static void edit_key(cm_session *s,unsigned k,int d)
         if (k==BTN_LEFT || k==BTN_RIGHT) u.digit=wrap(u.digit,d,n);
         if (k==BTN_UP || k==BTN_DOWN)
             *c=digits[wrap((unsigned)(strchr(digits,*c)-digits),-d,17)];
-        if (k==BTN_MOVE) {
-            u.ext=!u.ext;
-            u.digit=0;
-            strcpy(u.pattern,u.ext ? "00000000":"000");
-        }
         if (k==BTN_OK && f->n<CM_RULES) {
             cm_rule rule;
             u.invalid=!cm_parse(&rule,u.pattern);
@@ -202,7 +207,7 @@ static void edit_key(cm_session *s,unsigned k,int d)
         return;
     }
     if (k==BTN_MENU) { u.page=LIST; return; }
-    if (k==BTN_LEFT || k==BTN_RIGHT) { u.which^=1; u.item=0; }
+    if (k==BTN_LEFT || k==BTN_RIGHT) filter_type_press();
     if (k==BTN_UP || k==BTN_DOWN) u.item=wrap(u.item,d,f->n+2);
     if (k!=BTN_OK) return;
     if (!u.item) {
@@ -226,24 +231,112 @@ static void edit_key(cm_session *s,unsigned k,int d)
     }
 }
 
+/* The display task consumes queued USB and handheld presses alike. Build
+ * the same four slots for dispatch and drawing, including editor pages. */
+static void view_press(void) { u.hist^=1; u.page=LIST; }
+static void frame_press(void)
+{
+    u.page=u.page==DETAIL ? LIST:DETAIL;
+    u.latch=true;
+    u.offset=0;
+}
+static void filters_press(void) { u.page=FILTERS; u.item=0; }
+static void input_press(void) { u.draft=cl_session->config; u.page=SETUP; u.option=0; }
+static void format_press(void) { u.fmt=(u.fmt+1)%3; }
+static void back_press(void) { u.page=u.page==EDIT ? FILTERS:LIST; }
+static void width_press(void)
+{
+    u.ext=!u.ext;
+    u.invalid=false;
+    u.digit=0;
+    strcpy(u.pattern,u.ext ? "00000000":"000");
+}
+
+static void view_value(char *b,uint8_t n) { snprintf(b,n,"%s",u.hist ? "History":"Live IDs"); }
+static void frame_value(char *b,uint8_t n) { snprintf(b,n,"%s",u.page==DETAIL ? "< Back":"Details"); }
+static void filters_value(char *b,uint8_t n)
+{
+    const cm_filter *f=cl_session->filter;
+    const char *v=f[CM_DISPLAY].n ? (f[CM_CAPTURE].n ? "Both":"Display") :
+                  f[CM_CAPTURE].n ? "Capture":"Off";
+    snprintf(b,n,"%s",v);
+}
+static void input_value(char *b,uint8_t n)
+{
+    unsigned src=cl_session->config.source;
+    snprintf(b,n,"%s",src==CM_SWCAN ? "SWCAN":src==CM_DIFF ? "Diff":src==CM_CH1 ? "CH1":"CH2");
+}
+static void format_value(char *b,uint8_t n) { snprintf(b,n,"%s",u.fmt==2 ? "Binary":u.fmt ? "Decimal":"Hex"); }
+static void back_value(char *b,uint8_t n) { snprintf(b,n,"< Back"); }
+static void width_value(char *b,uint8_t n) { snprintf(b,n,"%s",u.ext ? "29-bit":"11-bit"); }
+static void type_value(char *b,uint8_t n) { snprintf(b,n,"%s",u.which ? "Capture":"Display"); }
+
+static softkey_bar_t can_bar(void)
+{
+    softkey_bar_t bar={0};
+    if (u.page==SETUP || u.page==FILTERS || u.page==EDIT) {
+        if (u.page==EDIT) bar.key[0]=(softkey_t){"ID width",width_value,width_press,NULL};
+        if (u.page==FILTERS) bar.key[0]=(softkey_t){"Filter",type_value,filter_type_press,NULL};
+        bar.key[3]=(softkey_t){"Menu",back_value,back_press,NULL};
+    } else {
+        bar.key[0]=(softkey_t){"View",view_value,view_press,NULL};
+        if (u.selected) bar.key[1]=(softkey_t){"Frame",frame_value,frame_press,NULL};
+        bar.key[2]=(softkey_t){"Filters",filters_value,filters_press,NULL};
+        bar.key[3]=u.page==DETAIL ? (softkey_t){"Format",format_value,format_press,NULL} :
+                                   (softkey_t){"Input",input_value,input_press,NULL};
+    }
+    return bar;
+}
+
+static void draw_bar(void)
+{
+    softkey_bar_t bar=can_bar();
+    uint32_t epoch=softkey_bar_epoch(&bar);
+    if (u.bar_valid && u.bar_epoch==epoch) return;
+    if (!u.bar_valid)
+        lcd_fill_rect(0,ROWS*16,LCD_WIDTH,SOFTKEY_BAR_Y-ROWS*16,theme_get()->background);
+    softkey_bar_draw(&bar);
+    u.bar_epoch=epoch;
+    u.bar_valid=true;
+}
+
 static void control(cm_session *s,unsigned k)
 {
+    int8_t slot=softkey_slot_for_button(k);
+    if (slot>=0) {
+        softkey_bar_t bar=can_bar();
+        softkey_bar_press(&bar,slot);
+        return;
+    }
     int d=k==BTN_LEFT || k==BTN_UP ? -1 : 1;
     if (u.page==FILTERS || u.page==EDIT) { edit_key(s,k,d); return; }
     if (u.page==SETUP) {
         cm_config *c=&u.draft;
         if (k==BTN_MENU) u.page=LIST;
-        if (k==BTN_UP || k==BTN_DOWN) u.option=wrap(u.option,d,6);
+        bool sw=c->source==CM_SWCAN;
+        if (k==BTN_UP || k==BTN_DOWN) {
+            do u.option=wrap(u.option,d,6);
+            while (sw && u.option!=0 && u.option!=3 && u.option!=5);
+        }
         if (k==BTN_LEFT || k==BTN_RIGHT) {
             switch(u.option) {
-            case 0: c->source=wrap(c->source,d,3); c->threshold=0; break;
+            case 0: {
+                unsigned next=wrap(c->source,d,sizeof source/sizeof source[0]);
+                if (sw || next==CM_SWCAN) *c=(cm_config){0};
+                c->source=next;
+                c->threshold=0;
+                break;
+            }
             case 1: c->invert^=1; c->threshold=0; break;
             case 2:
                 if (!c->threshold) c->threshold=s->low+2;
                 c->threshold=clip(c->threshold+d,252);
                 if (c->threshold<3) c->threshold=3;
                 break;
-            case 3: c->rate=wrap(c->rate,d,CR_RATES+1); break;
+            case 3:
+                do c->rate=wrap(c->rate,d,CR_RATES+1);
+                while (sw && c->rate && c->rate!=CR_SW_NORMAL && c->rate!=CR_SW_FAST);
+                break;
             case 4: c->data_rate=wrap(c->data_rate,d,3); break;
             case 5: {
                 unsigned i=wrap(c->point ? c->point-59 : 0,d,32);
@@ -267,16 +360,7 @@ static void control(cm_session *s,unsigned k)
         cl_request(cl_state!=CL_RUN,false);
     } else if (k==BTN_AUTO) u.page=u.page==STATS ? LIST:STATS;
     else if (u.page==STATS && (k==BTN_LEFT || k==BTN_RIGHT)) u.perf=!u.perf;
-    else if (k==BTN_MOVE) { u.hist^=1; u.page=LIST; }
-    else if (k==BTN_TRIGGER) { u.page=FILTERS; u.item=0; }
-    else if (k==BTN_SELECT && u.selected) {
-        u.page=u.page==DETAIL ? LIST:DETAIL;
-        u.latch=true;
-        u.offset=0;
-    } else if (k==BTN_PRM) {
-        if (u.page==DETAIL) u.fmt=(u.fmt+1)%3;
-        else { u.draft=s->config; u.page=SETUP; u.option=0; }
-    } else if (k==BTN_UP || k==BTN_DOWN || k==BTN_LEFT || k==BTN_RIGHT) {
+    else if (k==BTN_UP || k==BTN_DOWN || k==BTN_LEFT || k==BTN_RIGHT) {
         bool vert=k==BTN_UP || k==BTN_DOWN;
         if (u.page==DETAIL) u.offset=clip((int)u.offset+d*(vert ? (u.fmt==2 ? 4:8):1),63);
         else if (u.page==LIST && u.count)
@@ -284,12 +368,41 @@ static void control(cm_session *s,unsigned k)
     }
 }
 
+/* Seven cells between the identifier and the FD flag. Round directly
+ * from the sample ticks, retaining microseconds for sub-second traffic. */
+static void interval_ms(char value[16],uint32_t ticks)
+{
+    const uint32_t per_ms=CR_HZ/1000;
+    if (!ticks) { strcpy(value,"-"); return; }
+    unsigned scale=1000, decimals=3;
+    uint32_t ms=ticks/per_ms, remainder=ticks%per_ms;
+    while (decimals && ms>=1000000u/scale) {
+        scale/=10;
+        decimals--;
+    }
+    unsigned fraction=(remainder*scale+per_ms/2)/per_ms;
+    if (fraction==scale) {
+        ms++;
+        fraction=0;
+        if (decimals && ms==1000000u/scale) decimals--;
+    }
+    if (decimals) snprintf(value,16,"%lu.%0*u",(unsigned long)ms,(int)decimals,fraction);
+    else snprintf(value,16,"%lu",(unsigned long)ms);
+}
+
+static void nominal_kbps(char text[20],unsigned rate)
+{
+    unsigned bps=cr_baud[rate];
+    if (bps%1000) snprintf(text,20,"%u.%03u kbps",bps/1000,bps%1000);
+    else snprintf(text,20,"%u kbps",bps/1000);
+}
+
 static void list_view(cm_session *s)
 {
     unsigned sel=u.index[u.hist], start=sel/PAGE*PAGE;
-    line(1,2,0,"%s  %u/%u   %s%s",u.hist ? "HISTORY":"LIVE IDs",u.count ? sel+1:0,u.count,
-         s->filter[0].n ? "DISPLAY ":"",s->filter[1].n ? "CAPTURE":"");
-    line(2,0,0,"ID        %s   DATA 0..7",u.hist ? "ms    ":"Hz    ");
+    line(1,2,0,"%-8s %3u/%-3u   OK %-4s   AUTO stats",u.hist ? "HISTORY":"LIVE IDs",
+         u.count ? sel+1:0,u.count,cl_state==CL_RUN ? "stop":"run");
+    line(2,0,0,"ID       %7s   DATA 0..7",u.hist ? "Time ms":"dt (ms)");
     for (unsigned j=0;j<PAGE;j++) {
         unsigned i=start+j;
         cm_row r;
@@ -308,13 +421,10 @@ static void list_view(cm_session *s)
         }
         if (m->flags&CR_RTR) strcpy(payload,"REMOTE");
         if (u.hist) snprintf(value,sizeof value,"%lu",(unsigned long)(m->ticks/12500%10000000));
-        else if (r.interval) snprintf(value,sizeof value,"%lu",(unsigned long)(CR_HZ/r.interval));
-        else strcpy(value,"-");
+        else interval_ms(value,r.interval);
         line(j+3,i==sel,changed,"%-8s %7s %c %-16s%c%2u",id,value,
              m->flags&CR_FD ? 'F':' ',payload,(r.changed>>8) ? '*' : m->len>8 ? '+':' ',m->len);
     }
-    line(13,2,0,"MOVE view   SELECT detail   OK run/stop");
-    line(14,0,0,"TRIG filter  PRM input  AUTO stats");
 }
 
 static void detail(cm_session *s)
@@ -354,7 +464,15 @@ static void detail(cm_session *s)
     if (u.offset>=m.len) u.offset=m.len ? m.len-1:0;
     unsigned cols=u.fmt==2 ? 4:8, width=u.fmt==2 ? 8:u.fmt==1 ? 3:2;
     unsigned start=u.offset/(cols*8)*cols*8;
+    /* Classical payloads occupy at most two rows, even in binary. */
+    cm_gm gm;
+    bool gmlan=cm_gm_id(&m,&gm);
     for (unsigned row=0; row<8; row++) {
+        if (row==2 && gmlan) {
+            line(3+row,2,0,"GM Pri %u  PID %04X  Rsv %02X  Src %02X",
+                 gm.priority,gm.pid,gm.reserved,gm.source);
+            continue;
+        }
         unsigned j=start+row*cols;
         if (j>=m.len) {
             line(3+row,0,0,"%s",!j && (m.flags&CR_RTR) ? "Remote request":"");
@@ -380,9 +498,7 @@ static void detail(cm_session *s)
     }
     line(11,2,0,"%s    Byte %u    %s",u.fmt==2 ? "BIN":u.fmt ? "DEC":"HEX",
          u.offset,u.hist ? "History":"Live");
-    line(12,0,0,"Arrows select byte   PRM format");
-    line(13,0,0,"OK run/stop    SELECT back");
-    line(14,0,0," ");
+    line(12,0,0,"Arrows pick byte   OK %-4s   AUTO stats",cl_state==CL_RUN ? "stop":"run");
 }
 
 static void options(cm_session *s)
@@ -390,22 +506,28 @@ static void options(cm_session *s)
     cm_config c=u.draft;
     line(1,2,0,"INPUT     Left / Right to change");
     line(2,u.option==0,0,"Source          %s",source[c.source]);
-    line(3,u.option==1,0,"Dominant        %s threshold",c.invert ? "below":"above");
-    line(4,u.option==2,0,"Threshold       %s %u counts",c.threshold ? "manual":"auto",
-         c.threshold ? c.threshold:s->low+2);
-    if (c.rate) line(5,u.option==3,0,"Nominal         %lu bit/s",(unsigned long)cr_baud[c.rate]);
-    else line(5,u.option==3,0,"Nominal         Auto");
-    if (c.data_rate) line(6,u.option==4,0,"FD data         %u Mbit/s",c.data_rate);
-    else line(6,u.option==4,0,"FD data         Auto (1/2 Mbit/s)");
+    bool sw=c.source==CM_SWCAN;
+    if (sw) {
+        line(3,0,0,"Dominant        above ~2 V");
+        line(4,0,0,"Wake burst      ~8 V for 10.24 us");
+    } else {
+        line(3,u.option==1,0,"Dominant        %s threshold",c.invert ? "below":"above");
+        line(4,u.option==2,0,"Threshold       %s %u counts",c.threshold ? "manual":"auto",
+             c.threshold ? c.threshold:s->low+2);
+    }
+    char rate[20]="Auto";
+    if (c.rate) nominal_kbps(rate,c.rate);
+    line(5,u.option==3,0,"Nominal         %s",rate);
+    if (sw) line(6,0,0,"SWCAN rates     33.333 / 83.333 kbps");
+    else if (c.data_rate) line(6,u.option==4,0,"FD data         %u kbps",1000u*c.data_rate);
+    else line(6,u.option==4,0,"FD data         Auto (1000/2000 kbps)");
     if (c.point) line(7,u.option==5,0,"Sample point    %u%%",c.point);
     else line(7,u.option==5,0,"Sample point    Auto");
-    line(8,0,0," ");
+    line(8,0,0,"%s",sw ? "AUTO reset timing":"AUTO reset threshold and timing");
     line(9,0,0,"Active threshold band  %u .. %u",s->low,s->high);
     line(10,s->raw ? 3:0,0,"%s",s->raw ? "No zero reference - raw estimate":"Thresholds in raw ADC counts");
-    line(11,0,0,"Differential requires matched probes");
-    line(12,0,0,"Use scope probe factors");
-    line(13,2,0,"OK apply and run    MENU cancel");
-    line(14,0,0,"AUTO reset threshold and timing");
+    line(11,0,0,"%s",sw ? "Match CH1 probe factor before use":"Diff: match probes and scope factors");
+    line(12,2,0,"OK apply and run    MENU cancel");
 }
 
 static void filter_view(cm_session *s)
@@ -417,10 +539,9 @@ static void filter_view(cm_session *s)
         line(3,1,UINT64_C(1)<<u.digit,"%s",u.pattern);
         line(4,0,0,"%*s^",u.digit,"");
         line(5,u.invalid ? 3:0,0,"%s",u.invalid ? "ID exceeds format width":"X matches one hex digit");
-        blank(6,11);
-        line(12,0,0,"Left/Right digit    Up/Down value");
-        line(13,0,0,"MOVE  standard / extended");
-        line(14,2,0,"OK add     MENU cancel");
+        blank(6,10);
+        line(11,0,0,"Left/Right digit    Up/Down value");
+        line(12,2,0,"OK add     MENU cancel");
         return;
     }
     unsigned start=u.item/PAGE*PAGE;
@@ -439,9 +560,8 @@ static void filter_view(cm_session *s)
         }
         line(2+j,i==u.item,0,"%s",text);
     }
-    line(12,0,0,"Left/Right display or capture");
-    line(13,0,0,"OK add, clear or remove    MENU back");
-    line(14,2,0,"%s",u.which ? "Only matches enter history":"Stored frames stay in history");
+    line(12,2,0,"OK %-6s   %s",!u.item ? (f->n==CM_RULES ? "full":"add") :
+         u.item==1 ? "clear":"remove",u.which ? "Only matches enter history":"Stored frames stay in history");
 }
 
 static void stats(cm_session *s)
@@ -451,7 +571,7 @@ static void stats(cm_session *s)
         taskENTER_CRITICAL();
         missed=s->rx.missed;
         taskEXIT_CRITICAL();
-        line(1,2,0,"RECEIVER PERFORMANCE");
+        line(1,2,0,"PERFORMANCE   L/R counts   AUTO back");
         line(2,0,0,"Peak queue           %lu / %u",(unsigned long)s->high_water,CM_PACKETS-1);
         line(3,0,0,"Peak SPI cycles      %lu",(unsigned long)s->spi_cycles);
         line(4,0,0,"Peak decode cycles   %lu",(unsigned long)s->worst_cycles);
@@ -468,19 +588,19 @@ static void stats(cm_session *s)
             line(11,0,0,"Stop to measure stack and heap");
             blank(12,12);
         }
-        line(13,0,0," ");
-        line(14,2,0,"Left/Right counts    AUTO back");
         return;
     }
-    line(1,2,0,"SESSION STATISTICS");
+    if (s->config.source==CM_SWCAN || s->rx.wakes)
+        line(1,2,0,"Wake %lu   L/R timing   AUTO back",(unsigned long)s->rx.wakes);
+    else line(1,2,0,"STATISTICS    L/R timing   AUTO back");
     const char *names[]={"Valid frames","Classical","FD","Live IDs","Untracked frames","CRC errors",
-        "Stuff errors","Format errors","Capture gaps","Filtered","Peak queue","Peak decode cycles"};
+        "Stuff errors","Format errors","Capture gaps","Filtered"};
     uint32_t values[]={s->total,s->total-s->fd,s->fd,s->rows,s->untracked,
-        s->rx.errors[0],s->rx.errors[1],s->rx.errors[2],s->rx.errors[3],s->filtered,
-        s->high_water,s->worst_cycles};
-    for (unsigned j=0;j<12;j++)
+        s->rx.errors[0],s->rx.errors[1],s->rx.errors[2],s->rx.errors[3],s->filtered};
+    for (unsigned j=0;j<sizeof values/sizeof values[0];j++)
         line(j+2,j>=4 && j<=8 && values[j] ? 3:0,0,"%-21s %10lu",names[j],(unsigned long)values[j]);
-    line(14,2,0,"Left/Right timing   AUTO back   OK stop");
+    line(12,0,0,"Max queue %lu  Decode %lu cyc",(unsigned long)s->high_water,
+         (unsigned long)s->worst_cycles);
 }
 
 static void draw_frame(void)
@@ -535,12 +655,20 @@ static void draw_frame(void)
     if (cl_state==CL_FAULT)
         line(0,3,0,"CAN fault: %s    PRM setup",faults[cl_error]);
     else {
-        char rate[16]="Waiting";
-        if (s->rx.rate) snprintf(rate,sizeof rate,"%lu",(unsigned long)cr_baud[s->rx.rate]);
+        char rate[20]="Waiting";
+        unsigned nominal=s->rx.rate;
+        if (nominal) nominal_kbps(rate,nominal);
         else if (s->rx.candidate) strcpy(rate,"Checking");
-        line(0,2,0,"CAN %s %s  FD %s  %s%s",cl_state==CL_RUN ? "RUN":"STOP",rate,
-            s->rx.confirmed_fd==2 ? "2M":s->rx.confirmed_fd==1 ? "1M":"--",
-            s->rx.clipped ? "CLIP ":"",s->untracked ? "FULL":"");
+        if (s->config.source==CM_SWCAN) {
+            char count[12];
+            uint32_t wakes=s->rx.wakes;
+            if (wakes>99999) strcpy(count,"99999+");
+            else snprintf(count,sizeof count,"%lu",(unsigned long)wakes);
+            line(0,2,0,"SW %s %s Wake %s%s%s",cl_state==CL_RUN ? "RUN":"STOP",rate,count,
+                 s->rx.clipped ? " CLIP":"",s->untracked ? " FULL":"");
+        } else line(0,2,0,"CAN %s %s FD %s%s%s",cl_state==CL_RUN ? "RUN":"STOP",rate,
+            s->rx.confirmed_fd==2 ? "2 Mbps":s->rx.confirmed_fd==1 ? "1 Mbps":"--",
+            s->rx.clipped ? " CLIP":"",s->untracked ? " FULL":"");
     }
     if (u.page==LIST) choices(s);
     switch (u.page) {
@@ -550,6 +678,7 @@ static void draw_frame(void)
     case STATS: stats(s); break;
     default: filter_view(s); break;
     }
+    draw_bar();
 }
 
 void cl_draw(void)

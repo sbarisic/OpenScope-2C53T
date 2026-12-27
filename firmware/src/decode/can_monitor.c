@@ -114,9 +114,12 @@ void cm_resume(cm_session *s)
     cr_rx *r=&s->rx;
     uint64_t ticks=r->ticks, missed=r->missed;
     uint8_t epoch=r->epoch+1;
+    uint32_t wakes=r->wakes;
     uint32_t errors[CR_ERRORS];
     memcpy(errors,r->errors,sizeof errors);
     cr_init(r,s->config.rate,s->config.data_rate,s->config.point,cm_store,s);
+    r->swcan=s->config.source==CM_SWCAN;
+    r->wakes=wakes;
     memcpy(r->errors,errors,sizeof errors);
     r->ticks=ticks;
     r->missed=missed;

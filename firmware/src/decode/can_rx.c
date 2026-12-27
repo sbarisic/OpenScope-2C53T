@@ -227,6 +227,10 @@ void cr_gap(cr_rx *r, uint32_t banks)
 
 static void accept(cr_rx *r, unsigned rate, unsigned data, cr_frame *f)
 {
+    if (r->swcan) {
+        if (f->flags & CR_FD) return;
+        f->flags |= CR_SWCAN;
+    }
     f->epoch = r->epoch;
     if (!r->rate) {
         if (rate != r->candidate || f->ticks == r->pending.ticks) {
@@ -280,6 +284,7 @@ static void span(cr_rx *r, unsigned level, unsigned n)
     unsigned first = r->rate ? r->rate : 1;
     unsigned end = r->rate ? first : CR_RATES;
     for (unsigned rate=first;rate<=end;rate++) {
+        if (r->swcan && rate!=CR_SW_NORMAL && rate!=CR_SW_FAST) continue;
         cr_parser *primary=r->parser+rate-1, *alt=r->alt+rate-1;
         unsigned data=r->data_rate ? r->data_rate : r->confirmed_fd;
         /* Until the switched rate is known, fork the parser only at BRS.
@@ -584,7 +589,7 @@ bool cr_bank(cr_rx *r, const uint8_t packet[520])
     unsigned ticks=0;
     for (unsigned i=0;i<runs;i++) ticks+=1+(packet[8+i]&127u);
     if (packet[1]!=0xc3 || packet[2]!=0x31 || packet[3]!=0xd3 ||
-        (packet[6]&0xf8) || ((packet[6]&2) ? ticks!=4096 : runs!=0)) {
+        (packet[6] & (r->swcan ? 0xf0 : 0xf8)) || ((packet[6]&2) ? ticks!=4096 : runs!=0)) {
         cr_gap(r,0);
         r->tagged = 0;
         return false;
@@ -602,6 +607,13 @@ bool cr_bank(cr_rx *r, const uint8_t packet[520])
     r->previous_tag = tag;
     r->tagged = 1;
     r->clipped |= packet[6]&1;
+    /* Count a burst once, even when it spans banks. Only a complete
+     * accepted bank without a qualified pulse re-arms the counter. */
+    if (r->swcan) {
+        bool high=(packet[6]&CR_WAKE_BANK)!=0;
+        if (high && !r->wake_high) r->wakes++;
+        r->wake_high=high;
+    }
     if (runs) feed_runs(r,packet+8,runs);
     else cr_feed(r,packet+8,CR_BANK);
     return true;

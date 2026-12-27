@@ -92,7 +92,7 @@ A 2C53T in Bjelovar picked up FM with a passive 10 m cable on CH1. The sample is
 
 - **Oscilloscope** — Choose **Levels** for DC measurements or **Counter** for independent CH1 edge counting. The trigger level is shown in volts. Use **PRM** for FFT, Split, Waterfall and X-Y. [Display settings](docs/design/display_refresh.md) cover persistence, envelopes and the Performance and Quality profiles.
 - **[Signal generator](docs/button_manual.md#signal-generator-mode)** — SELECT cycles waveforms. OK toggles the GEN output.
-- **[Passive CAN monitor](docs/design/can_monitor.md)** — Switch between live IDs and rolling history, filter frames and inspect bytes in hex, decimal or binary. The dedicated resident FPGA design passed isolated Classical CAN tests from 10 kbit/s to 1 Mbit/s. CAN FD still needs a physical reference bus.
+- **[Passive CAN monitor](docs/design/can_monitor.md)** — Switch between live IDs and rolling history, filter frames and inspect bytes in hex, decimal or binary. The dedicated resident FPGA design passed isolated Classical CAN tests from 10 kbit/s to 1 Mbit/s. The SWCAN preset adds high-voltage wake detection and a GMLAN ID breakdown. SWCAN and CAN FD have passed simulation and still need physical bus testing.
 - **[Multimeter](docs/button_manual.md#multimeter-mode)** — MOVE opens the function picker. PRM opens Big, Graph, Stats, Limits, Fuse and Audio. Fuse is available in DC voltage. Fast continuity follows the meter chip’s dedicated contact signal and counts brief interruptions.
 
 ## Meter audio

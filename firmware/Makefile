@@ -739,10 +739,15 @@ can-rtl-check: $(BUILD_DIR)/test_can_monitor
 	$< tests/fixtures/can_wire.txt --wave $(BUILD_DIR)/can.wave
 	$(CAN_SIM_BIN)/vvp -n $(BUILD_DIR)/can.vvp +wire=$(BUILD_DIR)/can.wave +spi=$(BUILD_DIR)/can.spi
 	$< tests/fixtures/can_wire.txt --spi $(BUILD_DIR)/can.spi
+	@set -e; for r in 3 5; do \
+	    $< tests/fixtures/can_wire.txt --sw-wave $(BUILD_DIR)/sw$$r.wave $$r; \
+	    $(CAN_SIM_BIN)/vvp -n $(BUILD_DIR)/can.vvp +swcan +wire=$(BUILD_DIR)/sw$$r.wave +spi=$(BUILD_DIR)/sw$$r.spi; \
+	    $< tests/fixtures/can_wire.txt --sw-spi $(BUILD_DIR)/sw$$r.spi $$r; \
+	done
 
 test-can-listen: $(BUILD_DIR)/test_can_monitor
 	$(BUILD_DIR)/test_can_monitor tests/fixtures/can_wire.txt $(CAN_LOG)
-	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCAN_LISTEN -Isrc/decode -Isrc/drivers -Isrc/ui -Isrc/fonts tests/test_can_ui.c src/ui/theme.c src/decode/can_monitor.c src/decode/can_rx.c -o $(BUILD_DIR)/test_can_ui
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCAN_LISTEN -DCAN_IMAGE -Isrc/decode -Isrc/drivers -Isrc/ui -Isrc/fonts tests/test_can_ui.c src/ui/theme.c src/ui/softkey.c src/fonts/font.c src/fonts/font_small.c src/fonts/font_medium.c src/decode/can_monitor.c src/decode/can_rx.c -o $(BUILD_DIR)/test_can_ui
 	$(BUILD_DIR)/test_can_ui
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCAN_LISTEN -Isrc/drivers -Isrc/decode -Isrc/dsp tests/test_can_port.c src/dsp/shared_mem.c src/decode/can_monitor.c src/decode/can_rx.c -o $(BUILD_DIR)/test_can_port
 	$(BUILD_DIR)/test_can_port

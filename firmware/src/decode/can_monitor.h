@@ -4,6 +4,18 @@
 
 enum { CM_LIVE=256, CM_HISTORY=512, CM_RULES=16, CM_PACKETS=28 };
 enum { CM_DISPLAY, CM_CAPTURE };
+enum { CM_DIFF, CM_CH1, CM_CH2, CM_SWCAN };
+/* GMLAN interpretation is opt-in via the acquisition source. Keep all
+ * fields including the reserved bits and retain the original ID. */
+typedef struct { uint8_t priority, reserved, source; uint16_t pid; } cm_gm;
+static inline bool cm_gm_id(const cr_frame *m, cm_gm *out)
+{
+    if ((m->flags & (CR_SWCAN|CR_EXT|CR_FD))!=(CR_SWCAN|CR_EXT)) return false;
+    unsigned id=m->id;
+    *out=(cm_gm){.priority=id>>26,.pid=(id>>13)&0x1fff,
+                 .reserved=(id>>8)&31,.source=id&255};
+    return true;
+}
 typedef struct {
     uint32_t value, mask;
     uint8_t extended;
@@ -15,7 +27,7 @@ typedef struct {
     uint32_t count, interval;
 } cm_row;
 typedef struct {
-    uint8_t source; /* 0 differential, 1 CH1, 2 CH2 */
+    uint8_t source; /* CM_DIFF, CM_CH1, CM_CH2 or CM_SWCAN (CH1) */
     uint8_t invert, rate, data_rate, point, threshold;
 } cm_config;
 typedef struct {
@@ -33,7 +45,7 @@ typedef struct {
     uint8_t selected_change[64];
     uint16_t watched;
     cm_config config;
-    uint8_t low, high, range, raw, primed_again;
+    uint8_t low, high, range, raw, primed_again, wake_level;
     uint8_t headers[32][8], header_count, bad_run;
     uint32_t rejected, repaired, last_cycle, encoded, packed;
     uint16_t wire_tag;

@@ -4261,20 +4261,29 @@ unsigned cl_analog_start(cm_session *s)
     for (unsigned i=0;i<sizeof h;i++) h[i]=spi3_xfer(i?0xff:0x0e);
     SPI3_CS_DEASSERT();
 #ifdef CAN_IMAGE
-    const unsigned version=2;
+    const unsigned version=3;
 #else
     const unsigned version=1;
 #endif
     if (h[16]!=0xca || h[17]!=version || before!=fpga.spi3_hw_timeouts) return CL_IMAGE;
     cm_config c=s->config;
-    unsigned ch=c.source==2 ? 2 : 1;
+    bool sw=c.source==CM_SWCAN;
+#ifndef CAN_IMAGE
+    if (sw) return CL_IMAGE;
+#endif
+    if (sw && (c.invert || c.data_rate ||
+        (c.rate && c.rate!=CR_SW_NORMAL && c.rate!=CR_SW_FAST))) return CL_INPUT;
+    unsigned input=sw ? CM_CH1:c.source;
+    unsigned ch=input==CM_CH2 ? 2 : 1;
     float factor=scope_cal_probe_factor(ch);
     if (!c.source && factor!=scope_cal_probe_factor(2)) return CL_INPUT;
     /* Use the same probe factors as scope mode. Aim for 4 V of positive
      * headroom (100 counts). Range 6 is ~39.6 mV/count at 1x. The
      * calibration is an estimate, so expose the raw threshold as well. */
     unsigned range=0;
-    while (range<9 && scope_cal_volts_per_count(ch,range)<0.038f) range++;
+    /* Allow at least 14 V per 100 counts for SWCAN high-voltage wake. */
+    float minimum=sw ? 0.140f:0.038f;
+    while (range<9 && scope_cal_volts_per_count(ch,range)<minimum) range++;
     s->range=range;
     old_dac[0]=scope_trigger_dac_last();
     old_dac[1]=scope_trigger_ch2_last();
@@ -4285,7 +4294,7 @@ unsigned cl_analog_start(cm_session *s)
     zero_stream=true;
     /* With mask 3, CH1 and CH2 remain independent. Other masks can feed
      * the same signal to both ADCs (see fpga_set_channel_mask). */
-    fpga_set_channel_mask(c.source ? c.source : 3);
+    fpga_set_channel_mask(input ? input : 3);
     for (unsigned i=0;i<2;i++)
         if (!fpga_apply_vdiv(i+1,range) || !fpga_apply_coupling(i,COUPLING_DC))
             return CL_INPUT;
@@ -4294,10 +4303,17 @@ unsigned cl_analog_start(cm_session *s)
     int z2=fpga_factory_zero_q8(1);
     float vpc=scope_cal_volts_per_count(ch,range);
     s->raw=!z1 || (!c.source && !z2) || vpc<=0;
+    int offset=s->raw ? (input ? 128 : 0) : (z1-(input ? 0:z2))/256;
     int center=c.threshold;
+    s->wake_level=0;
+    if (sw) {
+        if (!(vpc>=minimum) || offset<1 || offset+14.0f/vpc>254) return CL_INPUT;
+        int wake=offset+(int)(8.0f/vpc+0.5f);
+        if (wake>254 || wake<=offset+4) return CL_INPUT;
+        s->wake_level=wake;
+    }
     if (!center) {
-        float volts=!c.source ? 0.9f : c.invert ? 2.0f : 3.0f;
-        int offset=s->raw ? (c.source ? 128 : 0) : (z1-(c.source ? 0:z2))/256;
+        float volts=!input ? 0.9f : (sw || c.invert) ? 2.0f : 3.0f;
         center=offset+(int)(volts/(vpc>0 ? vpc:0.04f)+0.5f);
     }
     if (center<3 || center>252) return CL_INPUT;
@@ -4307,7 +4323,10 @@ unsigned cl_analog_start(cm_session *s)
      * fluctuations near threshold. Mode 05 gates the unaveraged packer. */
     fpga_scope_write_reg(0x32,s->low);
     fpga_scope_write_reg(0x33,s->high);
-    fpga_scope_write_reg(0x34,(!c.source ? 1:0)|(c.source==2 ? 2:0)|(c.invert ? 4:0));
+    fpga_scope_write_reg(0x34,(!input ? 1:0)|(input==CM_CH2 ? 2:0)|(c.invert ? 4:0));
+#ifdef CAN_IMAGE
+    fpga_scope_write_reg(0x35,s->wake_level);
+#endif
     fpga_scope_write_reg(0x30,5);
 #ifdef CAN_IMAGE
     /* The first DMA transaction after a reset must not inherit a stale

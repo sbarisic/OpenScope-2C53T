@@ -50,7 +50,7 @@ static void cmd_can(const char *args)
                 }
             }
             if (pos!=4096) { usb_send_str("CAN bad bank\r\n"); return; }
-            p[6]&=1;
+            p[6]&=(1|CR_WAKE_BANK);
             p[7]=0;
         }
 #endif
@@ -104,6 +104,10 @@ usage:
         cr_frame f=*p;
         unsigned count=live ? s->live[index].count:1;
         taskEXIT_CRITICAL();
+        cm_gm gm;
+        if (cm_gm_id(&f,&gm))
+            usb_debug_printf("GM pri=%u pid=%04X rsv=%02X src=%02X\r\n",
+                             gm.priority,gm.pid,gm.reserved,gm.source);
         usb_debug_printf("CAN id=%lX flags=%u dlc=%u len=%u count=%u epoch=%u ticks=%08lX%08lX data=",
                          (unsigned long)f.id,f.flags,f.dlc,f.len,count,f.epoch,
                          (unsigned long)(f.ticks>>32),(unsigned long)f.ticks);
@@ -111,6 +115,7 @@ usage:
         return;
     }
     cm_config c=s->config;
+    unsigned wake_level=s->wake_level,wakes=s->rx.wakes;
     unsigned low=s->low, high=s->high, range=s->range, raw=s->raw;
     unsigned encoded=s->encoded, packed=s->packed, prime=s->primed_again;
     unsigned total=s->total, rows=s->rows, retained=s->retained, fd=s->fd;
@@ -128,6 +133,8 @@ usage:
                      total,fd,rows,retained);
     usb_debug_printf("input=%u invert=%u range=%u raw=%u low=%u high=%u manual=%u point=%u clip=%u\r\n",
                      c.source,c.invert,range,raw,low,high,c.rate,c.point,clipped);
+    if (c.source==CM_SWCAN || wakes)
+        usb_debug_printf("swcan=%u wake_level=%u wakes=%u\r\n",c.source==CM_SWCAN,wake_level,wakes);
     usb_debug_printf("crc=%lu stuff=%lu form=%lu gaps=%lu missing=%u discard=%u queue=%u spi=%u decode=%u tag=%u\r\n",
                      (unsigned long)errors[CR_CRC],(unsigned long)errors[CR_STUFF],
                      (unsigned long)errors[CR_FORM],(unsigned long)errors[CR_GAP],

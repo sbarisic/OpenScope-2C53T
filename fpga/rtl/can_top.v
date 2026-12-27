@@ -33,7 +33,7 @@ module can_top(input wire sclk,si,csn,osc,ior1b,iob7b,
     ODDR u_enc1 (.D0(n),.D1(n),.TX(1'b0),.CLK(clkoutd),.Q0(ior1a),.Q1());
 `endif
     reg [12:0] bitno=0;
-    reg [7:0] op=0,lo=0,hi=0;
+    reg [7:0] op=0,lo=0,hi=0,wake_threshold=0;
     reg [6:0] sr=0;
     reg [2:0] src=0;
     reg run=0,test=0;
@@ -56,6 +56,7 @@ module can_top(input wire sclk,si,csn,osc,ior1b,iob7b,
                 end
                 8'h32: if(!run) lo<={sr,si};
                 8'h33: if(!run) hi<={sr,si};
+                8'h35: if(!run) wake_threshold<={sr,si};
                 8'h34: if(!run) src<={sr[1:0],si};
             endcase
             if(bitno==4159 && op==8'h31 && ready && run) begin
@@ -72,6 +73,12 @@ module can_top(input wire sclk,si,csn,osc,ior1b,iob7b,
     wire [8:0] delta={1'b0,sense}-{1'b0,src[0]?d2:8'd0};
     wire high_now=!delta[8] && delta[7:0]>=(above?lo:hi);
     wire rail=(&sense || ~|sense) || (src[0] && (&d2 || ~|d2));
+    // SWCAN: a separate amplitude comparator leaves the data slicer intact.
+    // Qualify 128 consecutive samples (10.24 us), even across bank seams.
+    // One bit per bank; adjacent asserted banks form one burst on the MCU.
+    reg [6:0] hv_count=0;
+    reg wake=0;
+    wire hv=|wake_threshold && src==0 && !test && d1>=wake_threshold;
     reg [11:0] pos=0;
     wire value=test?pos[0]:!(high_now ^ src[2]);
     reg [6:0] bits=0;
@@ -95,13 +102,16 @@ module can_top(input wire sclk,si,csn,osc,ior1b,iob7b,
         if(adc_q) begin d1<={ior1b,adc2_d[6:0]}; d2<=adc_d; end
         if(!en) begin
             pos<=0; nr<=0; seq<=0; pub<=0; wb<=0;
-            flush<=0; above<=0; clip<=0;
+            flush<=0; above<=0; clip<=0; wake<=0; hv_count<=0;
         end else begin
             if(emit && !skip && !nr[9]) begin
                 spans[{wb,nr[8:0]}]<={level,count};
                 nr<=total;
             end
             if(adc_q) begin
+                if(!hv) hv_count<=0;
+                else if(&hv_count) wake<=1;
+                else hv_count<=hv_count+1'b1;
                 above<=high_now;
                 bits<={bits[5:0],value};
                 if(&pos[2:0] && !drop) raw[{wb,pos[11:3]}]<={bits,value};
@@ -113,12 +123,12 @@ module can_top(input wire sclk,si,csn,osc,ior1b,iob7b,
                 flush<=&pos;
             end else if(flush) begin
                 if(!skip) begin
-                    meta[wb]<={5'd0,!total[9] && total[8],!total[9],clip,seq ^ (test ? (wb ? 16'haaaa : 16'h5555) : 16'd0)};
+                    meta[wb]<={4'd0,wake,!total[9] && total[8],!total[9],clip,seq ^ (test ? (wb ? 16'haaaa : 16'h5555) : 16'd0)};
                     lenlo[wb]<=total[9]?0:total[7:0];
                     pub[wb]<=!pub[wb]; wb<=!wb;
                 end
                 seq<=seq+1'b1;
-                flush<=0; nr<=0; clip<=0;
+                flush<=0; nr<=0; clip<=0; wake<=0;
             end
         end
     end
@@ -143,7 +153,7 @@ module can_top(input wire sclk,si,csn,osc,ior1b,iob7b,
             5:tx<=h[15:8];
             6:tx<=h[23:16];
             7:tx<=size;
-            default:tx<=op==8'h0e ? (pick[12:3]==16 ? 8'hca : 8'h02) :
+            default:tx<=op==8'h0e ? (pick[12:3]==16 ? 8'hca : 8'h03) :
                        h[17] ? (pad?0:span_q) : raw_q;
         endcase
         outbit<=tx[~nextbit[2:0]];
