@@ -778,7 +778,8 @@ void esp_comm_process(const esp_packet_t *pkt)
 
 #ifdef CH1_STREAM
 #ifdef GUARDED_GUEST
-    if (fw_loader_busy() && pkt->cmd != STR_CAPS && pkt->cmd != ESP_CMD_STATUS &&
+    extern bool probe_active(void);
+    if ((probe_active() || fw_loader_busy()) && pkt->cmd != STR_CAPS && pkt->cmd != ESP_CMD_STATUS &&
         !(pkt->cmd == 0x2e && !pkt->payload_len)) {
         esp_comm_send_nak(ESP_ERR_NOT_READY);
         return;

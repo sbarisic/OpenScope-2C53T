@@ -54,6 +54,9 @@ extern void system_clock_config(void);
 #include "rtt.h"
 #include "fault.h"
 #include "power.h"
+#ifdef GUARDED_GUEST
+#include "probe_tool.h"
+#endif
 #include "charge_screen.h"
 #include "redraw_gate.h"
 #include "drawstat.h"
@@ -656,6 +659,14 @@ static void vDisplayTask(void *pvParameters)
 #else
         const bool got_cmd = xQueueReceive(xDisplayQueue, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
 #endif
+#ifdef GUARDED_GUEST
+        if (probe_active() && !ui_modal_active) {
+            probe_draw(xTaskGetTickCount());
+            display_tick_end();
+            frame++;
+            continue;
+        }
+#endif
         const bool layout_changed = scope_layout_service();
         if (got_cmd) {
             if (ui_modal_active)
@@ -1075,6 +1086,9 @@ static void vInputTask(void *pvParameters)
         if (xQueueReceive(xInputQueue, &pressed, pdMS_TO_TICKS(100)) == pdTRUE) {
 #ifdef CH1_STREAM
 #ifdef GUARDED_GUEST
+            bool injected = (pressed & 0x20u) != 0;
+            pressed = (button_id_t)(pressed & ~0x20u);
+            if (injected && probe_active()) continue;
             bool repeated = (pressed & 0x40u) != 0;
             pressed = (button_id_t)(pressed & ~0x40u);
             if (fw_loader_busy()) continue;
@@ -1112,6 +1126,9 @@ static void vInputTask(void *pvParameters)
 
         /* Auto power-off: countdown for the last 30 s, then off. */
 #ifdef CH1_STREAM
+#ifdef GUARDED_GUEST
+        probe_service(xTaskGetTickCount());
+#endif
         pair_test_service(false);
         if (!stream_active() && !stream_pending())
 #endif
@@ -1140,6 +1157,10 @@ static float probe_factor_from_state(uint8_t ch)
 bool input_inject_button(button_id_t b)
 {
     if (xInputQueue == NULL) return false;
+#ifdef GUARDED_GUEST
+    if (probe_active()) return false;
+    b = (button_id_t)(b | 0x20u);
+#endif
     return xQueueSend(xInputQueue, &b, 0) == pdTRUE;
 }
 

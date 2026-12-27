@@ -37,6 +37,9 @@ static const char *settings_items[SETTINGS_ITEM_COUNT] = {
     "Factory Reset",
 #ifdef CH1_STREAM
     "USB Streaming",
+#ifdef GUARDED_GUEST
+    "Probe Compensation",
+#endif
 #endif
 };
 
@@ -163,7 +166,7 @@ static void draw_settings_top(void)
 
         /* Dynamic values for certain items */
 #ifdef GUARDED_GUEST
-        if (i == 1) value = ">";
+        if (i == 1 || i == 13) value = ">";
 #endif
         if (i == 0) value = ">";        /* Has sub-menu */
         if (i == 2) value = auto_off_label();  /* Auto Shutdown */

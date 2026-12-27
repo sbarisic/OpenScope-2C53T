@@ -51,6 +51,7 @@
 #include "settings_store.h"
 #ifdef GUARDED_GUEST
 #include "audio_service.h"
+#include "probe_tool.h"
 #endif
 #include "power.h"
 #include "auto_off.h"
@@ -144,6 +145,9 @@ void input_handle_settings_ok(void)
         }
 #endif
 #ifdef GUARDED_GUEST
+        case 13:
+            probe_open(0);
+            break;
         case 1:
             settings_sub_selected = 0;
             settings_depth = 8;
@@ -712,6 +716,7 @@ static void input_power_off(void)
     const uint16_t bg = 0x0010;     /* the POWER countdown's background */
 
 #ifdef GUARDED_GUEST
+    if (probe_active()) (void)probe_close();
     audio_close();
 #endif
     TAKE_SCREEN();
@@ -784,6 +789,9 @@ void input_auto_off_service(QueueHandle_t dq)
         return;
 
     case AUTO_OFF_WARN: {
+#ifdef GUARDED_GUEST
+        if (probe_active()) (void)probe_close();
+#endif
         const uint32_t secs = (left_ms + 999u) / 1000u;
         if (!s_auto_off_shown) {
             /* Claim the screen; let a frame already in flight finish. */
@@ -816,6 +824,13 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     char pb[24];
 
 #ifdef GUARDED_GUEST
+    if (probe_active()) {
+        if (button != BTN_POWER) {
+            probe_key(button);
+            return cmd;
+        }
+        (void)probe_close();
+    }
     if (current_mode == MODE_SETTINGS && settings_depth == 8) {
         unsigned row = settings_sub_selected;
         audio_cancel();

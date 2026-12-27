@@ -176,6 +176,9 @@ bool button_scan_inject(uint8_t id)
 {
     if (!s_button_queue || id == BTN_NONE || id > BTN_POWER) return false;
     button_id_t tap=(button_id_t)id;
+#ifdef GUARDED_GUEST
+    tap=(button_id_t)(tap | 0x20u);
+#endif
     return xQueueSend(s_button_queue, &tap, 0) == pdTRUE;
 }
 

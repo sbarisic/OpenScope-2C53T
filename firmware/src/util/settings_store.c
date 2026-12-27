@@ -229,8 +229,14 @@ static bool write_now(void)
     return false;
 }
 
+#ifdef GUARDED_GUEST
+extern bool probe_active(void);
+#endif
 void settings_store_note_change(uint32_t now_ms)
 {
+#ifdef GUARDED_GUEST
+    if (probe_active()) return;
+#endif
     switch (capture()) {
     case CAPTURE_MATCHES_FLASH:
         /* Nothing to write — including the "changed and changed back" case,
@@ -258,6 +264,9 @@ void settings_store_note_change(uint32_t now_ms)
 
 bool settings_store_service(uint32_t now_ms)
 {
+#ifdef GUARDED_GUEST
+    if (probe_active()) return false;
+#endif
     if (g_write_blocked || !config_autosave_due(&g_auto, now_ms)) {
         return false;
     }

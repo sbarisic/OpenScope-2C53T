@@ -25,6 +25,10 @@ bool stream_pending(void) { return pending; }
 
 static bool available(void)
 {
+#ifdef GUARDED_GUEST
+    extern bool probe_active(void);
+    if (probe_active()) return false;
+#endif
     return !display_snapshot_ok() && !pair_test_active() && fpga.initialized && !fpga.bus_released && !settings_store_pending() &&
            !meter_autoselect_is_running() && !fw_loader_active() && !ui_modal_active && !fpga_holdlog_active() &&
            !siggen_get_config()->output_enabled && !stream_active() &&

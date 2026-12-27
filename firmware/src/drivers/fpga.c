@@ -4168,6 +4168,105 @@ bool fpga_apply_trigger_source(uint8_t src)
     return true;
 }
 
+#ifdef GUARDED_GUEST
+#include "probe_tool.h"
+/* The tool borrows the acquisition worker, not the published record. The
+ * writer never modifies the display's copy, even while STOP is selected. */
+static volatile int probe_lane = -1;
+static volatile uint32_t probe_last;
+static uint8_t probe_frame[PROBE_POINTS];
+static uint32_t probe_number, shown_number;
+uint32_t probe_frame_number(void) { return shown_number; }
+const uint8_t *probe_trace(unsigned channel,uint32_t since,uint32_t now)
+{
+    static uint8_t visible[PROBE_POINTS];
+    vTaskSuspendAll();
+    uint32_t t = probe_last;
+    bool valid = probe_lane == (int)channel && t && (int32_t)(t-since)>=0 &&
+                 (int32_t)(now-t)<=300;
+    if (valid) {
+        memcpy(visible,probe_frame,sizeof visible);
+        shown_number = probe_number;
+    }
+    xTaskResumeAll();
+    return valid ? visible : NULL;
+}
+static void probe_publish(void)
+{
+    vTaskSuspendAll();
+    if (acq_stage_ordered && !acq_stage_peak && !acq_stage_avg &&
+        acq_rate_idx==PROBE_RATE && fpga.channel_mask==3) {
+        memcpy(probe_frame,probe_lane ? acq_stage_ch2 : acq_stage_ch1,sizeof probe_frame);
+        probe_number++;
+        probe_last=xTaskGetTickCount();
+    } else probe_last=0;
+    xTaskResumeAll();
+}
+/* Park once for routing, format and trigger together. Never persist the
+ * temporary settings, nor resume acquisition with half the setup applied. */
+bool fpga_probe_setup(int channel)
+{
+    static struct {
+        uint16_t bias[2];
+        uint8_t timebase;
+        channel_state_t a,b;
+        trigger_state_t trigger;
+        uint8_t rate,source,view,mode;
+        bool running,unrotate;
+        int32_t level;
+    } old;
+    scope_state_t *s=scope_state_get();
+    if (!acq_stage_ch1 || !acq_stage_ch2 || !fpga_acq_pause()) return false;
+    probe_lane = -1;
+    probe_last = 0;
+    bool ok=true;
+    if (channel>=0) {
+        old.bias[0]=scope_trigger_dac_last();
+        old.bias[1]=scope_trigger_ch2_last();
+        old.timebase=s->timebase_idx;
+        old.a=s->ch1; old.b=s->ch2; old.trigger=s->trigger;
+        old.running=s->running; old.view=scope_view; old.rate=acq_rate_idx;
+        old.level=acq_trig_q4; old.mode=acq_mode; old.source=acq_trig_src;
+        old.unrotate=acq_unrotate;
+        acq_rate_idx=PROBE_RATE;
+        s->ch1.enabled=s->ch2.enabled=true;
+        s->ch1.vdiv_idx=s->ch2.vdiv_idx=3;
+        s->ch1.coupling=s->ch2.coupling=COUPLING_DC;
+        s->ch1.probe=s->ch2.probe=PROBE_10X;
+        fpga_set_scope_frontend_ranges(s);
+        ok=fpga_apply_coupling(0,COUPLING_DC) && fpga_apply_coupling(1,COUPLING_DC);
+    }
+    if (channel>=0 && ok) {
+        probe_lane=channel;
+        scope_view=SCOPE_VIEW_TIME;
+        s->running=true;
+        s->trigger.mode=TRIG_AUTO;
+        s->trigger.edge=TRIG_RISING;
+        acq_mode=FPGA_ACQ_PLAIN;
+        acq_unrotate=true;
+        acq_trig_src=channel;
+        s->timebase_idx=PROBE_RATE;
+        trig_level_write(164*16);
+        trig_level_split(acq_trig_q4,&s->trigger.level,&s->trigger.fine);
+    } else {
+        s->ch1=old.a; s->ch2=old.b; s->trigger=old.trigger;
+        s->running=old.running; scope_view=old.view; s->timebase_idx=old.timebase;
+        acq_rate_idx=old.rate;
+        acq_mode=old.mode; acq_unrotate=old.unrotate; acq_trig_src=old.source;
+        fpga_reconcile_frontend_after_arm();
+        scope_trigger_dac_raw(old.bias[0]);
+        scope_trigger_ch2_raw(old.bias[1]);
+        trig_level_write(old.level);
+    }
+    s->trigger.source=acq_trig_src;
+    fpga_scope_write_reg(0x06,acq_trig_src);
+    fpga_scope_write_reg(0x01,acq_rate_idx);
+    acq_reprime_req=true;
+    fpga_acq_resume();
+    return ok;
+}
+#endif
+
 /* Vertical sibling of fpga_apply_timebase(), for the same vintage of bug
  * found the same way (EXP-19, 2026-08-20: every Vpp in the badge-validation
  * grid refused). The UI's vdiv button mutated scope_state.vdiv_idx and
@@ -4987,15 +5086,22 @@ static void fpga_warmtest_acq_task(void *pv)
 #endif
             acq_stage_peak = fpga_acq_peak_active();
             acq_stage_trig_idx = acq_hw_pos < 0 ? 512 : 1024 - acq_hw_pos;
+#ifdef GUARDED_GUEST
+            if (probe_lane >= 0) {
+                probe_publish();
+            } else
+#endif
+            {
             fpga_acq_frames_commit();
             /* Judge (or teach from) the record just committed: exactly once,
              * from the published buffers, in the only task that writes them. */
             scope_mask_on_commit(fpga.ch1_buf, fpga.ch2_buf, triggered,
                                  acq_stage_ordered, fpga_acq_frame_generation());
+            data_ready = true;
+            }
             last_commit_tick = last_read_tick;
             fpga.spi3_ok_count++;
             fpga.spi3_timeout_count = 0;
-            data_ready = true;
             if (triggered)
                 fpga.acq_last_latency_ms = xTaskGetTickCount() - fpga.pc0_last_tick;
             if (triggered) {

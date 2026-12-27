@@ -69,7 +69,7 @@ C_SOURCES += src/drivers/battery.c
 C_SOURCES += src/drivers/fpga.c
 C_SOURCES += src/drivers/fpga_payload.c
 ifeq ($(BACKPORTS),1)
-C_SOURCES += src/drivers/audio_service.c
+C_SOURCES += src/drivers/audio_service.c src/dsp/probe_comp.c src/ui/probe_tool.c
 C_SOURCES += src/drivers/stream.c src/ui/stream_screen.c src/ui/presenter.c src/ui/display_runtime.c
 endif
 C_SOURCES += src/drivers/fpga_meter_plan.c
@@ -1782,3 +1782,15 @@ test-audio-service: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DAUDIO_HOST -Isrc/drivers -Isrc/util \
 		tests/test_audio_service.c src/drivers/audio_service.c -o $(BUILD_DIR)/test_audio_service
 	$(BUILD_DIR)/test_audio_service
+
+.PHONY: test-probe-comp
+test-probe-comp: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/dsp tests/test_probe_comp.c \
+		src/dsp/probe_comp.c -o $(BUILD_DIR)/test_probe_comp
+	$(BUILD_DIR)/test_probe_comp
+
+.PHONY: test-probe-tool
+test-probe-tool: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DGUARDED_GUEST -Isrc/ui -Isrc/dsp \
+		tests/test_probe_tool.c -o $(BUILD_DIR)/test_probe_tool
+	$(BUILD_DIR)/test_probe_tool

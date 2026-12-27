@@ -8943,7 +8943,27 @@ static void cmd_help(void)
     usb_send_str("\r\n");
 }
 
+static void dispatch_unlocked(char *line);
+#ifdef GUARDED_GUEST
+#include "probe_tool.h"
+#endif
 static void dispatch_command(char *line)
+{
+#ifdef GUARDED_GUEST
+    if (!probe_shell_enter()) {
+        if (!strcmp(line,"version") || !strcmp(line,"fwstat") || !strcmp(line,"uptime"))
+            dispatch_unlocked(line);
+        else usb_send_str("Probe tool busy\r\n");
+        return;
+    }
+#endif
+    dispatch_unlocked(line);
+#ifdef GUARDED_GUEST
+    probe_shell_leave();
+#endif
+}
+
+static void dispatch_unlocked(char *line)
 {
     /* Strip trailing \r\n */
     int len = strlen(line);
