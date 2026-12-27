@@ -23,30 +23,52 @@ static inline unsigned battery_ratio(unsigned raw, unsigned ref)
     return (raw * BAT_DIVIDER * BAT_REF_MV + ref/2) / ref;
 }
 
+typedef struct { uint16_t mv, bp; } battery_knot_t;
+
+static inline unsigned battery_interpolate(unsigned mv, const battery_knot_t *curve,
+                                           unsigned count)
+{
+    if (mv<=curve[0].mv) return 0;
+    for (unsigned i=1;i<count;++i) {
+        if (mv>curve[i].mv) continue;
+        unsigned width=curve[i].mv-curve[i-1].mv;
+        unsigned rise=curve[i].bp-curve[i-1].bp;
+        return curve[i-1].bp+((mv-curve[i-1].mv)*rise+width/2)/width;
+    }
+    return curve[count-1].bp;
+}
+
 /* Provisional midpoint of two 25 C, 0.2 C pouch-cell discharge plots
  * (Honcell HCP104060 and FP 4064118, see docs/design/battery.md). Interpolate
  * in hundredths of a percent so minute-scale changes survive the fit. PB1 is
  * a voltage proxy, not a coulomb counter. Never use this for shutdown. */
 static inline unsigned battery_capacity(unsigned mv)
 {
-    static const struct { uint16_t mv, bp; } curve[] = {
+    static const battery_knot_t curve[] = {
         {2800,0}, {3000,100}, {3200,250}, {3300,450}, {3400,910},
         {3500,1550}, {3600,2640}, {3680,3740}, {3700,4100}, {3740,5210},
         {3760,5650}, {3800,6300}, {3900,7580}, {3950,8220}, {4000,8700},
         {4050,9450}, {4100,9760}, {4150,10000}
     };
-    if (mv<=curve[0].mv) return 0;
-    for (unsigned i=1;i<sizeof curve/sizeof curve[0];++i) {
-        if (mv>curve[i].mv) continue;
-        unsigned width=curve[i].mv-curve[i-1].mv;
-        unsigned rise=curve[i].bp-curve[i-1].bp;
-        return curve[i-1].bp+((mv-curve[i-1].mv)*rise+width/2)/width;
-    }
-    return 10000;
+    return battery_interpolate(mv,curve,sizeof curve/sizeof curve[0]);
 }
 
-/* Reset charged scales the display only. For a mark above the last knot,
- * stretch just the top segment instead of reporting full prematurely. */
+/* Minutes remaining under Normal load, scaled to 10000 at the 4016 mV
+ * mark. Fit and extrapolated cutoff documented in docs/validation/battery.
+ * Extend the top with the generic curve's increments for higher full marks.
+ * This only changes the marked gauge, never the runtime or raw cutoff. */
+static inline unsigned battery_gauge_weight(unsigned mv)
+{
+    static const battery_knot_t curve[] = {
+        {3255,0}, {3400,1160}, {3550,2350}, {3650,3360}, {3730,5060},
+        {3800,6160}, {3840,6660}, {3880,7990}, {3900,8420}, {3930,9260},
+        {3950,9670}, {3980,9880}, {4016,10000}
+    };
+    if (mv>4016) return 10000+battery_capacity(mv)-battery_capacity(4016);
+    return battery_interpolate(mv,curve,sizeof curve/sizeof curve[0]);
+}
+
+/* Stretch just the top segment for saved marks above the last generic knot. */
 static inline uint8_t battery_display_pct(battery_info_t b, unsigned full)
 {
     unsigned mv=b.mv;
@@ -57,8 +79,8 @@ static inline uint8_t battery_display_pct(battery_info_t b, unsigned full)
     }
     if (full>4150 && mv>4100)
         mv=4100+(mv-4100)*50/(full-4100);
-    unsigned mark=battery_capacity(full);
-    unsigned pct=(battery_capacity(mv)*100+mark/2)/mark;
+    unsigned mark=battery_gauge_weight(full);
+    unsigned pct=(battery_gauge_weight(mv)*100+mark/2)/mark;
     return pct<100 ? pct : 99;
 }
 

@@ -87,10 +87,15 @@ and its command while retaining runtime estimation and the 60-second graph.
 
 **Settings → Reset charged** or **RIGHT** in Battery Diagnostics opens the gauge settings. Confirming **Set current voltage to 100%** stores the filtered reading at the time of the press. The accepted reference range is 3740–4500 mV. These bounds validate a display preference, and do not specify cell charging limits. USB connection and power profile can shift the reading. Use comparable conditions when marking and reading the gauge.
 
-The default display rounds the interpolated capacity. With a saved full
-mark, the display divides the interpolated capacity by the capacity at
-that mark. For marks above 4.15 V it stretches the last segment to the
-mark. Above the saved mark the gauge continues at one percentage point
+Without a valid saved mark, the display rounds the generic cell capacity.
+A saved mark selects the [Normal-mode discharge fit](../validation/battery/README.md#marked-gauge-replay)
+and scales its remaining time to 100% at the mark. The table uses 3.255 V
+as an estimated empty point on the test unit. Above 4.016 V it adds the
+generic curve's further increases. For marks above 4.15 V it stretches
+the last segment to the mark. Runtime, current and the raw shutdown
+threshold are independent of this display fit.
+
+Above the saved mark the gauge continues at one percentage point
 per 8 mV up to 255%. A value above 100% means the estimate exceeded your
 mark. It cannot diagnose overcharge. The fill bars and ESP protocol stay
 within 0–100%. The USB `battery` command reports the displayed percentage

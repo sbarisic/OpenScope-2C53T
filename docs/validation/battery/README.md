@@ -27,6 +27,24 @@ The scope has no battery current sensor. The previous cell model puts 4.016 V at
 
 The uncertain quantity is the actual usable charge. For example, 2,400, 2,700 or 3,000 mAh usable across a five-hour cycle would imply 480, 540 or 600 mA respectively. Those are scenarios, not measured bounds. Temperature, aging, brief USB top-ups and the uncalibrated voltage proxy all matter. The current printed at the end of one run reflects a short model fit and can differ greatly from the whole-session estimate. Neither USB input current nor net charge current can be recovered uniquely from these logs.
 
+## Marked gauge replay
+
+![Old and revised percentages against a five-hour countdown](gauge-replay.png)
+
+With **Reset charged** set to 4.016 V, the revised display reads 90% at 3.922 V, 50% at 3.727 V and 4% at 3.301 V. Without a saved mark the generic curve remains in use. The runtime estimator and raw shutdown logic are unchanged.
+
+The target is a uniform decline of one percentage point every three minutes at this load. The [fit](fit_gauge.py) uses the time midpoint of each window, weighting each observation by its duration. It fixes 100% at the stored full mark and 0% at the estimated 3.255 V cutoff. It rounds the interior knots to tenths of a percentage point. The final 11.5 minutes are projected.
+
+On the same data used for fitting, the [firmware replay](gauge_replay.c) reduced root mean square deviation from **4.46 to 0.54 percentage points** and mean absolute deviation from **3.54 to 0.39 points**. This measures how evenly the display counts down on these ten runs. A separate discharge would be needed to test prediction accuracy. Other loads, cells and USB power can shift the voltage.
+
+Run from the repository root with NumPy and a C11 compiler.
+
+```sh
+python3 docs/validation/battery/fit_gauge.py
+cc -std=c11 -O2 -Ifirmware/src/drivers docs/validation/battery/gauge_replay.c -lm -o /tmp/gauge-replay
+/tmp/gauge-replay < docs/validation/battery/discharge-10runs.csv > /tmp/gauge-replay.csv
+```
+
 ## Run 4 and the earlier forecast
 
 ![Run 4 in detail. Voltage dropped 72 mV between the first and last minute averages.](discharge-latest.png)

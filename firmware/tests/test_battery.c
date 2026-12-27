@@ -157,8 +157,19 @@ int main(void)
     assert(battery_capacity(3700)==4100 && battery_capacity(3750)==5430);
     assert(battery_capacity(3922)==7862 && battery_capacity(6000)==10000);
     gauge.mv=3922;
-    assert(battery_display_pct(gauge,4016)==88);
+    assert(battery_display_pct(gauge,4016)==90);
     assert(battery_display_pct(gauge,3739)==79 && battery_display_pct(gauge,4501)==79);
+    /* Replay the Normal-load mark, including the projected end of run. */
+    gauge.mv=3727;
+    assert(battery_display_pct(gauge,4016)==50);
+    gauge.mv=3400;
+    assert(battery_display_pct(gauge,4016)==12);
+    gauge.mv=3301;
+    assert(battery_display_pct(gauge,4016)==4);
+    gauge.mv=3255;
+    assert(battery_display_pct(gauge,4016)==0);
+    gauge.mv=4016;
+    assert(battery_display_pct(gauge,4150)==90);
     gauge.mv=4021;
     assert(battery_display_pct(gauge,3941)==110 && battery_fill(110)==100);
     gauge.mv=0;
