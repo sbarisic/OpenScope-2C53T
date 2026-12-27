@@ -24,13 +24,41 @@ static int fmt_float1(char *buf, float val)
 
 /* Draw the signal generator screen: rows 16-223. The bottom bar is
  * draw_siggen_hints(). */
+#ifdef DISPLAY_PIPELINE
+static bool retained;
+static uint8_t prior_y[280];
+static siggen_config_t prior;
+static unsigned prior_theme;
+void siggen_invalidate(void) { retained=false; }
+#endif
+
 void draw_siggen_screen(uint32_t frame)
 {
     (void)frame;
     const theme_t *th = theme_get();
-    lcd_fill_rect(0, 16, LCD_WIDTH, LCD_HEIGHT - 32, th->background);
-
-    const siggen_config_t *cfg = siggen_get_config();
+    siggen_config_t snapshot=*siggen_get_config();
+    const siggen_config_t *cfg=&snapshot;
+#ifdef DISPLAY_PIPELINE
+    if (!retained || prior_theme!=theme_get_id()) {
+        retained=false;
+        prior_theme=theme_get_id();
+        lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-32,th->background);
+    } else {
+        /* Only remove fields whose text can shrink or change colour. */
+        if (cfg->waveform!=prior.waveform)
+            lcd_fill_rect(120,112,188,20,th->background);
+        if (cfg->frequency_hz!=prior.frequency_hz)
+            lcd_fill_rect(120,132,188,22,th->background);
+        if (cfg->amplitude_vpp!=prior.amplitude_vpp)
+            lcd_fill_rect(120,154,188,22,th->background);
+        if (cfg->waveform!=prior.waveform || cfg->duty_cycle_pct!=prior.duty_cycle_pct)
+            lcd_fill_rect(20,176,288,22,th->background);
+        if (cfg->output_enabled!=prior.output_enabled)
+            lcd_fill_rect(120,198,200,26,th->background);
+    }
+#else
+    lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-32,th->background);
+#endif
 
     /* Waveform preview: generate samples and plot */
     static int16_t preview_buf[280];
@@ -43,6 +71,13 @@ void draw_siggen_screen(uint32_t frame)
     for (uint16_t x = 0; x < 280; x++) {
         int16_t y_off = (int16_t)(((int32_t)preview_buf[x] * 30) / 32767);
         uint16_t py = (uint16_t)(y_center - y_off);
+#ifdef DISPLAY_PIPELINE
+        if (retained) {
+            if (prior_y[x]==py) continue;
+            lcd_fill_rect(x+20,prior_y[x],1,2,th->background);
+        }
+        prior_y[x]=(uint8_t)py;
+#endif
         if (py >= 18 && py < LCD_HEIGHT - 16) {
             lcd_set_pixel(x + 20, py, th->ch1);
             if (py + 1 < LCD_HEIGHT - 16)
@@ -138,6 +173,10 @@ void draw_siggen_screen(uint32_t frame)
         font_draw_string(value_x, param_y + 86, "OUTPUT OFF",
                          th->warning, th->background, &font_large);
     }
+#ifdef DISPLAY_PIPELINE
+    prior=snapshot;
+    retained=true;
+#endif
     draw_gen_sign();        /* now, not at the status bar's next second */
 }
 

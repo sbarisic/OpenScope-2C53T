@@ -596,6 +596,10 @@ static void vDisplayTask(void *pvParameters)
         static device_mode_t last_rendered_mode = (device_mode_t)0xFF;
         static uint32_t scope_entered_frame = 0;
         if (current_mode != last_rendered_mode) {
+#ifdef DISPLAY_PIPELINE
+                settings_invalidate();
+                siggen_invalidate();
+#endif
             /* PC11 = meter MUX enable. Stock switches it WITH the mode (HIGH in
              * meter mode, LOW in scope mode); we used to pin it LOW forever, so
              * the meter was dead in every scope build and every USART
@@ -639,6 +643,10 @@ static void vDisplayTask(void *pvParameters)
                 draw_splash();
                 break;
             case DCMD_REDRAW_ALL:
+#ifdef DISPLAY_PIPELINE
+                settings_invalidate();
+                siggen_invalidate();
+#endif
                 /* NEVER GATED, deliberately. This is the hard invalidate,
                  * and some of its senders have already scribbled on the
                  * LCD from outside this task — BTN_POWER paints its
@@ -960,6 +968,10 @@ static void vDisplayTask(void *pvParameters)
          * repainted under them when they expire. */
         if (current_mode != MODE_OSCILLOSCOPE) {
             if (ui_popup_overlay_service(g_screen_painted) == 2) {
+#ifdef DISPLAY_PIPELINE
+                settings_invalidate();
+                siggen_invalidate();
+#endif
                 if (current_mode == MODE_MULTIMETER) {
                     if (meter_layout != METER_LAYOUT_BIG &&
                         meter_layout != METER_LAYOUT_LIMITS)

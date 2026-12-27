@@ -290,6 +290,10 @@ void draw_siggen_hints(void);      /* in the bottom bar */
 
 /* settings_ui.c */
 void draw_settings_screen(void);
+#ifdef DISPLAY_PIPELINE
+void settings_invalidate(void);
+void siggen_invalidate(void);
+#endif
 void draw_health_panel(uint16_t y_start);
 
 /* component_ui.c */

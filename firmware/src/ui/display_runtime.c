@@ -16,7 +16,27 @@ volatile bool display_repaint, display_request_reset;
 volatile uint32_t display_input_tick;
 static uint32_t start_px,start_win,probe_at,probe_until,source;
 static bool probing,active;
-static volatile bool painting;
+static volatile bool painting, snapshot;
+static volatile TickType_t snapshot_at;
+
+/* The shell is the sole reader. Freeze presentation between complete
+ * paints only. Acquisition and the keyboard remain scheduled. */
+bool display_snapshot_ok(void)
+{
+    return snapshot && !ui_modal_active &&
+           xTaskGetTickCount()-snapshot_at < pdMS_TO_TICKS(3500);
+}
+bool display_snapshot_begin(void)
+{
+    if (ui_modal_active || !display_clock.initialized) return false;
+    snapshot_at=xTaskGetTickCount();
+    snapshot=true;
+    while (painting && display_snapshot_ok()) vTaskDelay(1);
+    if (!painting && display_snapshot_ok()) return true;
+    snapshot=false;
+    return false;
+}
+void display_snapshot_end(void) { snapshot=false; }
 
 void display_scope_source(uint32_t id) { source=id; }
 
@@ -25,6 +45,7 @@ void display_scope_source(uint32_t id) { source=id; }
  * the overlay is visible. No interrupt mask across a draw or bus wait. */
 void display_takeover(void)
 {
+    snapshot=false;
     ui_modal_active=true;
     while (painting) vTaskDelay(1);
     display_repaint=true;
@@ -51,7 +72,7 @@ uint32_t display_wait(void)
         present_init(c,now);
         probe_at=xTaskGetTickCount()+50;
     }
-    if (ui_modal_active) return 16;
+    if (ui_modal_active || display_snapshot_ok()) return 16;
     int32_t left=(int32_t)(c->next-now);
     if (left<=0) return 0;
     if (probing && !c->locked) return 1;
@@ -64,9 +85,9 @@ uint32_t display_wait(void)
 bool display_due(void)
 {
     present_clock_t *c=&display_clock;
-    if (ui_modal_active) return false;
+    if (ui_modal_active || display_snapshot_ok()) return false;
     painting=true;
-    if (ui_modal_active) { painting=false; return false; }
+    if (ui_modal_active || display_snapshot_ok()) { painting=false; return false; }
     uint32_t now=DWT->CYCCNT;
     uint32_t tick=xTaskGetTickCount();
     if (display_request_reset) {

@@ -131,20 +131,33 @@ static void draw_settings_math(void)
     }
 }
 
+#ifdef DISPLAY_PIPELINE
+#include "presenter.h"
+static present_view_t menu;
+void settings_invalidate(void) { menu.valid=false; }
+#endif
+
 static void draw_settings_top(void)
 {
     const theme_t *th = theme_get();
 
-    lcd_fill_rect(0, 16, LCD_WIDTH, LCD_HEIGHT - 32, th->background);
-
-    draw_page_title("Settings", th);
-
-    /* Compute scroll offset so selected item is always visible */
-    int scroll = 0;
-    if (settings_selected >= MENU_VISIBLE)
-        scroll = settings_selected - MENU_VISIBLE + 1;
-
-    for (int i = 0; i < SETTINGS_ITEM_COUNT; i++) {
+    int selected=settings_selected;
+    int scroll=selected>=MENU_VISIBLE ? selected-MENU_VISIBLE+1 : 0;
+    uint32_t rows=UINT32_MAX;
+#ifdef DISPLAY_PIPELINE
+    uint32_t key=theme_get_id() | ((uint32_t)startup_mode<<8) |
+                 ((uint32_t)auto_off_index()<<16);
+    rows=present_rows(&menu,key,scroll,selected);
+#endif
+    if (rows==UINT32_MAX) {
+        lcd_fill_rect(0, 16, LCD_WIDTH, LCD_HEIGHT - 32, th->background);
+        draw_page_title("Settings", th);
+    }
+    for (int i = scroll; i < SETTINGS_ITEM_COUNT && i < scroll+MENU_VISIBLE; i++) {
+        if (!(rows & (1u<<i))) continue;
+        if (rows!=UINT32_MAX && i!=selected)
+            lcd_fill_rect(MENU_LEFT-4, MENU_TOP+(i-scroll)*MENU_ITEM_H,
+                          MENU_WIDTH+8, MENU_ITEM_H-2, th->background);
         const char *value = NULL;
 
         /* Dynamic values for certain items */
@@ -158,7 +171,7 @@ static void draw_settings_top(void)
         if (i == 8) value = ">";        /* About: has detail screen */
         if (i == 10) value = "DFU";     /* Firmware Update: reboot to bootloader */
 
-        draw_menu_item(i, scroll, settings_selected, settings_items[i], value, th);
+        draw_menu_item(i, scroll, selected, settings_items[i], value, th);
     }
 }
 
@@ -266,6 +279,9 @@ static void draw_settings_about(void)
 
 void draw_settings_screen(void)
 {
+#ifdef DISPLAY_PIPELINE
+    if (settings_depth) settings_invalidate();
+#endif
     switch (settings_depth) {
     case 1:  draw_settings_osc();              break;
     case 2:  draw_settings_about();            break;

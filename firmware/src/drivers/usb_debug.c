@@ -25,6 +25,9 @@
 #include "esp_comm.h"
 #include "battery.h"
 #include "button_scan.h"
+#ifdef DISPLAY_PIPELINE
+#include "presenter.h"
+#endif
 
 /* On the bench unit USB CDC never enumerates (error -71, unsolved), yet
  * usbd_connect_state_get() still reports CONFIGURED — so usb_send_bytes()
@@ -846,6 +849,18 @@ static void cmd_version(void)
 static void cmd_usbstat(void)
 {
 #ifdef CH1_STREAM
+    extern volatile uint32_t key_scans, key_max_cycles, key_losses;
+    usb_debug_printf("keys ticks=%lu scans=%lu max_cycles=%lu dropped=%lu\r\n",
+        (unsigned long)xTaskGetTickCount(),(unsigned long)key_scans,
+        (unsigned long)key_max_cycles,(unsigned long)key_losses);
+    usb_debug_printf("panel sync=%s cycles=%lu frames=%lu late=%lu skipped=%lu dma=%lu faults=%lu\r\n",
+        display_clock.locked ? "scan" : "timer", (unsigned long)display_clock.period,
+        (unsigned long)display_stats.frames,(unsigned long)display_stats.late,
+        (unsigned long)display_stats.skipped,(unsigned long)display_stats.dma,
+        (unsigned long)display_stats.faults);
+    usb_debug_printf("capture generation=%lu presented=%lu stack_words=%lu\r\n",
+        (unsigned long)fpga_acq_frame_generation(), (unsigned long)display_stats.presented,
+        (unsigned long)display_stats.stack_words);
     edge_reading_t edge=fpga_edge_reading();
     usb_debug_printf("edge_valid=%u gates=%u edges=%lu Hz=%lu\r\n",
         edge.valid,edge.gates,(unsigned long)edge.edges,
@@ -2362,7 +2377,7 @@ static void cmd_scope_trig2(const char *args)
                      code, code, (unsigned long)(mv / 1000), (unsigned long)(mv % 1000));
 }
 
-static void cmd_screen_dump(const char *args)
+static void send_screen_text(const char *args)
 {
     char buf[64];
     char *saveptr = NULL;
@@ -2430,6 +2445,10 @@ parsed_screen_args:
     static const char hexdigits[] = "0123456789ABCDEF";
     uint16_t page_y = lcd_shadow_page_y();
     for (uint32_t row = 0; row < h; row++) {
+#ifdef DISPLAY_PIPELINE
+        if (!display_snapshot_ok()) return; /* never complete a torn response */
+#endif
+        uint8_t line[LCD_WIDTH];
         usb_debug_printf("ROW %lu ", row);
         for (uint32_t col = 0; col < w; col++) {
             uint32_t sx = x + col;
@@ -2440,9 +2459,9 @@ parsed_screen_args:
                 uint8_t byte = bits[shadow_y * LCD_SHADOW_STRIDE + (sx >> 1)];
                 idx = (sx & 1U) ? (byte & 0x0FU) : (byte >> 4);
             }
-            char c = hexdigits[idx & 0x0F];
-            usb_send_bytes((const uint8_t *)&c, 1);
+            line[col] = hexdigits[idx & 0x0F];
         }
+        usb_send_bytes(line, (uint16_t)w);
         usb_send_str("\r\n");
     }
 }
@@ -2496,7 +2515,7 @@ static bool parse_screen_region_args(const char *args,
            *x <= LCD_WIDTH - *w && *y <= LCD_HEIGHT - *h;
 }
 
-static void cmd_screen_dumpbin(const char *args)
+static void send_screen_binary(const char *args)
 {
     uint32_t x, y, w, h;
     uint8_t out_row[LCD_SHADOW_STRIDE];
@@ -2517,6 +2536,9 @@ static void cmd_screen_dumpbin(const char *args)
     const uint8_t *bits = lcd_shadow_bits();
 
     for (uint32_t row = 0; row < h; row++) {
+#ifdef DISPLAY_PIPELINE
+        if (!display_snapshot_ok()) return; /* never complete a torn response */
+#endif
         uint32_t sy = y + row;
         memset(out_row, 0, row_len);
         for (uint32_t col = 0; col < w; col++) {
@@ -2538,6 +2560,9 @@ static void cmd_screen_dumpbin(const char *args)
     uint32_t crc_sent = 0;
 
     for (uint32_t row = 0; row < h; row++) {
+#ifdef DISPLAY_PIPELINE
+        if (!display_snapshot_ok()) return; /* never complete a torn response */
+#endif
         uint32_t sy = y + row;
         memset(out_row, 0, row_len);
         for (uint32_t col = 0; col < w; col++) {
@@ -2562,6 +2587,24 @@ static void cmd_screen_dumpbin(const char *args)
      * only read the header (scripts/screenshot.py) are unaffected. */
     usb_debug_printf("\r\nSCREENBIN END crc32=%08lX\r\n", crc_sent);
 }
+
+static void send_screen(const char *args, bool binary)
+{
+#ifdef DISPLAY_PIPELINE
+    if (stream_pending() || !display_snapshot_begin()) {
+        usb_send_str("Screen busy\r\n");
+        return;
+    }
+#endif
+    if (binary) send_screen_binary(args);
+    else send_screen_text(args);
+#ifdef DISPLAY_PIPELINE
+    display_snapshot_end();
+#endif
+}
+
+static void cmd_screen_dump(const char *args) { send_screen(args,false); }
+static void cmd_screen_dumpbin(const char *args) { send_screen(args,true); }
 
 static void cmd_screen_shadow(const char *args)
 {

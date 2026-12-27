@@ -6,6 +6,7 @@
 #include "fpga.h"
 #include "signal_gen.h"
 #include "scope_state.h"
+#include "presenter.h"
 #include "fw_loader.h"
 #include "settings_store.h"
 #include "meter_autoselect.h"
@@ -24,7 +25,7 @@ bool stream_pending(void) { return pending; }
 
 static bool available(void)
 {
-    return !pair_test_active() && fpga.initialized && !fpga.bus_released && !settings_store_pending() &&
+    return !display_snapshot_ok() && !pair_test_active() && fpga.initialized && !fpga.bus_released && !settings_store_pending() &&
            !meter_autoselect_is_running() && !fw_loader_active() && !ui_modal_active && !fpga_holdlog_active() &&
            !siggen_get_config()->output_enabled && !stream_active() &&
            !(current_mode==MODE_SETTINGS && settings_depth);
