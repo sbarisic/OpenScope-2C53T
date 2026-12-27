@@ -590,6 +590,7 @@ static void strip_gather(const scope_state_t *ss, uint8_t ch, scope_strip_input_
     const reading_t *r=&readings[ch];
     in->have=r->amplitude.valid;
     in->m=r->amplitude;
+    in->dc=r->dc;
     in->m.level_valid=r->edges.level_valid;
     in->m.duty_pct=r->edges.duty_pct;
     in->m.period_samples=r->edges.period_samples;

@@ -208,6 +208,7 @@ void scope_cal_range_label(uint8_t ch, uint8_t range_idx, char *out, uint32_t n)
 /* The same label at the BNC, ignoring the probe factor: for the calibration
  * dump (`fpga scope cal`), whose table must not change with a UI setting
  * (EXP-70 addendum: the first probe build moved that column). */
+void scope_cal_trigger_label(uint8_t ch,uint8_t range_idx,int32_t level_q4,uint16_t zero_q8,char *out,uint32_t n);
 void scope_cal_range_label_bnc(uint8_t ch, uint8_t range_idx, char *out, uint32_t n);
 
 #ifdef __cplusplus

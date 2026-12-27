@@ -6,6 +6,10 @@
 #include "scope_mask.h"
 #include "ui.h"
 #include "scope_strip.h"
+#ifdef GUARDED_GUEST
+#include "fpga.h"
+#include "scope_cal.h"
+#endif
 #include <stdio.h>
 
 /* One byte of static RAM: which menu replaces the main bar. */
@@ -124,6 +128,13 @@ static void skv_trig_slope(char *b, uint8_t n)
 static void skv_trig_level(char *b, uint8_t n)
 {
     const unsigned q = (unsigned)scope_key_trig_q4();
+#ifdef GUARDED_GUEST
+    const scope_state_t *ss=scope_state_get();
+    unsigned ch=ss->trigger.source==TRIG_SRC_CH2;
+    const channel_state_t *c=ch?&ss->ch2:&ss->ch1;
+    scope_cal_trigger_label(ch+1,c->vdiv_idx,q,fpga_factory_zero_q8(ch),b,n);
+    return;
+#endif
     if (q & 15u) snprintf(b, n, "%u.%02u", q >> 4, (q & 15u) * 100u / 16u);
     else         snprintf(b, n, "code %u", q >> 4);
 }

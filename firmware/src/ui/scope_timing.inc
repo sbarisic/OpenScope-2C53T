@@ -8,6 +8,7 @@ typedef struct {
     uint32_t version, generation, levels_at;
     timing_clock_t clock;
     scope_measure_t amplitude, edges;
+    scope_dc_t dc;
 } reading_t;
 static reading_t readings[2];
 static TaskHandle_t timing_task;
@@ -76,13 +77,14 @@ bool scope_readout_due(void)
 {
     static unsigned turn;
     static scope_state_t last;
-    static unsigned last_mode;
+    static unsigned last_mode, last_preset;
     const scope_state_t *ss=scope_state_get();
     unsigned mode=fpga_acq_mode_active();
-    bool changed=memcmp(&last,ss,offsetof(scope_state_t,cursor)) || mode!=last_mode;
+    bool changed=memcmp(&last,ss,offsetof(scope_state_t,cursor)) || mode!=last_mode || last_preset!=scope_strip_preset_get();
     if (changed) {
         last=*ss;
         last_mode=mode;
+        last_preset=scope_strip_preset_get();
         scope_timing_reset();
     }
     uint32_t now=xTaskGetTickCount()*portTICK_PERIOD_MS, gen=fpga_acq_frame_generation();
@@ -111,15 +113,23 @@ bool scope_readout_due(void)
         const volatile uint8_t *buf=ch ? fpga_get_ch2_buf():fpga_get_ch1_buf();
         if (!buf) continue;
         if (gen!=r->generation && (!r->generation || !ss->running || now-r->levels_at>=60)) {
-            scope_measure_t m;
+            scope_measure_t m={0};
+            scope_dc_t dc={0};
             uint32_t start=DWT->CYCCNT;
+            if (preset==SCOPE_STRIP_DC) {
+                m.valid=scope_dc_measure(&dc,buf,fpga_acq_frac(buf),FPGA_ADC_BUF_SIZE,
+                    cfg.zero[ch],(int)FPGA_ADC_OFFSET,scope_cal_volts_per_count(ch+1,cfg.range[ch]),
+                    cfg.coupling[ch]==COUPLING_DC,fpga_acq_record_peak());
+            } else {
             scope_measure_levels((const uint8_t *)buf,FPGA_ADC_BUF_SIZE,&m);
             scope_measure_refine((const uint8_t *)buf,(const int8_t *)fpga_acq_frac(buf),FPGA_ADC_BUF_SIZE,&m);
+            }
             __DMB();
             if (gen!=fpga_acq_frame_generation()) break;
             r->generation=gen;
             r->levels_at=now;
             r->amplitude=m;
+            r->dc=dc;
             measure_stats.voltage_us=(DWT->CYCCNT-start)/240u;
             measure_stats.levels[ch]++;
             dirty=true;

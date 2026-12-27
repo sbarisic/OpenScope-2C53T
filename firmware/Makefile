@@ -957,7 +957,7 @@ test-scope-layout: $(BUILD_DIR)/test_scope_layout
 $(BUILD_DIR)/test_scope_strip: tests/test_scope_strip.c src/ui/scope_strip.c src/ui/scope_strip.h \
                                src/fonts/font.c src/fonts/font_small.c | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts -Isrc/drivers \
-	    $< src/ui/scope_strip.c src/fonts/font.c src/fonts/font_small.c -lm -o $@
+	    -DGUARDED_GUEST $< src/ui/scope_strip.c src/fonts/font.c src/fonts/font_small.c -lm -o $@
 
 .PHONY: test-scope-strip
 test-scope-strip: $(BUILD_DIR)/test_scope_strip

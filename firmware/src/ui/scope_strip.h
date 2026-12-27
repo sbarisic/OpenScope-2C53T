@@ -35,6 +35,9 @@ typedef enum {
     SCOPE_STRIP_BASIC = 0,
     SCOPE_STRIP_LEVELS,
     SCOPE_STRIP_TIMING,
+#ifdef GUARDED_GUEST
+    SCOPE_STRIP_DC,
+#endif
     SCOPE_STRIP_PRESET_COUNT
 } scope_strip_preset_t;
 
@@ -59,6 +62,10 @@ typedef struct {
     uint8_t     tone;             /* scope_strip_tone_t */
 } scope_strip_cell_t;
 
+#ifdef GUARDED_GUEST
+#include "scope_dc.h"
+#define SCOPE_DC_CELLS 5
+#endif
 /* Everything one row needs, gathered by the caller. */
 typedef struct {
     bool  enabled;                /* channel on */
@@ -71,7 +78,14 @@ typedef struct {
                                    * Vpp means anything (and it is max - min,
                                    * untrimmed: the glitch is the point) */
     bool  fs_low;                 /* hz == 0 because the estimator refused FS_LOW */
+#ifdef GUARDED_GUEST
+    scope_dc_t dc;
+#endif
 } scope_strip_input_t;
+#ifdef GUARDED_GUEST
+uint16_t scope_strip_dc_width(unsigned i);
+void scope_strip_dc_cells(const scope_strip_input_t *in,scope_strip_cell_t out[SCOPE_DC_CELLS]);
+#endif
 
 uint8_t     scope_strip_preset_get(void);
 void        scope_strip_preset_set(uint8_t p);

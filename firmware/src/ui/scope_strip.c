@@ -21,7 +21,11 @@ uint8_t scope_strip_preset_cycle(void)
 
 const char *scope_strip_preset_name(uint8_t p)
 {
-    static const char *const names[SCOPE_STRIP_PRESET_COUNT] = { "Basic", "Levels", "Timing" };
+    static const char *const names[SCOPE_STRIP_PRESET_COUNT] = { "Basic", "Levels", "Timing",
+#ifdef GUARDED_GUEST
+        "DC Levels",
+#endif
+    };
     return (p < SCOPE_STRIP_PRESET_COUNT) ? names[p] : "?";
 }
 
@@ -259,6 +263,51 @@ void scope_strip_cells(uint8_t preset, const scope_strip_input_t *in,
 
 /* ── drawing ────────────────────────────────────────────────────────── */
 
+#ifdef GUARDED_GUEST
+/* Leave a two-pixel gutter after each DC value. Max, Min and Avg also
+ * need room for a minus sign. Widths sum to 308 after the channel badge. */
+uint16_t scope_strip_dc_width(unsigned i)
+{
+    static const uint8_t widths[SCOPE_DC_CELLS] = {63, 59, 65, 60, 61};
+    return widths[i];
+}
+
+static void dc_volts(char *b, unsigned n, float v)
+{
+    /* Keep millivolts below 100 mV. Above that the compact -.999V
+     * spelling fits even the longest signed values in font_small. */
+    const float mag = fabsf(v);
+    const char *sign = v <= -0.0005f ? "-" : "";
+    if (mag >= 0.0995f && mag < 0.9995f) {
+        snprintf(b, n, "%s.%03uV", sign, (unsigned)(mag * 1000.0f + 0.5f));
+    } else {
+        if (*sign) { *b++ = '-'; --n; }
+        scope_fmt_volts(b, n, mag);
+    }
+}
+
+void scope_strip_dc_cells(const scope_strip_input_t *in,
+                          scope_strip_cell_t out[SCOPE_DC_CELLS])
+{
+    static const char *const labels[] = {"Max", "Min", "Avg", "Vpp", "RMS"};
+    const scope_dc_t *d = &in->dc;
+    const float volts[] = {d->max, d->min, d->avg, d->pp, d->rms};
+    for (unsigned i = 0; i < SCOPE_DC_CELLS; ++i) {
+        scope_strip_cell_t *c = &out[i];
+        na(c, labels[i]);
+        if (!in->have) continue;
+        if (d->ac || d->no_ref || d->clipped) {
+            c->tone = SCOPE_STRIP_TONE_CLIP;
+            snprintf(c->value, sizeof c->value, "%s",
+                     d->ac ? "AC" : d->no_ref ? "no ref" : "clip");
+        } else if (!(d->peak && (i == 2 || i == 4))) {
+            val(c, labels[i]);
+            dc_volts(c->value, sizeof c->value, volts[i]);
+        }
+    }
+}
+#endif
+
 #define CELL_PAD_L  1       /* label from the cell's left edge (a 1 px column of background still separates cells) */
 #define CELL_PAD_R  3       /* value from the next cell */
 #define CELL_GAP    3       /* at least this between label and value */
@@ -294,6 +343,26 @@ void scope_strip_draw_row(uint8_t ch, const scope_strip_input_t *in,
         return;
     }
 
+#ifdef GUARDED_GUEST
+    if (g_preset==SCOPE_STRIP_DC) {
+        scope_strip_cell_t d[SCOPE_DC_CELLS];
+        scope_strip_dc_cells(in,d);
+        unsigned x=SCOPE_STRIP_CELL_X0;
+        for (unsigned i=0;i<SCOPE_DC_CELLS;++i) {
+            unsigned w=scope_strip_dc_width(i);
+            if (x+w>(unsigned)SCOPE_STRIP_CELL_X0+w_all) break;
+            unsigned lw=font_string_width(d[i].label,&font_small)+1;
+            uint16_t color=d[i].tone==SCOPE_STRIP_TONE_CLIP ? th->warning:
+                           d[i].tone==SCOPE_STRIP_TONE_VALUE ? cc:th->text_secondary;
+            font_draw_string_box(x,y,lw,d[i].label,th->text_secondary,bg,&font_small,FONT_ALIGN_RIGHT);
+            font_draw_string_box(x+lw,y,w-lw-2,d[i].value,color,bg,&font_small,FONT_ALIGN_RIGHT);
+            lcd_fill_rect(x+w-2,y,2,SCOPE_STRIP_ROW_H,bg);
+            x+=w;
+        }
+        if (x<(unsigned)SCOPE_STRIP_CELL_X0+w_all) lcd_fill_rect(x,y,(unsigned)SCOPE_STRIP_CELL_X0+w_all-x,SCOPE_STRIP_ROW_H,bg);
+        return;
+    }
+#endif
     scope_strip_cell_t c[SCOPE_STRIP_CELLS];
     scope_strip_cells(g_preset, in, c);
     for (uint8_t i = 0; i < cells; i++) {
