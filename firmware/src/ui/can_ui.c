@@ -106,7 +106,7 @@ static void line(unsigned y, unsigned style, uint64_t accent, const char *fmt,..
     memcpy(u.cache[y],text,COLS);
     const theme_t *t=theme_get();
     uint16_t bg=style==1 ? t->menu_selected_bg : style==2 ? t->status_bar_bg : t->background;
-    uint16_t fg=style==2 ? t->ch2 : style==3 ? t->warning : t->text_primary;
+    uint16_t fg=style==2 ? t->highlight : style==3 ? t->warning : t->text_primary;
     uint16_t normal[16], highlight[16];
     coverage_palette(normal,bg,fg);
     if (accent) coverage_palette(highlight,bg,t->highlight);

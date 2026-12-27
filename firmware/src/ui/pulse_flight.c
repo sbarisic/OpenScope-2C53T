@@ -71,13 +71,15 @@ void flight_advance(flight_t *f, unsigned ms)
     }
 }
 
+#include "theme.h"
 void flight_row(const flight_t *f, int y, uint16_t *p)
 {
+    const theme_t *t=theme_get();
     /* A scope graticule with fine ticks along both axes. */
     for (int x = 0; x < 320; x++) {
         bool tick = (abs(y-96) <= 2 && !(x%8)) || (abs(x-160) <= 2 && !(y%8));
-        p[x] = tick ? 0x24ad : (x == 160 || y == 96) ? 0x1b2b :
-               (!(x%32) || !(y%32)) ? 0x11e8 : 0x0864;
+        p[x] = tick ? t->text_secondary : (x == 160 || y == 96) ? t->grid_center :
+               (!(x%32) || !(y%32)) ? t->grid : t->background;
     }
     for (int i = 0; i < 3; i++) {
         int d = abs(y-f->gate[i].center) - GAP;
@@ -88,22 +90,22 @@ void flight_row(const flight_t *f, int y, uint16_t *p)
         for (int x = cx-HALF; x <= cx+HALF; x++) {
             if ((unsigned)x >= 320) continue;
             int k = abs(x-cx);
-            if (d < 3 || (d >= 6 && d < 9)) p[x] = 0x67fe;
+            if (d < 3 || (d >= 6 && d < 9)) p[x] = t->highlight;
             else if (d >= 15 && d < 41 && k <= 7) {
-                if (d == 15 || d == 40 || k == 7) p[x] = 0x454e;
-                else if (d == 20 || d == 27 || d == 35) p[x] = 0x19a6;
-                else p[x] = x < cx ? 0x564f : 0x3550;
-            } else if (d >= 9 && k <= 1) p[x] = 0x7539;
+                if (d == 15 || d == 40 || k == 7) p[x] = t->ch1;
+                else if (d == 20 || d == 27 || d == 35) p[x] = t->background;
+                else p[x] = x < cx ? t->text_secondary : t->grid_center;
+            } else if (d >= 9 && k <= 1) p[x] = t->text_secondary;
         }
     }
     for (int x = 0; x < X; x++) {
         int dy = abs(y-f->tail[x]);
-        if (dy <= 1) p[x] = dy ? 0x6242 : (uint16_t)(((8+x*23/63)<<11) | ((12+x*47/63)<<5));
+        if (dy <= 1) p[x] = dy ? t->grid_center : t->highlight;
     }
     int dy = y-f->y/256;
     if (abs(dy) <= 8) for (int dx = -8; dx <= 8; dx++) {
         int r2 = dy*dy + dx*dx;
-        if (r2 <= 64) p[X+dx] = r2 < 6 ? 0xffff : r2 <= 16 ? 0xff63 :
-                               r2 <= 32 ? 0xb4e0 : 0x62a0;
+        if (r2 <= 64) p[X+dx] = r2 < 6 ? t->text_primary : r2 <= 16 ? t->highlight :
+                               r2 <= 32 ? t->ch1 : t->text_secondary;
     }
 }

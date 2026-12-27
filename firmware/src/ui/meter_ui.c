@@ -645,7 +645,7 @@ static void draw_meter_chart(float current_val, bool repaint)
     int digits = meter_submode == 6 ? history_decimals : 2;
     fmt_float(buf, sizeof buf, meter_min_val, digits);
     meter_field(FIELD_MIN, 44, METER_TOP + 54, false, meter_stats_valid ? buf : "",
-                th->ch2, &font_small, repaint);
+                th->highlight, &font_small, repaint);
     fmt_float(buf, sizeof buf, meter_max_val, digits);
     meter_field(FIELD_MAX, 152, METER_TOP + 54, false, meter_stats_valid ? buf : "",
                 th->ch1, &font_small, repaint);
@@ -1490,7 +1490,7 @@ static void draw_meter_picker(uint8_t choice, const theme_t *th)
         if(!view) snprintf(active,sizeof active,"%s",guard_config_fault?"Settings fault":
                            guard_enabled?"Checks on (test)":"Checks off");
 #endif
-        font_draw_string_right(LCD_WIDTH - 7, METER_TOP + 5, active, th->ch2, th->background, &font_small);
+        font_draw_string_right(LCD_WIDTH - 7, METER_TOP + 5, active, th->highlight, th->background, &font_small);
         unsigned count = view ? METER_LAYOUT_COUNT : METER_SUBMODE_COUNT;
         for (unsigned m = 0; m < count; ++m)
             picker_cell(view, m, m == index, th);

@@ -2,6 +2,7 @@
  * Softkey bar -- see softkey.h and docs/specs/platform/softkey-ui.md.
  */
 #include "softkey.h"
+#include <stddef.h>
 #include "lcd.h"
 #include "font.h"
 #include "theme.h"
@@ -54,7 +55,8 @@ uint32_t softkey_bar_epoch(const softkey_bar_t *bar)
     return h;
 }
 
-void softkey_bar_draw(const softkey_bar_t *bar)
+static void draw_bar(const softkey_bar_t *bar, const char *const *labels,
+                     const char *const *values)
 {
     const theme_t *th = theme_get();
     const uint16_t y0 = SOFTKEY_BAR_Y;
@@ -68,10 +70,11 @@ void softkey_bar_draw(const softkey_bar_t *bar)
     lcd_fill_rect(0, y0, LCD_WIDTH, 1, th->grid_center);   /* top rule */
 
     for (int i = 0; i < SOFTKEY_N; i++) {
-        const softkey_t *k = &bar->key[i];
+        const softkey_t *k = bar ? &bar->key[i] : NULL;
+        const char *label = k ? k->label : labels[i];
         uint16_t x = (uint16_t)(i * SOFTKEY_CELL_W);
         uint16_t w = SOFTKEY_CELL_W - ((i < SOFTKEY_N - 1) ? 1 : 0);
-        bool on = k->label && k->active && k->active();
+        bool on = k && label && k->active && k->active();
         uint16_t bg = on ? th->menu_selected_bg : th->status_bar_bg;
 
         /* A lit key ("the arrows act on this") gets a 2 px rule in the theme's
@@ -81,12 +84,12 @@ void softkey_bar_draw(const softkey_bar_t *bar)
          * an unlit one in a screenshot. */
         if (on) lcd_fill_rect(x, y0, w, 1, th->highlight);
         lcd_fill_rect(x, y0 + 1, w, 1, on ? th->highlight : bg);  /* row between rule and label */
-        if (k->label) {
+        if (label) {
             v[0] = '\0';
-            if (k->value) k->value(v, sizeof v);
-            font_draw_string_box(x + 4, ly, w - 4, k->label,
+            if (k && k->value) k->value(v, sizeof v);
+            font_draw_string_box(x + 4, ly, w - 4, label,
                                  th->text_secondary, bg, &font_small, FONT_ALIGN_LEFT);
-            font_draw_string_box(x + 4, vy, w - 4, v,
+            font_draw_string_box(x + 4, vy, w - 4, k ? v : values[i],
                                  on ? th->highlight : th->text_primary, bg,
                                  &font_medium, FONT_ALIGN_LEFT);
             lcd_fill_rect(x, ly, 4, (uint16_t)(hs + hm), bg);  /* left padding */
@@ -97,4 +100,15 @@ void softkey_bar_draw(const softkey_bar_t *bar)
         if (i < SOFTKEY_N - 1)
             lcd_fill_rect(x + w, y0 + 1, 1, SOFTKEY_BAR_H - 1, th->grid_center);
     }
+}
+
+void softkey_bar_draw(const softkey_bar_t *bar)
+{
+    draw_bar(bar, NULL, NULL);
+}
+
+/* For pages whose input dispatcher already owns the four keys. */
+void softkey_draw_values(const char *const labels[4], const char *const values[4])
+{
+    draw_bar(NULL, labels, values);
 }

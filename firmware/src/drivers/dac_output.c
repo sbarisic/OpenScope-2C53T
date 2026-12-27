@@ -97,6 +97,9 @@ static gen_fsk_t tx;
 static uint16_t sine_codes[256];
 static volatile unsigned halves, result;
 static unsigned expected;
+#ifdef AWG
+#include "awg_output.inc"
+#endif
 
 bool gen_fsk_active(void) { return halves != 0; }
 unsigned gen_fsk_result(void) { return result; }
@@ -126,6 +129,9 @@ void gen_fsk_cancel(void)
 void DMA2_Channel4_5_IRQHandler(void)
 {
     unsigned flags = DMA2->sts & 0xe000u;
+#ifdef AWG
+    if (flags && !halves && aw_busy()) { refill(flags); return; }
+#endif
     if (!flags || !halves) return;
     if (flags != expected) { finish_fsk(2); return; }
     DMA2->clr = flags;
@@ -138,6 +144,9 @@ void DMA2_Channel4_5_IRQHandler(void)
 /* Called with task switching inhibited while acquiring the idle DAC. */
 bool gen_fsk_start(const char *args)
 {
+#ifdef AWG
+    if (aw_busy() || aw_library_busy()) return false;
+#endif
     const siggen_config_t *cfg = siggen_get_config();
     if (halves || cfg->output_enabled || cfg->waveform != SIGGEN_SINE ||
         !gen_fsk_plan(&tx, args)) return false;

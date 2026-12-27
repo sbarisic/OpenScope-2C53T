@@ -269,6 +269,16 @@ override BUILD_DIR := $(if $(filter guest-sdr,$(MAKECMDGOALS)),build-radio,build
 CFLAGS += -DRESIDENT
 ifneq (,$(filter guest-instrument,$(MAKECMDGOALS)))
 C_SOURCES += src/drivers/boot_asset.c
+C_SOURCES += src/dsp/probe_comp.c src/ui/probe_tool.c
+C_SOURCES += src/dsp/awg.c src/ui/awg_ui.c src/drivers/awg_store.c
+CFLAGS += -DAWG
+ifeq ($(AWG_LAB),1)
+CFLAGS += -DAWG_LAB
+endif
+$(BUILD_DIR)/awg.o: CFLAGS += -O2
+$(BUILD_DIR)/awg_ui.o: CFLAGS += -O2
+$(BUILD_DIR)/dac_output.o: src/drivers/awg_output.inc
+$(BUILD_DIR)/fpga.o: src/drivers/awg_edge.inc
 CFLAGS += -I$(BUILD_DIR) -DBOOT_ASSETS
 $(BUILD_DIR)/font.o: Makefile
 $(BUILD_DIR)/font.o: CFLAGS += -DFONT_CROP
@@ -960,9 +970,9 @@ $(BUILD_DIR)/test_lcd_shadow: tests/test_lcd_shadow.c src/drivers/lcd.c src/driv
 .PHONY: test-keys
 test-keys: $(BUILD_DIR)/teapot_packed.h | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD_DIR) -Isrc/tasks -Isrc/ui -Isrc/dsp tests/test_keys.c \
-	    src/tasks/keys.c src/ui/pulse_flight.c src/ui/utah_teapot.c src/dsp/shared_mem.c -lm -o $(BUILD_DIR)/test_keys
+	    src/tasks/keys.c src/ui/theme.c src/ui/pulse_flight.c src/ui/utah_teapot.c src/dsp/shared_mem.c -lm -o $(BUILD_DIR)/test_keys
 	$(BUILD_DIR)/test_keys
-	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD_DIR) -Isrc/ui tests/test_teapot.c -lm -o $(BUILD_DIR)/test_teapot
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD_DIR) -Isrc/ui tests/test_teapot.c src/ui/theme.c -lm -o $(BUILD_DIR)/test_teapot
 	$(BUILD_DIR)/test_teapot
 
 test-presenter: | $(BUILD_DIR)
@@ -1210,6 +1220,17 @@ $(BUILD_DIR)/test_siggen: tests/test_siggen.c src/dsp/signal_gen.c src/dsp/signa
 
 $(BUILD_DIR)/test_gen_fsk: tests/test_gen_fsk.c src/drivers/gen_fsk.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -Isrc/drivers $< -o $@
+
+.PHONY: test-awg
+test-awg: | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -DAW_STORE_TEST -Isrc/drivers -Isrc/dsp tests/test_awg.c src/dsp/awg.c src/drivers/awg_store.c -lm -o $(BUILD_DIR)/test_awg
+	$(BUILD_DIR)/test_awg
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/drivers -Isrc/dsp tests/test_awg_output.c src/dsp/awg.c -o $(BUILD_DIR)/test_awg_output
+	$(BUILD_DIR)/test_awg_output
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -DAWG -DRESIDENT -DCH1_STREAM -DEMULATOR_BUILD -Isrc/drivers -Isrc/ui -Isrc/dsp -Isrc/fonts -Isrc/util \
+	    tests/test_awg_ui.c src/ui/siggen_ui.c src/ui/softkey.c src/dsp/awg.c src/dsp/signal_gen.c src/ui/theme.c \
+	    src/fonts/font.c src/fonts/font_small.c src/fonts/font_medium.c -lm -o $(BUILD_DIR)/test_awg_ui
+	$(BUILD_DIR)/test_awg_ui
 
 .PHONY: test-siggen
 test-siggen: $(BUILD_DIR)/test_siggen $(BUILD_DIR)/test_gen_fsk
@@ -1568,6 +1589,11 @@ guest-coldtrace: clean all
 # Experimental, stock-IAP guest only. Generate a separate header so
 # guest-ownfpga-coldtrace retains its original bitstream.
 # Paired targets use separate objects. The normal instrument stays unchanged.
+.PHONY: test-probe
+test-probe: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/dsp tests/test_probe_comp.c src/dsp/probe_comp.c -o $(BUILD_DIR)/test_probe
+	$(BUILD_DIR)/test_probe
+
 .PHONY: guest-sdr guest-instrument sdr-header
 .NOTPARALLEL: guest-sdr guest-instrument
 guest-instrument: CFLAGS += -DPAIRED_APPS

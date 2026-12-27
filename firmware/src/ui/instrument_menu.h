@@ -5,10 +5,10 @@
 typedef enum {
     IM_CLOSED, IM_MODES, IM_RETURN, IM_ARROWS, IM_MEASURE, IM_TRIGGER,
     IM_VIEW, IM_CH1, IM_CH2, IM_WINDOW, IM_SPAN, IM_CURSOR, IM_MASK,
-    IM_SWAP, IM_READOUT, IM_MODE, IM_EDGE, IM_LEVEL, IM_COUPLING, IM_PROBE, IM_ACQUIRE
+    IM_SWAP, IM_READOUT, IM_MODE, IM_EDGE, IM_LEVEL, IM_COUPLING, IM_PROBE, IM_ACQUIRE, IM_TOOLSET
 } menu_id_t;
 
-enum { DEST_SCOPE, DEST_METER, DEST_GENERATOR, DEST_CAN, DEST_STREAM, DEST_SETTINGS, DEST_SDR };
+enum { DEST_SCOPE, DEST_METER, DEST_GENERATOR, DEST_CAN, DEST_STREAM, DEST_SETTINGS, DEST_SDR, DEST_TOOLSET };
 typedef struct { uint8_t root, child, row, sub; } menu_state_t;
 menu_state_t menu_current(void);
 #ifdef CH1_STREAM
@@ -18,6 +18,7 @@ unsigned scope_trigger_value(char *out, unsigned n);
 
 void menu_open(menu_id_t root);
 void menu_cancel(void);
+void menu_tools(unsigned channel);
 void menu_modes(unsigned returning);
 bool menu_key(button_id_t key);
 bool menu_draw(void); /* display task, true when background needs restoring */

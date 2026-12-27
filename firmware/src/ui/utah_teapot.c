@@ -46,11 +46,13 @@ void teapot_project(teapot_t *t, uint32_t ms)
     for (unsigned i = 0; i < COUNT(other); i++) line(t, other[i][0], other[i][1]);
 }
 
+#include "theme.h"
 void teapot_row(const teapot_t *t, int y, uint16_t *pixels)
 {
+    const theme_t *colors=theme_get();
     for (unsigned x = 0; x < 320; x++) {
         unsigned mask = 1u << (x & 7);
-        pixels[x] = (t->lines[0][y][x>>3] & mask) ? 0x67fe :
-                    (t->lines[1][y][x>>3] & mask) ? 0x1b50 : 0x0843;
+        pixels[x] = (t->lines[0][y][x>>3] & mask) ? colors->highlight :
+                    (t->lines[1][y][x>>3] & mask) ? colors->text_secondary : colors->background;
     }
 }

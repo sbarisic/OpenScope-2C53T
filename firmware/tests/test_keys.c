@@ -4,6 +4,7 @@
 #include "scope_vertical.h"
 #include "shared_mem.h"
 #include <assert.h>
+#include "theme.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -152,8 +153,8 @@ static void apps(void)
         teapot_project(&pot,ms);
         for (int y=0;y<192;y++) {
             teapot_row(&pot,y,row);
-            assert(row[0]==0x0843 && row[319]==0x0843);
-            if (!y || y==191) for (int x=0;x<320;x++) assert(row[x]==0x0843);
+            assert(row[0]==theme_get()->background && row[319]==theme_get()->background);
+            if (!y || y==191) for (int x=0;x<320;x++) assert(row[x]==theme_get()->background);
             flight_row(&a,y,row);
         }
     }

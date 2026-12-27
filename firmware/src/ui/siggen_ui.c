@@ -7,6 +7,11 @@
 #include "font.h"
 #include "theme.h"
 #include "signal_gen.h"
+#ifdef AWG
+#include "awg_ui.h"
+#include "softkey.h"
+#include <stddef.h>
+#endif
 
 /* Helper: format a float as "X.X" into buf, returns length written */
 static int fmt_float1(char *buf, float val)
@@ -27,13 +32,22 @@ static int fmt_float1(char *buf, float val)
 void draw_siggen_screen(uint32_t frame)
 {
     (void)frame;
+#ifdef AWG
+    if (aw_visible() && !gen_fsk_active()) {aw_draw();return;}
+#endif
     const theme_t *th = theme_get();
+#ifndef AWG
     lcd_fill_rect(0, 16, LCD_WIDTH, LCD_HEIGHT - 32, th->background);
+#endif
 
     const siggen_config_t *cfg = siggen_get_config();
 
 #if defined(RESIDENT) && defined(CH1_STREAM) && !defined(SDR_GUEST)
     if (gen_fsk_active()) {
+#ifdef AWG
+        aw_invalidate();
+        lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-16,th->background);
+#endif
         font_draw_string_box(0, 82, LCD_WIDTH, "FSK TX", th->highlight,
                              th->background, &font_small, FONT_ALIGN_CENTER);
         font_draw_string_box(0, 115, LCD_WIDTH, "Press any key to stop", th->ch1,
@@ -42,6 +56,7 @@ void draw_siggen_screen(uint32_t frame)
         return;
     }
 #endif
+#ifndef AWG
     /* Waveform preview: generate samples and plot */
     static int16_t preview_buf[280];
     float preview_rate = cfg->frequency_hz * 280.0f / 2.5f;
@@ -60,10 +75,10 @@ void draw_siggen_screen(uint32_t frame)
         }
     }
 
-    /* Parameter display below waveform */
     uint16_t param_y = 112;
     uint16_t label_x = 20;
     uint16_t value_x = 120;
+#endif
 
     /* Waveform name */
     static const char *wave_names[] = {
@@ -73,10 +88,12 @@ void draw_siggen_screen(uint32_t frame)
     const char *wname = (cfg->waveform < SIGGEN_WAVEFORM_COUNT)
                         ? wave_names[cfg->waveform] : "?";
 
+#ifndef AWG
     font_draw_string(label_x, param_y, "Waveform",
                      th->text_secondary, th->background, &font_small);
     font_draw_string(value_x, param_y, wname,
                      th->text_primary, th->background, &font_medium);
+#endif
 
     /* Frequency */
     char freq_str[16];
@@ -101,10 +118,12 @@ void draw_siggen_screen(uint32_t frame)
     }
     freq_str[i] = '\0';
 
+#ifndef AWG
     font_draw_string(label_x, param_y + 22, "Frequency",
                      th->text_secondary, th->background, &font_small);
     font_draw_string(value_x, param_y + 20, freq_str,
                      th->text_primary, th->background, &font_medium);
+#endif
 
     /* Amplitude -- now dynamic */
     char amp_str[16];
@@ -113,33 +132,31 @@ void draw_siggen_screen(uint32_t frame)
     amp_str[i++] = 'p'; amp_str[i++] = 'p';
     amp_str[i] = '\0';
 
+#ifndef AWG
     font_draw_string(label_x, param_y + 44, "Amplitude",
                      th->text_secondary, th->background, &font_small);
     font_draw_string(value_x, param_y + 42, amp_str,
                      th->text_primary, th->background, &font_medium);
+#endif
 
-    /* Duty cycle -- show for square and pulse waveforms */
-    if (cfg->waveform == SIGGEN_SQUARE || cfg->waveform == SIGGEN_PULSE) {
-        char duty_str[8];
-        int d = cfg->duty_cycle_pct;
-        i = 0;
-        if (d >= 10) duty_str[i++] = (char)('0' + d / 10);
-        duty_str[i++] = (char)('0' + d % 10);
-        duty_str[i++] = '%';
-        duty_str[i] = '\0';
-
-        font_draw_string(label_x, param_y + 66, "Duty",
-                         th->text_secondary, th->background, &font_small);
-        font_draw_string(value_x, param_y + 64, duty_str,
-                         th->text_primary, th->background, &font_medium);
-    } else {
-        /* Offset for non-duty-cycle waveforms */
-        font_draw_string(label_x, param_y + 66, "Offset",
-                         th->text_secondary, th->background, &font_small);
-        font_draw_string(value_x, param_y + 64, "0.0 V",
-                         th->text_primary, th->background, &font_medium);
-    }
-
+    /* Duty applies only to square and pulse. */
+    bool duty=cfg->waveform==SIGGEN_SQUARE || cfg->waveform==SIGGEN_PULSE;
+    char duty_str[8];
+    int d=cfg->duty_cycle_pct;
+    i=0;
+    if (d>=10) duty_str[i++]=(char)('0'+d/10);
+    duty_str[i++]=(char)('0'+d%10);
+    duty_str[i++]='%';
+    duty_str[i]=0;
+#ifdef AWG
+    const char *labels[]={"Waveform","Frequency","Amplitude",duty?"Duty":"Offset","Output"};
+    const char *values[]={wname,freq_str,amp_str,duty?duty_str:"0.0 V",cfg->output_enabled?"ON":"OFF"};
+    aw_draw_basic(labels,values,duty?"U/D Amp   L/R Duty   OK On/Off":"Up / Down Amplitude    OK On/Off");
+#else
+    font_draw_string(label_x, param_y + 66, duty?"Duty":"Offset",
+                     th->text_secondary, th->background, &font_small);
+    font_draw_string(value_x, param_y + 64, duty?duty_str:"0.0 V",
+                     th->text_primary, th->background, &font_medium);
     /* Output state - prominent */
     if (cfg->output_enabled) {
         font_draw_string(value_x, param_y + 86, "OUTPUT ON",
@@ -148,14 +165,22 @@ void draw_siggen_screen(uint32_t frame)
         font_draw_string(value_x, param_y + 86, "OUTPUT OFF",
                          th->warning, th->background, &font_large);
     }
-    draw_gen_sign();        /* now, not at the status bar's next second */
+    draw_gen_sign();
+#endif
 }
 
 /* The keys, in the bottom bar. What they set is on the panel above. */
 void draw_siggen_hints(void)
 {
+#ifdef AWG
+    if (aw_visible()) {aw_hints();return;}
+    const char *labels[]={"Move","Select",NULL,"PRM"};
+    const char *values[]={siggen_get_config()->output_enabled?"Stop+AWG":"AWG","Wave",NULL,"Freq"};
+    softkey_draw_values(labels,values);
+#else
     const theme_t *th = theme_get();
     font_draw_string(4, LCD_HEIGHT - 14,
                      "SELECT:Wave  PRM:Freq  U/D:Amp  L/R:Duty  OK:On/Off",
                      th->text_secondary, th->status_bar_bg, &font_small);
+#endif
 }

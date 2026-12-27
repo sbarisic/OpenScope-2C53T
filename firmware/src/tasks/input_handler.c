@@ -15,6 +15,10 @@
 #include "../ui/scope_mask.h"
 #include "meter_log.h"
 #include "input_handler.h"
+#ifdef AWG
+#include "awg_ui.h"
+#include "probe_tool.h"
+#endif
 #include "instrument_menu.h"
 #include "acquire_rate.h"
 #include "settings_apps.h"
@@ -571,8 +575,11 @@ static void claim_overlay(void)
 static void input_power_off(void) __attribute__((noreturn));
 static void input_power_off(void)
 {
+#ifdef AWG
+    if (probe_active()) (void)probe_close();
+#endif
     const theme_t *th = theme_get();
-    const uint16_t bg = 0x0010;     /* the POWER countdown's background */
+    const uint16_t bg = th->status_bar_bg;
 
     claim_overlay();
     lcd_fill_rect(60, 80, 200, 80, bg);
@@ -616,7 +623,7 @@ static void auto_off_hand_back(QueueHandle_t dq)
 static void auto_off_draw(uint32_t secs)
 {
     const theme_t *th = theme_get();
-    const uint16_t bg = 0x0010;     /* the POWER countdown's background */
+    const uint16_t bg = th->status_bar_bg;
     char num[8];
     snprintf(num, sizeof(num), "%lu", (unsigned long)secs);
     lcd_fill_rect(60, 80, 200, 80, bg);
@@ -710,6 +717,9 @@ static void enter_destination(unsigned dest)
     scope_bars_hide();
     settings_depth=settings_sub_selected=0;
     (void)settings_store_flush(settings_now_ms());
+#ifdef AWG
+    if (mode!=MODE_SIGNAL_GEN) aw_leave(mode==MODE_OSCILLOSCOPE);
+#endif
     current_mode=mode;
     if (mode==MODE_MULTIMETER) fpga_request_meter_mode(meter_submode);
     else if (mode==MODE_SIGNAL_GEN) fpga_enter_siggen_mode();
@@ -770,6 +780,18 @@ void menu_apply(menu_id_t id,unsigned item,unsigned channel)
         menu_checked(id,channel)==(int)item) return;
     switch (id) {
     case IM_MODES: case IM_RETURN: enter_destination(item); break;
+#ifdef AWG
+    case IM_TOOLSET:
+        if (aw_busy() || aw_library_busy() || gen_fsk_active() ||
+            siggen_get_config()->output_enabled || fw_loader_active() || meter_log_active() ||
+            scope_mask_state()==MASK_PF_TEACHING || scope_mask_hold_active()) {
+            scope_show_popup("Stop GEN, mask or logging");
+            break;
+        }
+        enter_destination(DEST_SCOPE);
+        probe_open(item);
+        break;
+#endif
     case IM_ARROWS: arrow_target(item); break;
     case IM_CH1: case IM_CH2:
         if (!item) {
@@ -889,6 +911,21 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
         return cmd;
     }
     bool was_open=menu_current().root!=0;
+#ifdef AWG
+    if (probe_active()) {
+        if (button!=BTN_POWER) {
+            probe_key(button);
+            send_cmd(dq,DCMD_REDRAW_ALL);
+            return DCMD_REDRAW_ALL;
+        }
+        (void)probe_close();
+    }
+    if (button==BTN_POWER) aw_leave(false);
+    if (!was_open && current_mode==MODE_SIGNAL_GEN && aw_key(button)) {
+        send_cmd(dq,DCMD_DRAW_SIGGEN);
+        return DCMD_DRAW_SIGGEN;
+    }
+#endif
     if (button==BTN_POWER) menu_cancel();
     else if (menu_key(button)) {
         bool open=menu_current().root!=0;
@@ -1485,7 +1522,7 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
     case BTN_POWER:
         {
             const theme_t *th = theme_get();
-            uint16_t bg = 0x0010;  /* dark background */
+            uint16_t bg = th->status_bar_bg;
 
             /* MENU + POWER → clean handoff to the factory IAP bootloader.
              * The FNIRSI bootloader at 0x08000000 checks the MENU key at
@@ -1582,6 +1619,14 @@ static key_policy_t key_policy(void)
 #ifdef CAN_LISTEN
     exclusive |= cl_active();
 #endif
+#endif
+#ifdef AWG
+    if (probe_active()) {
+        p.context=KEY_MENU_BACK | (1u<<16);
+        p.layer=APP_KEYS;
+        p.horizontal=p.vertical=ONCE;
+        return p;
+    }
 #endif
     menu_state_t m=menu_current();
     if (m.root) {
@@ -1703,6 +1748,9 @@ void input_meter_remote(QueueHandle_t dq, bool local)
     blocked=blocked || cl_active();
 #endif
     menu_id_t root=menu_current().root;
+#ifdef AWG
+    blocked=blocked || probe_active();
+#endif
     int dest=instrument_take(blocked || (root && root!=IM_MODES && root!=IM_RETURN));
     if (dest>=0) {
         menu_cancel();
@@ -1785,6 +1833,10 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
 #endif
     update_guide(dq);
     if (a.long_menu) {
+#ifdef AWG
+        if (probe_active() && !probe_close()) return;
+        if (aw_live.edge) aw_stop();
+#endif
         monitor_cancel();
         audio_preview(-1);
 #ifdef CH1_STREAM
@@ -1818,7 +1870,7 @@ void input_guide_draw(void)
     uint32_t g = guide;
     if (!g || ui_modal_active || current_mode != MODE_OSCILLOSCOPE) return;
     const theme_t *t = theme_get();
-    const uint16_t bg = 0x08e5;
+    const uint16_t bg = t->status_bar_bg;
     /* Cover the readout and softkeys. Opaque text boxes repaint each
      * line directly, so the guide needs no full-screen clear. */
     const uint16_t height = font_small.height;
@@ -1827,17 +1879,17 @@ void input_guide_draw(void)
     lcd_fill_rect(0, y, LCD_WIDTH, 2, t->ch1);
     y += 2;
     font_draw_string_box(0, y, 160, "PRM   L/R  Pan both",
-        g & (KEY(BTN_LEFT)|KEY(BTN_RIGHT)) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
+        g & (KEY(BTN_LEFT)|KEY(BTN_RIGHT)) ? t->highlight : t->text_primary, bg, &font_small, FONT_ALIGN_CENTER);
     font_draw_string_box(160, y, 160, "U/D  Move channel",
-        g & (KEY(BTN_UP)|KEY(BTN_DOWN)) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
+        g & (KEY(BTN_UP)|KEY(BTN_DOWN)) ? t->highlight : t->text_primary, bg, &font_small, FONT_ALIGN_CENTER);
     y += height;
     font_draw_string_box(0, y, 320, "SELECT  Reset positions",
-        g & KEY(BTN_SELECT) ? t->ch1 : 0xffff, bg, &font_small, FONT_ALIGN_CENTER);
+        g & KEY(BTN_SELECT) ? t->highlight : t->text_primary, bg, &font_small, FONT_ALIGN_CENTER);
     y += height;
     font_draw_string_box(0, y, 320, "TRIGGER   L/R  Position     U/D  Level",
-        t->ch2, bg, &font_small, FONT_ALIGN_CENTER);
+        t->highlight, bg, &font_small, FONT_ALIGN_CENTER);
     y += height;
     font_draw_string_box(0, y, 320, "CH1/CH2  Source     SELECT  Midpoint",
-        t->ch2, bg, &font_small, FONT_ALIGN_CENTER);
+        t->highlight, bg, &font_small, FONT_ALIGN_CENTER);
     lcd_fill_rect(0, LCD_HEIGHT-2, LCD_WIDTH, 2, bg);
 }

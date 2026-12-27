@@ -40,6 +40,7 @@ typedef struct {
 int8_t softkey_slot_for_button(button_id_t b);
 
 /* Draw the whole bar. Flicker-free: every pixel written once, no blanking. */
+void softkey_draw_values(const char *const labels[4], const char *const values[4]);
 void softkey_bar_draw(const softkey_bar_t *bar);
 
 /* Run slot `slot`'s handler. False if the slot is empty (nothing happened). */

@@ -628,6 +628,24 @@ flash_fs_error_t flash_fs_raw_read_bytes(uint32_t addr, void *buf, uint32_t len)
 }
 
 /* ── Public WRITE wrappers (mutex + init + bounds; call the nolock cores) ── */
+#ifdef AWG
+#include "awg_store.h"
+/* The RS2 updater runs before the scheduler. Runtime presets have a
+ * narrower capability, independent of the raw/maintenance write flag.
+ * The last five 4 KiB sectors of each cache are the only legal targets. */
+bool aw_flash_change(uint32_t addr,const void *data,unsigned len)
+{
+    uint32_t end=addr<FWL_SLOT_B?FWL_SLOT_B:FWL_SLOT_B+FWL_SLOT_SPAN;
+    if (!aw_library_busy() || rs_can_write() || !fw_slot_contains(addr,len) ||
+        addr<end-AW_BANK || (!data && (len!=4096 || (addr&4095))) ||
+        !fs_mutex || xSemaphoreTake(fs_mutex,pdMS_TO_TICKS(FS_MUTEX_TIMEOUT_MS))!=pdTRUE)
+        return false;
+    bool ok=data?raw_program_nolock(addr,data,len):raw_sector_erase_nolock(addr);
+    ok=ok && raw_verify_nolock(addr,data,len);
+    xSemaphoreGive(fs_mutex);
+    return ok;
+}
+#endif
 
 flash_fs_error_t flash_fs_raw_sector_erase(uint32_t addr)
 {

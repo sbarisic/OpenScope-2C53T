@@ -387,8 +387,15 @@ static RADIO_HOT void consume(radio_block *b)
 
 // Illustrate live data on a fixed 320 by 240 grid, using opaque text boxes
 // and one RGB565 scanline of scratch rather than a second framebuffer.
-enum { BG=0x0843, PANEL=0x10e6, INK=0xffff, DIM=0x94d5, BLUE=0x4e9f,
-       GOLD=0xfe60, LIVE=0x47b4, WARN=0xfac8 };
+#include "theme.h"
+static const theme_t *radio_theme;
+#define BG (radio_theme->background)
+#define PANEL (radio_theme->status_bar_bg)
+#define INK (radio_theme->text_primary)
+#define DIM (radio_theme->text_secondary)
+#define ACCENT (radio_theme->highlight)
+#define LIVE (radio_theme->success)
+#define WARN (radio_theme->warning)
 /* Redrawing all eight text rows can stall the DSP consumer for longer
  * than the input ring. Compare the full label and colour on dynamic pages. */
 static struct {unsigned y,color; char label[64];} labels[10];
@@ -416,8 +423,8 @@ static void frequency_row(unsigned hz) {
 static void init_palette(void)
 {
     for(unsigned v=0;v<=120;v++)
-        palette[v]=((v>58?(v-58)/2:0)<<11)|((v/2)<<5)|(v>60?31:v/2);
-    palette[121]=PANEL; palette[122]=BG; palette[123]=BLUE; palette[124]=GOLD;
+        palette[v]=theme_heat(v*255u/120u);
+    palette[121]=PANEL; palette[122]=BG; palette[123]=radio_theme->ch1; palette[124]=ACCENT;
     lcd_index_palette(palette,lookup);
 }
 static RADIO_HOT void graph(void)
@@ -491,7 +498,7 @@ static void clock_header(unsigned row,const char *status,unsigned bars,unsigned 
     clock_status[row]=status;
     clock_icons[row]=key;
     font_draw_string_box(10,y,150,row?"HGA22   135.6 kHz":"ALS162   162 kHz",
-                         BLUE,BG,&font_medium,FONT_ALIGN_LEFT);
+                         ACCENT,BG,&font_medium,FONT_ALIGN_LEFT);
     font_draw_string_box(162,y+2,119,status,color,BG,&font_small,FONT_ALIGN_RIGHT);
     for(unsigned j=0;j<3;j++)
         lcd_fill_rect(289+7*j,y+11-4*j,5,4+4*j,j<bars?color:PANEL);
@@ -507,8 +514,8 @@ static void show_clock(uint32_t now)
     const char *status=live?(d->verified?"Verified":"Estimated"):
         known?"Holdover":s->aligned?"Seconds only":s->carrier?"Carrier":"Searching";
     clock_header(0,status,live?3:s->aligned?2:s->carrier?1:0,
-                 live&&d->verified?LIVE:known||s->aligned?GOLD:s->carrier?BLUE:DIM);
-    label(58,b,live&&d->verified?LIVE:known?GOLD:INK,&font_large);
+                 live&&d->verified?LIVE:known||s->aligned?ACCENT:s->carrier?INK:DIM);
+    label(58,b,live&&d->verified?LIVE:known?ACCENT:INK,&font_large);
     snprintf(b,sizeof b,"%s  %s",calendar,d->verified?(date.summer?"CEST":"CET"):"");
     textrow(88,b,INK);
 
@@ -517,9 +524,9 @@ static void show_clock(uint32_t now)
     clock_header(1,fresh?"Checked":hungary.accepted?"Holdover":
                  count==3?"Retrying":count==2?"2 / 3":count?"1 / 3":"Searching",
                  fresh?3:hungary.accepted?0:count,
-                 fresh?LIVE:hungary.accepted||count==3?GOLD:count?BLUE:DIM);
+                 fresh?LIVE:hungary.accepted||count==3?ACCENT:count?INK:DIM);
     hga_text(b,now);
-    label(157,b,!hungary.accepted?INK:fresh?LIVE:GOLD,&font_large);
+    label(157,b,!hungary.accepted?INK:fresh?LIVE:ACCENT,&font_large);
     textrow(187,hungary.accepted?(hungary.date.summer?"CEST":"CET"):"",DIM);
 }
 static void show_fm(void)
@@ -533,13 +540,13 @@ static void show_fm(void)
     bool edge=center<100000 || center>RF_LIMIT-100000;
     textrow(100,seek_left?"Seeking stereo pilot...":edge?"Band fold / overlap":
         f->quality>=5?"Stereo pilot  /  USB mono":"USB mono  /  No pilot",
-        seek_left?GOLD:edge?WARN:f->quality>=5?LIVE:BLUE);
+        seek_left?ACCENT:edge?WARN:f->quality>=5?LIVE:ACCENT);
     if(f->pi) snprintf(b,sizeof b,"PI %04X    %s",f->pi,f->confirmed==15?f->ps:"RDS");
     else snprintf(b,sizeof b,"Level %u    %s",f->level,clipped?"Clip!":"");
     textrow(127,b,f->pi?LIVE:clipped?WARN:INK);
     snprintf(b,sizeof b,"Volume %u / 10     Step %u kHz",volume,fm_steps[fm_step]);
     textrow(158,b,INK);
-    textrow(187,seek_left?"PRM   Cancel search":"OK   Step       PRM   Seek",BLUE);
+    textrow(187,seek_left?"PRM   Cancel search":"OK   Step       PRM   Seek",ACCENT);
 }
 
 static void render(uint32_t now)
@@ -553,7 +560,7 @@ static void render(uint32_t now)
         lcd_fill_rect(0,0,320,240,BG);
         lcd_fill_rect(0,0,320,22,PANEL);
         if(page==CLOCK) lcd_fill_rect(10,115,300,1,PANEL);
-        font_draw_string(6,3,names[page],BLUE,PANEL,&font_medium);
+        font_draw_string(6,3,names[page],ACCENT,PANEL,&font_medium);
         font_draw_string_right(313,4,"OpenScope SDR",DIM,PANEL,&font_small);
         redraw=false;
     }
@@ -563,7 +570,7 @@ static void render(uint32_t now)
         for(unsigned k=0;k<7;k++) {
             if(!(mask & (1u<<k))) continue;
             unsigned x=6+k%2*157,y=26+k/2*41,w=k==6?308:151;
-            unsigned bg=selection==k?GOLD:PANEL;
+            unsigned bg=selection==k?ACCENT:PANEL;
             /* The opaque text box owns the middle band. Never blank a
              * label before replacing it with the highlighted version. */
             unsigned bottom=9+font_medium.height;
@@ -576,15 +583,15 @@ static void render(uint32_t now)
         help="Arrows   Navigate        OK   Open";
     } else if(page==RETURN || page==REFUSED) {
 #ifdef RESIDENT
-        textrow(58,page==RETURN?"Start OpenScope?":"OpenScope unavailable",GOLD);
+        textrow(58,page==RETURN?"Start OpenScope?":"OpenScope unavailable",ACCENT);
         textrow(98,"Remove antenna and all leads",INK);
         textrow(127,"Restarts into OpenScope",INK);
         if(page==RETURN) help="MENU   Cancel       OK   Start";
 #else
-        textrow(58,page==RETURN?"Install OpenScope?":"Check both firmware caches",GOLD);
+        textrow(58,page==RETURN?"Install OpenScope?":"Check both firmware caches",ACCENT);
         textrow(98,"Remove antenna and all leads",INK);
         textrow(127,"Rewrites flash and restarts",INK);
-        textrow(156,"Keep power connected",GOLD);
+        textrow(156,"Keep power connected",ACCENT);
         if(page==RETURN) help="MENU   Cancel       OK   Install";
 #endif
     } else if(page==CLOCK) {
@@ -598,14 +605,14 @@ static void render(uint32_t now)
     } else if(page==SETTINGS) {
         snprintf(b,sizeof b,"CH1 range   %u / 9",range);
         textrow(52,b,INK); textrow(87,"LEFT / RIGHT   Input range",DIM);
-        textrow(124,snap?"Peak snap   ON":"Peak snap   OFF",BLUE);
+        textrow(124,snap?"Peak snap   ON":"Peak snap   OFF",ACCENT);
         textrow(151,"OK   Toggle snapping",DIM);
         snprintf(b,sizeof b,"Lost blocks %u   Audio misses %u",loss,starved);
         textrow(186,b,DIM);
     } else {
         frequency_row(page==SCAN?cursor:frequency);
         if(page==AM) {
-            textrow(81,"AM   /   CH1",BLUE);
+            textrow(81,"AM   /   CH1",ACCENT);
             snprintf(b,sizeof b,"Volume   %u / 10",volume); textrow(120,b,INK);
             snprintf(b,sizeof b,"Filter   %s",filter==0?"Narrow":filter==1?"Medium":"Wide");
             textrow(150,b,LIVE);
@@ -648,9 +655,9 @@ static void action(unsigned key,uint32_t now)
         if(parked && (applied==request || failed)) {
 #ifdef RESIDENT
             mute();
-            textrow(195,"Starting OpenScope...",BLUE);
+            textrow(195,"Starting OpenScope...",ACCENT);
 #else
-            textrow(195,"Checking images...",BLUE);
+            textrow(195,"Checking images...",ACCENT);
 #endif
             (void)app_switch();
             view(REFUSED);
@@ -759,6 +766,7 @@ static void display(void *unused)
 
 void radio_start(void)
 {
+    radio_theme=theme_get();
 #ifdef RESIDENT
     if(rs_request()==RS_TRIAL) watchdog_init();
 #endif
@@ -766,7 +774,7 @@ void radio_start(void)
     DWT->CTRL|=DWT_CTRL_CYCCNTENA_Msk;
     ram=(radio_storage*)shared_mem_acquire(SHMEM_OWNER_SDR);
     lcd_fill_rect(0,0,320,240,BG);
-    textrow(110,"Starting receiver...",BLUE);
+    textrow(110,"Starting receiver...",ACCENT);
     GPIOB->scr=1u<<8;
     (void)flash_fs_init();
     (void)flash_fs_load_factory_cal();

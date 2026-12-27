@@ -306,7 +306,7 @@ void draw_resistor_calc_screen(void)
                          th->text_secondary, th->background, &font_medium);
         format_r_value(measured_ohms, val_buf, sizeof(val_buf));
         font_draw_string(110, meas_y, val_buf,
-                         th->ch2, th->background, &font_large);
+                         th->highlight, th->background, &font_large);
 
         /* Deviation and pass/fail */
         float dev_pct = 0.0f;

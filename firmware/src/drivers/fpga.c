@@ -4159,6 +4159,9 @@ static void fpga_scope_write_reg(uint8_t reg, uint8_t val)
     spi3_xfer(val);
     SPI3_CS_DEASSERT();
 }
+#ifdef AWG
+#include "awg_edge.inc"
+#endif
 
 #ifdef SDR_GUEST
 #include "radio_hw.inc"
@@ -4431,8 +4434,65 @@ static void trig_level_write(int32_t q4)
     acq_trig_code = trig_level_code(q4);
 }
 
+static volatile uint8_t acq_trig_src; /* 0 CH1, 1 CH2: what is in force */
 int32_t fpga_acq_trig_q4_get(void) { return acq_trig_q4; }
 bool    fpga_acq_fine_level(void)  { return FPGA_HW_EDGE_SELECT && acq_mode_now(FPGA_ACQ_AVERAGE); }
+
+#ifdef AWG
+#include "probe_tool.h"
+/* Park once for routing, format and trigger together. Never persist the
+ * temporary settings, nor resume acquisition with half the setup applied. */
+bool fpga_probe_setup(int channel)
+{
+    static struct {
+        channel_state_t a,b;
+        trigger_state_t trigger;
+        uint8_t rate,source,view,mode;
+        bool running,unrotate;
+        int32_t level;
+    } old;
+    scope_state_t *s=scope_state_get();
+    if (!fpga_acq_pause()) return false;
+    bool ok=true;
+    if (channel>=0) {
+        old.a=s->ch1; old.b=s->ch2; old.trigger=s->trigger;
+        old.running=s->running; old.view=scope_view; old.rate=acq_rate_idx;
+        old.level=acq_trig_q4; old.mode=acq_mode; old.source=acq_trig_src;
+        old.unrotate=acq_unrotate;
+        s->ch1.enabled=s->ch2.enabled=true;
+        s->ch1.vdiv_idx=s->ch2.vdiv_idx=3;
+        s->ch1.coupling=s->ch2.coupling=COUPLING_DC;
+        s->ch1.probe=s->ch2.probe=PROBE_10X;
+        fpga_set_scope_frontend_ranges(s);
+        ok=fpga_apply_coupling(0,COUPLING_DC) && fpga_apply_coupling(1,COUPLING_DC);
+    }
+    if (channel>=0 && ok) {
+        scope_view=SCOPE_VIEW_TIME;
+        s->running=true;
+        s->trigger.mode=TRIG_AUTO;
+        s->trigger.edge=TRIG_RISING;
+        acq_mode=FPGA_ACQ_PLAIN;
+        acq_unrotate=true;
+        acq_trig_src=channel;
+        s->timebase_idx=PROBE_RATE;
+        trig_level_write(164*16);
+        trig_level_split(acq_trig_q4,&s->trigger.level,&s->trigger.fine);
+    } else {
+        s->ch1=old.a; s->ch2=old.b; s->trigger=old.trigger;
+        s->running=old.running; scope_view=old.view; s->timebase_idx=old.rate;
+        acq_mode=old.mode; acq_unrotate=old.unrotate; acq_trig_src=old.source;
+        fpga_reconcile_frontend_after_arm();
+        trig_level_write(old.level);
+    }
+    s->trigger.source=acq_trig_src;
+    fpga_scope_write_reg(0x06,acq_trig_src);
+    fpga_scope_write_reg(0x01,s->timebase_idx);
+    fpga_acq_rate_idx_set(s->timebase_idx);
+    acq_reprime_req=true;
+    fpga_acq_resume();
+    return ok;
+}
+#endif
 
 bool fpga_apply_trigger_q4(int32_t q4)
 {
@@ -4453,7 +4513,6 @@ bool fpga_apply_trigger_q4(int32_t q4)
  * Until 2026-12-16 nothing wrote it after the arm burst's 0x00, so the
  * "CH2" source in Settings moved the display's soft trigger and the mask's
  * refusal while the hardware kept triggering on CH1. */
-static volatile uint8_t acq_trig_src;          /* 0 CH1, 1 CH2: what is in force */
 uint8_t fpga_acq_trig_source_get(void) { return acq_trig_src; }
 
 bool fpga_apply_trigger_source(uint8_t src)
@@ -4500,6 +4559,9 @@ bool fpga_apply_vdiv(uint8_t ch, uint8_t idx)
 void EXINT0_IRQHandler(void)
 {
     exint_flag_clear(EXINT_LINE_0);
+#ifdef AWG
+    if (aw_edge_irq()) return;
+#endif
     fpga.pc0_edges++;
 #ifdef CAN_LISTEN
     cl_ready_irq();
@@ -5444,6 +5506,9 @@ static void fpga_warmtest_acq_task(void *pv)
  * 'parked' was unprotected on the shared bus in default builds. */
 bool fpga_acq_pause(void)
 {
+#ifdef AWG
+    if (aw_live.edge || acq_pause_req) return false;
+#endif
 #ifdef CH1_STREAM
 #ifdef CAN_LISTEN
     if (cl_active()) return false;
@@ -6075,7 +6140,12 @@ static bool stream_image_matches(bool streaming)
         for (unsigned i=0;i<sizeof m;i++) m[i]=spi3_xfer(i?0xff:0x0e);
         SPI3_CS_DEASSERT();
         if (errors!=fpga.spi3_hw_timeouts || m[3]!=0xa5 ||
-            m[14]!=0x53 || m[15]!=1 || m[16]!=0xca || m[17]!=1 ||
+            m[14]!=0x53 || m[15]!=1 || m[16]!=0xca ||
+#if defined(AWG) && defined(CAN_IMAGE)
+            (m[17]!=1 && (streaming || m[17]!=2)) ||
+#else
+            m[17]!=1 ||
+#endif
             m[18]!=0xd2 || m[19]!=(streaming?63:1)) return false;
     }
     return true;

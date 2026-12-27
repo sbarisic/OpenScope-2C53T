@@ -89,10 +89,11 @@ bool settings_app_close_if_needed(void)
     return true;
 }
 
+#include "theme.h"
 static void label(int y, const char *text, uint16_t color)
 {
-    lcd_fill_rect(0, y, 320, 24, 0x0843);
-    font_draw_string_center(160, y+5, text, color, 0x0843, &font_small);
+    lcd_fill_rect(0, y, 320, 24, theme_get()->status_bar_bg);
+    font_draw_string_center(160, y+5, text, color, theme_get()->status_bar_bg, &font_small);
 }
 
 static bool begin(uint32_t now)
@@ -155,24 +156,24 @@ void settings_app_draw(uint32_t now, bool repaint)
         if (best < f->score) best = f->score;
         if (first || old_score != f->score) {
             snprintf(text, sizeof text, "PULSE FLIGHT     %03u      BEST  %03u", f->score, best);
-            label(0, text, 0xff63);
+            label(0, text, theme_get()->highlight);
         }
         if (first || old != f->state) {
             static const char *const cues[] = {
                 "UP  Launch      MENU  Exit", "UP  Boost     OK  Pause     MENU  Exit",
                 "PAUSED     OK  Resume     MENU  Exit", "SIGNAL LOST     UP  Retry     MENU  Exit"
             };
-            label(216, cues[f->state], f->state == CRASH ? 0xfba9 : 0xffff);
+            label(216, cues[f->state], f->state == CRASH ? theme_get()->warning : theme_get()->text_primary);
         }
     } else {
         if (first) {
-            label(0, "UTAH TEAPOT", 0x67fe);
-            label(216, "Wireframe      MENU  Exit", 0xffff);
+            label(0, "UTAH TEAPOT", theme_get()->highlight);
+            label(216, "Wireframe      MENU  Exit", theme_get()->text_primary);
         }
         if (now-interval >= 1000) {
             snprintf(text, sizeof text, "UTAH TEAPOT      %lu FPS",
                      (unsigned long)((frames*1000 + (now-interval)/2)/(now-interval)));
-            label(0, text, 0x67fe);
+            label(0, text, theme_get()->highlight);
             interval = now;
             frames = 0;
         }

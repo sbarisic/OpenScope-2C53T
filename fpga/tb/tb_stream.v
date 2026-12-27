@@ -198,7 +198,11 @@ module tb_stream;
         frame('h0E,0,20);
         if ({rx[18],rx[19]} !== 16'hD201) $fatal(1,"instrument image marker");
 `endif
+`ifdef GEN_EDGE
+        if ({rx[16],rx[17]} !== 16'hCA02) $fatal(1,"GEN version");
+`else
         if ({rx[16],rx[17]} !== 16'hCA01) $fatal(1,"CAN version");
+`endif
 `ifdef STREAM_BITMAP
         frame('h0E,0,20);
         if ({rx[18],rx[19]} !== 16'hD23F) $fatal(1,"streaming image marker");
@@ -282,12 +286,26 @@ module tb_stream;
         wait(!ready_n); first=$time; readbank(0,1);
         wait(!ready_n); if ($time-first!=(dut.BITMAP_SUPPORTED ? 1024000 : 491520)) $fatal(1,"native period");
         readbank(1,1); frame('h30,0,2); #2000;
+`ifdef GEN_EDGE
+        frame('h36,1,2); frame('h32,100,2); frame('h33,120,2);
+        frame('h34,0,2); level=150; #1000; frame('h36,3,2);
+        frame('h37,0,4);
+        if (rx[3]!==8'ha3 || !ready_n) $fatal(1,"arm %x",rx[3]);
+        level=80; #500; level=130; #500;
+        if (ready_n) $fatal(1,"missed crossing");
+        frame('h37,0,4);
+        if (rx[3]!==8'hab) $fatal(1,"latch");
+        frame('h36,7,2);
+        if (!ready_n) $fatal(1,"ack");
+        frame('h36,1,2); frame('h36,0,2);
+`else
         level=255; #1000; monitor(0,0);
         level=35; #1000; monitor(1,255);
         monitor(0,0); monitor(2,255); monitor(6,0);
         level=5; seq=1; #500; drive_can=1;
         // Allow the initial low to pass through the input register.
         monitor(1,8'h99); drive_can=0;
+`endif
         for (divisor=dut.MIN_DIV;divisor<=MAX_DIV;divisor=divisor+1) begin
             frame('h35,divisor,2);
             observed=0; pos=0; total=0; native_test=1;

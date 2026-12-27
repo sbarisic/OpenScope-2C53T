@@ -386,7 +386,13 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
 `ifdef STREAM_BITMAP
             if (!si) divisor <= 50;
 `endif
+`ifdef GEN_EDGE
+            // Resident CAN Monitor loads can_top. Omit the legacy packed
+            // monitor in this build and advertise a different capability.
+            can_sel <= 0;
+`else
             can_sel <= sr[1];
+`endif
             if (!si) begin released <= 0; rd_bank <= 0; end
         end
         if (!csn && !stream && cnt == 15) begin
@@ -406,7 +412,32 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             rd_bank <= rd_bank + 1'b1;
         end
     end
+`ifndef GEN_EDGE
     assign drdy_n = re2 ? (published == rs2) : ~drdy;
+`else
+    // GEN reserves PC0 exclusively. Write 36 01 to park, program the
+    // stopped comparator (32/33/34), then 36 03 to arm. Toggle bit 2 to
+    // acknowledge. Return through park before release. 37 reads A0 plus
+    // the synchronized command echo, event bit 3 and missed bit 4.
+    // The thresholds and source remain stable across the armed interval.
+    reg [2:0] gen_cmd = 0, gen_meta = 0, gen_sync = 0;
+    reg [4:0] gen_s1 = 0, gen_s2 = 0;
+    wire gen_event, gen_miss;
+    always @(posedge sclk) begin
+        if (!csn && !stream && cnt == 15 && op == 8'h36)
+            gen_cmd <= {sr[1:0],si};
+        gen_s1 <= {gen_miss,gen_event,gen_sync};
+        gen_s2 <= gen_s1;
+    end
+    always @(posedge osc) begin
+        gen_meta <= gen_cmd;
+        gen_sync <= gen_meta;
+    end
+    gen_edge gen_detector(osc,gen_sync,can_src[1] ? d_r : d2_r,
+                          can_low,can_high,can_src[2],gen_event,gen_miss);
+    assign drdy_n = gen_sync[0] ? !gen_event :
+                    re2 ? (published == rs2) : ~drdy;
+`endif
 
     // Record read: rdata after edge e holds sample ((e + 2) >> 3) - 3, i.e.
     // the byte whose bits launch on edges 8k-1 .. 8k+6.
@@ -467,7 +498,11 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
                  13'd18:  diag_q <= 8'hD2;
                  13'd19:  diag_q <= {2'b0,{5{BITMAP_SUPPORTED}},1'b1};
                  13'd16:  diag_q <= 8'hCA;
+`ifdef GEN_EDGE
+                 13'd17:  diag_q <= 8'h02;
+`else
                  13'd17:  diag_q <= 8'h01;
+`endif
 
                  13'd24:  diag_q <= npost[15:8];
                  13'd25:  diag_q <= {npost[7:1], 1'b0};
@@ -504,6 +539,9 @@ begin reg01 <= {sr, si};              // timebase write "01 xx"
             8'h04, 8'h14: bval = rdata;
             8'h05, 8'h15: bval = rdata2;
             8'h0E:   bval = diag_q;
+`ifdef GEN_EDGE
+            8'h37:   bval = {3'b101,gen_s2};
+`endif
             8'h31:   bval = bidx < 8 ? str_q :
 `ifndef STREAM_BITMAP
                             wf_select && bidx[0] ? rd1[7:0] :
@@ -1256,6 +1294,30 @@ module rdiv1024 (input wire clk, output wire msb);
     assign msb = q[9];
 endmodule
 `default_nettype wire
+
+// PC0 is level-latched because SCLK can stop indefinitely between frames.
+// Wait for the opposite side after arm even if the input is already high.
+module gen_edge(input wire clk,input wire [2:0] cmd,input wire [7:0] sample,
+                input wire [7:0] low,high,input wire falling,
+                output reg hit=0,output reg missed=0);
+    reg ready=0, ack=0;
+    always @(posedge clk) begin
+        ack <= cmd[2];
+        if (cmd[1:0]!=3) begin
+            ready <= 0;
+            hit <= 0;
+            missed <= 0;
+        end else begin
+            if (ack!=cmd[2]) hit <= 0;
+            if (falling ? sample>=high : sample<=low) ready <= 1;
+            if (ready && (falling ? sample<=low : sample>=high)) begin
+                ready <= 0;
+                if (hit) missed <= 1;
+                else hit <= 1;
+            end
+        end
+    end
+endmodule
 
 // Count rising crossings on ADC1 independently of capture handovers.
 // The 125 MHz PLL never stops. Only report complete gates with the fast

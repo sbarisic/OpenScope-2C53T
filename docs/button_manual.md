@@ -17,11 +17,44 @@ Press **OK** to enter the highlighted mode or **MENU** to cancel.
 | Oscilloscope | [CAN Monitor](design/can_monitor.md#handheld-controls) |
 | Multimeter | USB Streaming |
 | Signal Generator | Settings |
-| | SDR (resident build) |
+| Toolset (resident build) | SDR (resident build) |
 
 Grey entries are unavailable in that build. In a submenu, tap **MENU** to
 go back one level or hold it for **500 ms** to open Select mode directly.
 The meter Function and View pickers follow the same rule.
+
+### Toolset and probe compensation
+
+1. Stop GEN, unplug any external circuit and set the probe switch to **10x**.
+   Connect the tip to GEN and the clip to GEN ground. Both probes can share
+   this output.
+2. Choose **MENU → Toolset → CH1 Probe** or **CH2 Probe**. Check the wiring
+   and press **OK** to start a 1 kHz, 50% square wave. The tool uses both
+   channels with independent routing, DC coupling and 250 kS/s.
+3. Adjust the probe trimmer in small steps until the plateaus are flat.
+   **CH1** and **CH2** change the trace under inspection. The dotted lines
+   mark the late plateau levels. Rounded edges suggest increasing capacitance,
+   overshoot suggests reducing it. Correct any clipping or missing signal first.
+4. **OK** stops GEN. **MENU** stops GEN and returns to Toolset.
+   The scope settings and previous generator configuration are restored.
+   Output stays off.
+
+![CH1 probe compensation with a live +0.93% edge error](screenshots/probe-compensation.png)
+
+The signed **Edge error** compares the early and late high-to-low swing
+over three cycles, averaged over up to four captures. Turn the screw toward
+**0.00%**. Positive indicates overshoot and negative indicates rounding.
+The two decimal places show small changes as you adjust. The 4% band is a
+visual adjustment aid. It cannot certify bandwidth, voltage accuracy or
+probe safety. No calibration tables are written.
+
+### Display Mode
+
+**Settings → Display Mode** selects the palette. On the resident build it
+travels with you through CAN, Streaming and Radio restarts for this session.
+A cold boot uses the default theme.
+
+### CAN Monitor and USB Streaming
 
 In **CAN Monitor**, use **MOVE** to switch between live IDs and history,
 **OK** to freeze or resume, and **SELECT** to inspect a frame. Press
@@ -424,6 +457,10 @@ press **TRIGGER** once from Fast to try the 10 Ohm setting.
 ---
 
 ## Signal Generator Mode
+
+On resident OpenScope, **MOVE** stops the basic output and opens the
+[programmable generator](programmable_generator.md). Use **TRIGGER** to stop
+the programmable output and **MENU** to return to the basic controls below.
 
 ### Waveform & Output
 

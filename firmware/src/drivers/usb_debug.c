@@ -8517,7 +8517,14 @@ static void cmd_genfsk(const char *args)
     usb_send_str(r == 0 ? "FSK END 0\r\n" : r == 1 ? "FSK END 1\r\n" : "FSK END 2\r\n");
 }
 #endif
+#ifdef AWG
+#include "awg_output.h"
+#include "watchdog.h"
+#endif
 static bool rs_idle(void) {
+#ifdef AWG
+    if (aw_busy() || aw_library_busy()) return false;
+#endif
     return !stream_active() && !meter_log_active() && !guard_active() &&
            !siggen_get_config()->output_enabled && !fw_loader_active();
 }
@@ -9191,8 +9198,33 @@ static void cmd_help(void)
     usb_send_str("\r\n");
 }
 
+#ifdef AWG
+#include "probe_tool.h"
+#endif
 static void dispatch_command(char *line)
 {
+#ifdef AWG
+    if (!strncmp(line,"gen status",10) && !line[10+strspn(line+10,"\r\n")]) {
+        usb_debug_printf("probe=%u output=%u\r\n",probe_active(),siggen_get_config()->output_enabled);
+        usb_debug_printf("GEN state=%u step=%u starts=%lu ignored=%lu missed=%lu peak=%lu faults=%lu\r\n",
+            aw_live.state,aw_live.step+1,(unsigned long)aw_live.starts,
+            (unsigned long)aw_live.ignored,(unsigned long)aw_live.missed,
+            (unsigned long)aw_live.worst,(unsigned long)aw_live.faults);
+        const task_health_t *h=health_get_tasks();
+        for (int i=0;i<health_get_count();i++) if (h[i].registered)
+            usb_debug_printf("%s free_words=%lu\r\n",h[i].name,(unsigned long)h[i].stack_hwm);
+        usb_debug_printf("heap_min=%lu table=%u rate=%lu freq_mHz=%lu\r\n",
+            (unsigned long)xPortGetMinimumEverFreeHeapSize(),
+            aw_active->count?aw_table(aw_active):0,(unsigned long)aw_rate(aw_active),
+            (unsigned long)aw_active->step[0].mhz);
+        return;
+    }
+    /* A screenshot reads the LCD shadow without touching the parked SPI3 bus. */
+    if (((aw_live.edge || probe_active()) && strncmp(line,"btn ",4) && strncmp(line,"screen dumpbin",14)) ||
+        aw_library_busy()) {
+        usb_send_str("GEN busy\r\n"); return;
+    }
+#endif
     /* Strip trailing \r\n */
     int len = strlen(line);
     while (len > 0 && (line[len-1] == '\r' || line[len-1] == '\n'))

@@ -132,7 +132,7 @@ static void service_remote(uint32_t now,uint16_t held_keys)
                 complete("idle home and resident scope required");return;
             }
             mute();
-            textrow(195,"Starting OpenScope...",BLUE);
+            textrow(195,"Starting OpenScope...",ACCENT);
             describe(now);
             complete(NULL);
             (void)app_switch();

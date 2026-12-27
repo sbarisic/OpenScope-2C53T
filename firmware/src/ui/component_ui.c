@@ -239,7 +239,7 @@ void draw_component_test_screen(void)
         font_draw_string(16, DETAIL_Y, "ESR:",
                          th->text_secondary, th->background, &font_medium);
         font_draw_string(60, DETAIL_Y, esr_buf,
-                         th->ch2, th->background, &font_medium);
+                         th->highlight, th->background, &font_medium);
         font_draw_string(120, DETAIL_Y, "Ohm",
                          th->text_secondary, th->background, &font_medium);
     }

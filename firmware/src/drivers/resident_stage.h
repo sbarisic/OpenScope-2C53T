@@ -5,7 +5,7 @@ static bool append_data(const uint8_t *p,unsigned n)
 {
     uint32_t dst=cache_addr(candidate.slot,part)+pos;
     if(!n || n>512 || pos>capacities[part]-n || dst<erased-4096 ||
-       dst+n>fwl_slot_base(candidate.slot)+FWL_SLOT_SPAN) return false;
+       dst+n>fwl_slot_base(candidate.slot)+FWL_SLOT_SPAN-5u*4096u) return false;
     while(dst+n>erased) {
         if(fwl_w25q_erase(erased,4096)) return false;
         erased+=4096;

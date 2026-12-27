@@ -327,7 +327,7 @@ void draw_settings_screen(void)
             v.mode==STR_RESTORING?"Restoring instrument FPGA":
             v.mode==STR_IMAGE_ERROR?"FPGA switch failed - OK to exit":
             stream_exit_delayed()?"Still stopping - waiting for FPGA":v.mode==STR_LIVE?"Connected":v.mode==STR_ERROR?"Stream error":"Waiting for PC";
-        font_draw_string_center(160,65,status,th->text_primary,th->background,&font_small);
+        font_draw_string_center(160,65,status,th->highlight,th->background,&font_small);
         if (v.mode==STR_LIVE) {
             unsigned rate=(v.source==3?15000000u:STREAM_CLOCK)/v.divisor;
             if (v.source)
@@ -371,23 +371,23 @@ void draw_health_panel(uint16_t y_start)
     char buf[40];
 
     lcd_fill_rect(0, y_start - 4, LCD_WIDTH, LCD_HEIGHT - y_start + 4,
-                  COLOR_BLACK);
+                  theme_get()->background);
     font_draw_string(10, y_start - 2, "TASK HEALTH",
-                     COLOR_GRAY, COLOR_BLACK, &font_small);
+                     theme_get()->text_secondary, theme_get()->background, &font_small);
 
     for (int i = 0; i < count && i < 4; i++) {
         uint16_t y = y_start + 14 + i * 16;
         bool stalled = health_is_stalled(i);
-        uint16_t fg = stalled ? COLOR_RED : COLOR_GREEN;
+        uint16_t fg = stalled ? theme_get()->warning : theme_get()->success;
 
         snprintf(buf, sizeof(buf), "%-8s", tasks[i].name);
-        font_draw_string(10, y, buf, fg, COLOR_BLACK, &font_small);
+        font_draw_string(10, y, buf, fg, theme_get()->background, &font_small);
 
         snprintf(buf, sizeof(buf), "stk:%3lu",
                  (unsigned long)tasks[i].stack_hwm);
-        font_draw_string(80, y, buf, COLOR_GRAY, COLOR_BLACK, &font_small);
+        font_draw_string(80, y, buf, theme_get()->text_secondary, theme_get()->background, &font_small);
 
         font_draw_string(170, y, stalled ? "STALL" : "OK",
-                         fg, COLOR_BLACK, &font_small);
+                         fg, theme_get()->background, &font_small);
     }
 }

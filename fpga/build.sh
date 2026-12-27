@@ -7,6 +7,8 @@ set -euo pipefail
 cd "$(dirname "$0")"; F=$PWD; T=$F/.toolchain; B=$T/oss-cad-suite/bin
 PY=$T/venv/bin/python; NP=$T/nextpnr/build/nextpnr-himbaechel
 STOCK=out/stock.fs
+instrument=""
+if [[ ${1:-} == --gen ]]; then instrument=-DGEN_EDGE; fi
 [ -x "$NP" ] && [ -x "$B/yosys" ] || { echo "run ./setup.sh first"; exit 1; }
 export PYTHONHASHSEED=0      # same inputs, same bitstream
 mkdir -p out
@@ -23,15 +25,18 @@ trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 
 sim() {   # name, vvp argument, iverilog arguments
     local n=$1 a=$2; shift 2
-    "$B/iverilog" -g2012 -DSIM_BEHAV "$@" -o "out/$n.vvp" tb/tb_cap3_top.v tb/sim_rpll.v rtl/cap3_top.v \
+    "$B/iverilog" -g2012 -DSIM_BEHAV $instrument "$@" -o "out/$n.vvp" tb/tb_cap3_top.v tb/sim_rpll.v rtl/cap3_top.v \
         && "$B/vvp" -n "out/$n.vvp" $a > "out/$n.log" && grep -q '^PASS' "out/$n.log"
 }
 if [[ ${1:-} != --sdr && ${1:-} != --can ]]; then
 "$B/iverilog" -g2012 -s tb_counter -o out/counter.vvp tb/tb_counter.v rtl/cap3_top.v
 "$B/vvp" -n out/counter.vvp > out/counter.log
 grep -q '^PASS counter' out/counter.log
+"$B/iverilog" -g2012 -s tb_gen -o out/gen.vvp tb/tb_gen.v rtl/cap3_top.v
+"$B/vvp" -n out/gen.vvp > out/gen.log
+grep -q '^PASS gen' out/gen.log
 # Check real stream framing, bank lifetime and loss accounting independently.
-"$B/iverilog" -g2012 -DSIM_BEHAV -s tb_stream -o out/stream.vvp tb/tb_stream.v tb/sim_rpll.v rtl/cap3_top.v
+"$B/iverilog" -g2012 -DSIM_BEHAV $instrument -s tb_stream -o out/stream.vvp tb/tb_stream.v tb/sim_rpll.v rtl/cap3_top.v
 "$B/vvp" -n out/stream.vvp +nofast > out/stream.log
 grep -q '^PASS stream' out/stream.log
 fi
@@ -97,7 +102,7 @@ sim tb +nofast & T1=$!
 sim tb_hold "+holdonly +nofast" -Ptb.HOLD=4950000 & T2=$!      # the real 198 ms hold
 sim tb_fast +fastonly & T3=$!
 
-build_image out "" 3
+build_image out "$instrument" "${INSTRUMENT_SEED:-3}"
 wait $T1 || { echo "simulation failed"; tail -20 out/tb.log; exit 1; }
 wait $T2 || { echo "hold simulation failed"; tail -20 out/tb_hold.log; exit 1; }
 wait $T3 || { echo "speed simulation failed"; tail -20 out/tb_fast.log; exit 1; }

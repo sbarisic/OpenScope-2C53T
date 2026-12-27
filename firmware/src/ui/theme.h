@@ -48,6 +48,9 @@ theme_id_t theme_cycle_reverse(void);
 /* Get pointer to current theme data */
 const theme_t *theme_get(void);
 
+/* Spectrograms, quiet (0) through strongest (255). */
+uint16_t theme_heat(uint8_t level);
+
 /* Get current theme ID */
 theme_id_t theme_get_id(void);
 

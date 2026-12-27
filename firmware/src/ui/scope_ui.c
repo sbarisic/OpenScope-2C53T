@@ -73,6 +73,17 @@ static struct {
     bool averaged,peak,ordered,anchored,waterfall,paired;
 } screen;
 
+#ifdef AWG
+#include "probe_tool.h"
+_Static_assert(PROBE_POINTS==FPGA_ADC_BUF_SIZE,"probe window");
+const uint8_t *probe_trace(unsigned channel,uint32_t since,uint32_t now)
+{
+    if (!screen.id || screen.rate!=PROBE_RATE || screen.averaged || screen.peak ||
+        screen.paired || screen.waterfall || (int32_t)(screen.ticks[0]-since)<0 ||
+        now-screen.ticks[0]>300) return NULL;
+    return screen.sample[channel];
+}
+#endif
 uint32_t display_capture_id(void) { return screen.id; }
 /* A stopped or waiting trace retains the period of the published frame. */
 uint8_t display_timebase(void)
@@ -3129,15 +3140,16 @@ static fft_src_t fft_prepare_input(int16_t *sbuf, uint16_t *n_out,
 static void draw_fft_axis_labels(uint16_t y_bot, float fs,
                                  uint16_t zoom_start, uint16_t zoom_end)
 {
+    const theme_t *palette_theme=theme_get();
     char lbl[12];
     fft_live_axis_label(fs, FFT_SIZE, zoom_start, lbl, sizeof(lbl));
     /* Opaque on black: the bars fill the bottom of the region, and grey
      * transparent text on amber bars was invisible on the bench (FFT-live
      * S2, 2026-09-22). fg == bg means transparent in font_draw_char(). */
-    font_draw_string(2, y_bot - 10, lbl, COLOR_WHITE, COLOR_BLACK, &font_small);
+    font_draw_string(2, y_bot - 10, lbl, palette_theme->text_primary, palette_theme->background, &font_small);
     fft_live_axis_label(fs, FFT_SIZE, zoom_end, lbl, sizeof(lbl));
     font_draw_string_right(LCD_WIDTH - 2, y_bot - 10, lbl,
-                           COLOR_WHITE, COLOR_BLACK, &font_small);
+                           palette_theme->text_primary, palette_theme->background, &font_small);
 }
 
 static float fft_display_ref(const fft_config_t *cfg, const float *data,
@@ -3221,12 +3233,13 @@ static void fft_ovl_text(fft_overlay_t *o, uint8_t kind, uint16_t x, uint16_t y,
 static void fft_ovl_column(const fft_overlay_t *o, uint16_t x, uint16_t *col,
                            uint16_t col_top, uint16_t col_bot)
 {
+    const theme_t *palette_theme=theme_get();
     if (o->kind == FFT_OVL_MARKER) {
         /* same four pixels as before: a caret two and three rows up */
         if (x == o->x && o->y >= col_top + 3u && o->y - 3u < col_bot)
-            col[o->y - 3u - col_top] = COLOR_RED;
+            col[o->y - 3u - col_top] = palette_theme->warning;
         if (o->y >= col_top + 2u && o->y - 2u < col_bot)
-            col[o->y - 2u - col_top] = COLOR_RED;
+            col[o->y - 2u - col_top] = palette_theme->warning;
         return;
     }
     uint8_t alpha[32];
@@ -3234,7 +3247,7 @@ static void fft_ovl_column(const fft_overlay_t *o, uint16_t x, uint16_t *col,
     for (uint8_t r = 0; r < font_small.height; r++) {
         const uint16_t row = (uint16_t)(o->y + r);
         if (row < col_top || row >= col_bot) continue;
-        uint16_t bg = o->kind == FFT_OVL_TEXT_OPAQUE ? COLOR_BLACK : col[row-col_top];
+        uint16_t bg = o->kind == FFT_OVL_TEXT_OPAQUE ? palette_theme->background : col[row-col_top];
         col[row-col_top] = font_blend(bg, o->fg, alpha[r]);
     }
 }
@@ -3252,6 +3265,7 @@ static void fft_view_process(int16_t *samples,uint16_t count)
 
 static void draw_fft_region(uint16_t y_top, uint16_t height)
 {
+    const theme_t *palette_theme=theme_get();
     const fft_config_t *cfg = fft_get_config();
     uint16_t y_bot = y_top + height;
     const uint16_t hdr_bot = (uint16_t)(y_top + 2 + font_small.height + 1);
@@ -3262,8 +3276,8 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
     float fs;
     const bool live=true;
     if (!analyze(false,&fs)) {
-        lcd_fill_rect(0,y_top,LCD_WIDTH,height,COLOR_BLACK);
-        font_draw_string(4,y_top+2,"FFT: waiting for capture",COLOR_GRAY,COLOR_GRAY,&font_small);
+        lcd_fill_rect(0,y_top,LCD_WIDTH,height,palette_theme->background);
+        font_draw_string(4,y_top+2,"FFT: waiting for capture",palette_theme->text_secondary,palette_theme->background,&font_small);
         return;
     }
     bool patch=sw->valid && sw->top==y_top && sw->bottom==y_bot && plot->range==cfg->db_range;
@@ -3271,7 +3285,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
 #else
     int16_t *sbuf = fft_get_sample_buf();
     if (!sbuf) {            /* FFT not initialized: do not leave old pixels */
-        lcd_fill_rect(0, y_top, LCD_WIDTH, height, COLOR_BLACK);
+        lcd_fill_rect(0, y_top, LCD_WIDTH, height, palette_theme->background);
         return;
     }
     uint16_t nsamp = 0;
@@ -3280,9 +3294,9 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
     drawstat_begin(&dm);
     fft_src_t src = fft_prepare_input(sbuf, &nsamp, &fs);
     if (src == FFT_SRC_NONE || nsamp == 0) {
-        lcd_fill_rect(0, y_top, LCD_WIDTH, height, COLOR_BLACK);
+        lcd_fill_rect(0, y_top, LCD_WIDTH, height, palette_theme->background);
         font_draw_string(4, y_top + 2, "FFT: waiting for capture",
-                         COLOR_GRAY, COLOR_GRAY, &font_small);
+                         palette_theme->text_secondary, palette_theme->background, &font_small);
         return;
     }
     bool live = (src == FFT_SRC_LIVE);
@@ -3325,7 +3339,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
     {
         char hdr[40];
         char freq_str[16];
-        uint16_t color = live ? COLOR_WHITE : COLOR_ORANGE;
+        uint16_t color = live ? palette_theme->text_primary : palette_theme->highlight;
         const char *tag = live ? "LIVE CH1" : "DEMO sq";
         if (fft_result.num_peaks == 0) {
             snprintf(hdr, sizeof(hdr), "%s", live ? "LIVE CH1" : "DEMO SIGNAL");
@@ -3348,14 +3362,14 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
         const uint16_t ww = font_string_width(win_name, &font_small);
         const uint16_t wx = (uint16_t)(LCD_WIDTH - 4 - ww);
 
-        lcd_fill_rect(0, y_top, LCD_WIDTH, 2, COLOR_BLACK);
-        lcd_fill_rect(0, y_top + 2, 4, font_small.height, COLOR_BLACK);
-        font_draw_string(4, y_top + 2, hdr, color, COLOR_BLACK, &font_small);
+        lcd_fill_rect(0, y_top, LCD_WIDTH, 2, palette_theme->background);
+        lcd_fill_rect(0, y_top + 2, 4, font_small.height, palette_theme->background);
+        font_draw_string(4, y_top + 2, hdr, color, palette_theme->background, &font_small);
         if (4 + hw < wx)
-            lcd_fill_rect(4 + hw, y_top + 2, wx - 4 - hw, font_small.height, COLOR_BLACK);
-        font_draw_string(wx, y_top + 2, win_name, COLOR_GRAY, COLOR_BLACK, &font_small);
-        lcd_fill_rect(wx + ww, y_top + 2, LCD_WIDTH - wx - ww, font_small.height, COLOR_BLACK);
-        lcd_fill_rect(0, y_top + 2 + font_small.height, LCD_WIDTH, 1, COLOR_BLACK);
+            lcd_fill_rect(4 + hw, y_top + 2, wx - 4 - hw, font_small.height, palette_theme->background);
+        font_draw_string(wx, y_top + 2, win_name, palette_theme->text_secondary, palette_theme->background, &font_small);
+        lcd_fill_rect(wx + ww, y_top + 2, LCD_WIDTH - wx - ww, font_small.height, palette_theme->background);
+        lcd_fill_rect(0, y_top + 2 + font_small.height, LCD_WIDTH, 1, palette_theme->background);
 #ifdef DISPLAY_PIPELINE
         }
 #endif
@@ -3382,7 +3396,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
                 char lbl[8];
                 snprintf(lbl, sizeof(lbl), "%d", (int)db);
                 fft_ovl_text(&ovl[n_ovl++], FFT_OVL_TEXT_OPAQUE, 2, (uint16_t)(y - 5),
-                             COLOR_GRAY, lbl);
+                             palette_theme->text_secondary, lbl);
             }
         }
     }
@@ -3402,7 +3416,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
             n_ovl < FFT_OVL_MAX) {
             fft_overlay_t *o = &ovl[n_ovl++];
             o->kind = FFT_OVL_MARKER; o->x = peak_x; o->y = peak_y;
-            o->fg = COLOR_RED; o->text[0] = '\0';
+            o->fg = palette_theme->warning; o->text[0] = '\0';
             o->x0 = (uint16_t)(peak_x - 1); o->x1 = (uint16_t)(peak_x + 2);
         }
 
@@ -3415,7 +3429,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
             int16_t tag_y = (int16_t)peak_y - 12;
             if (tag_y < (int16_t)hdr_bot) tag_y = (int16_t)hdr_bot;
             fft_ovl_text(&ovl[n_ovl++], FFT_OVL_TEXT, (uint16_t)(peak_x - 8),
-                         (uint16_t)tag_y, COLOR_ORANGE, fft_result.peaks[p].label);
+                         (uint16_t)tag_y, palette_theme->highlight, fft_result.peaks[p].label);
         }
     }
 
@@ -3429,7 +3443,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
             uint16_t w = font_string_width(lbl, &font_small);
             fft_ovl_text(&ovl[n_ovl++], FFT_OVL_TEXT_OPAQUE,
                          side ? (uint16_t)(LCD_WIDTH - 2 - w) : 2u,
-                         (uint16_t)(y_bot - 10), COLOR_WHITE, lbl);
+                         (uint16_t)(y_bot - 10), palette_theme->text_primary, lbl);
         }
     }
 
@@ -3454,10 +3468,10 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
         if (bar_top < col_top) bar_top = col_top;
         if (bar_top > y_bot) bar_top = y_bot;
         uint16_t color;
-        if (normalized < 0.25f) color = COLOR_CH1;
-        else if (normalized < 0.5f) color = COLOR_GREEN;
-        else if (normalized < 0.75f) color = COLOR_CYAN;
-        else color = COLOR_GRID;
+        if (normalized < 0.25f) color = palette_theme->ch1;
+        else if (normalized < 0.5f) color = palette_theme->success;
+        else if (normalized < 0.75f) color = palette_theme->highlight;
+        else color = palette_theme->text_primary;
 #ifdef DISPLAY_PIPELINE
         bar_t cur={.color=color,.bar=bar_top};
         float level=0;
@@ -3467,7 +3481,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
             unsigned row=plot_top+(unsigned)((n<0?0:n>1?1:n)*plot_h);
             if (row<bar_top && row<y_bot) {
                 cur.trail=row;
-                cur.trail_color=font_blend(COLOR_BLACK,COLOR_ORANGE,strength+3);
+                cur.trail_color=font_blend(palette_theme->background,palette_theme->highlight,strength+3);
             }
         }
         if (fft_result.max_hold_db && !(x&1u)) {
@@ -3500,23 +3514,23 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
         if (first>=end) continue;
 #endif
         uint16_t r = 0;
-        for (; r < bar_top - col_top; r++) fft_col[r] = COLOR_BLACK;
+        for (; r < bar_top - col_top; r++) fft_col[r] = palette_theme->background;
         for (; r < col_h; r++)             fft_col[r] = color;
 
         if ((x & 3u) == 0u)
             for (uint8_t g = 0; g < n_grid; g++)
-                fft_col[grid_y[g] - col_top] = COLOR_GRID;
+                fft_col[grid_y[g] - col_top] = palette_theme->grid;
 
 #ifdef DISPLAY_PIPELINE
         if (cur.trail) fft_col[cur.trail-col_top]=cur.trail_color;
-        if (cur.hold) fft_col[cur.hold-col_top]=COLOR_RED;
+        if (cur.hold) fft_col[cur.hold-col_top]=palette_theme->warning;
 #else
         if (fft_result.max_hold_db != NULL && (x & 1u) == 0u) {
             float mh_norm = (ref_db - fft_result.max_hold_db[bin]) / range_db;
             if (mh_norm >= 0.0f && mh_norm <= 1.0f) {
                 uint16_t mh_y = plot_top + (uint16_t)(mh_norm * plot_h);
                 if (mh_y >= col_top && mh_y < y_bot)
-                    fft_col[mh_y - col_top] = COLOR_RED;
+                    fft_col[mh_y - col_top] = palette_theme->warning;
             }
         }
 
@@ -3547,6 +3561,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
 
 void draw_fft_screen(void)
 {
+    const theme_t *palette_theme=theme_get();
     /* Only the 2-px margins are blanked here; draw_fft_region() repaints
      * every column of its own area in one pass (no full-area clear, which
      * flickered at the redraw rate). */
@@ -3554,14 +3569,15 @@ void draw_fft_screen(void)
     if (!spectrum_owned() || sw->view!=scope_view || !sw->valid || sw->top!=SCOPE_TOP+2)
 #endif
     {
-        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, 2, COLOR_BLACK);
-        lcd_fill_rect(0, SCOPE_TOP + SCOPE_H - 2, LCD_WIDTH, 2, COLOR_BLACK);
+        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, 2, palette_theme->background);
+        lcd_fill_rect(0, SCOPE_TOP + SCOPE_H - 2, LCD_WIDTH, 2, palette_theme->background);
     }
     draw_fft_region(SCOPE_TOP + 2, SCOPE_H - 4);
 }
 
 void draw_split_screen(uint32_t frame)
 {
+    const theme_t *palette_theme=theme_get();
     /* Flicker-free like draw_fft_region(): nothing is blanked ahead of time.
      * Each column of the top band is composed in RAM -- black, its grid
      * dots, the centre line, the trace pixel, the DEMO label -- and sent in
@@ -3584,8 +3600,8 @@ void draw_split_screen(uint32_t frame)
     const bool cache_wave=spectrum_owned() && sw->view==SCOPE_VIEW_SPLIT;
     patch=patch && cache_wave && sw->wave_valid && sw->valid;
     if (!patch) {
-        lcd_fill_rect(0,divider_y,LCD_WIDTH,1,COLOR_GRID_CENTER);
-        lcd_fill_rect(0,fft_top+fft_h,LCD_WIDTH,SCOPE_TOP+SCOPE_H-fft_top-fft_h,COLOR_BLACK);
+        lcd_fill_rect(0,divider_y,LCD_WIDTH,1,palette_theme->grid_center);
+        lcd_fill_rect(0,fft_top+fft_h,LCD_WIDTH,SCOPE_TOP+SCOPE_H-fft_top-fft_h,palette_theme->background);
     }
 #endif
     /* Top half: the real CH1 record when there is one. Half-height, so the
@@ -3606,7 +3622,7 @@ void draw_split_screen(uint32_t frame)
     /* The DEMO label is composited into the columns like the FFT's labels,
      * so it does not blink as they are repainted. */
     fft_overlay_t demo;
-    fft_ovl_text(&demo, FFT_OVL_TEXT, 4, (uint16_t)(scope_top + 2), COLOR_ORANGE,
+    fft_ovl_text(&demo, FFT_OVL_TEXT, 4, (uint16_t)(scope_top + 2), palette_theme->highlight,
                  "DEMO TRACE");
     const uint16_t col_h = (uint16_t)(band_h + 1);   /* scope_top..scope_bot */
 
@@ -3629,12 +3645,12 @@ void draw_split_screen(uint32_t frame)
             if (patch) {
                 if (row==old) continue;
                 if (old) {
-                    uint16_t bg=old==scope_mid?COLOR_GRID_CENTER:
-                        (!(x&31u) && !((old-scope_top)&1))?COLOR_GRID:COLOR_BLACK;
+                    uint16_t bg=old==scope_mid?palette_theme->grid_center:
+                        (!(x&31u) && !((old-scope_top)&1))?palette_theme->grid:palette_theme->background;
                     lcd_blit_rect(x,old,1,1,&bg);
                 }
                 if (row) {
-                    uint16_t fg=COLOR_CH1;
+                    uint16_t fg=palette_theme->ch1;
                     lcd_blit_rect(x,row,1,1,&fg);
                 }
                 continue;
@@ -3642,14 +3658,14 @@ void draw_split_screen(uint32_t frame)
         }
 #endif
         uint16_t r;
-        for (r = 0; r < col_h; r++) fft_col[r] = COLOR_BLACK;
+        for (r = 0; r < col_h; r++) fft_col[r] = palette_theme->background;
         if ((x & 31u) == 0u)
             for (r = 0; r < (uint16_t)(scope_bot - scope_top); r += 2)
-                fft_col[r] = COLOR_GRID;
-        fft_col[scope_mid - scope_top] = COLOR_GRID_CENTER;
+                fft_col[r] = palette_theme->grid;
+        fft_col[scope_mid - scope_top] = palette_theme->grid_center;
 
         if (wy >= (int16_t)scope_top && wy < (int16_t)scope_bot)
-            fft_col[wy - scope_top] = COLOR_CH1;
+            fft_col[wy - scope_top] = palette_theme->ch1;
 
         if (SCOPE_DEMO_REACHABLE && !trace_live && x >= demo.x0 && x < demo.x1)
             fft_ovl_column(&demo, x, fft_col, scope_top, (uint16_t)(scope_top + col_h));
@@ -3661,7 +3677,7 @@ void draw_split_screen(uint32_t frame)
     if (spectrum_owned()) sw->wave_valid=sw->valid;
 #else
     uint16_t divider_y = SCOPE_TOP + SCOPE_H / 2;
-    lcd_fill_rect(0, divider_y, LCD_WIDTH, 1, COLOR_GRID_CENTER);
+    lcd_fill_rect(0, divider_y, LCD_WIDTH, 1, palette_theme->grid_center);
 
     /* draw_fft_region() repaints its own rows; blank only what lies below
      * it (the old full clear covered these too). */
@@ -3670,7 +3686,7 @@ void draw_split_screen(uint32_t frame)
     draw_fft_region(fft_top, fft_h);
     if (fft_top + fft_h < SCOPE_TOP + SCOPE_H)
         lcd_fill_rect(0, (uint16_t)(fft_top + fft_h), LCD_WIDTH,
-                      (uint16_t)(SCOPE_TOP + SCOPE_H - fft_top - fft_h), COLOR_BLACK);
+                      (uint16_t)(SCOPE_TOP + SCOPE_H - fft_top - fft_h), palette_theme->background);
 #endif
 }
 
@@ -3721,23 +3737,18 @@ _Static_assert(WATERFALL_COLS == LCD_WIDTH,
  */
 static uint16_t intensity_to_color(uint8_t intensity)
 {
-    uint16_t level = (uint16_t)(255u - intensity);   /* 0 = floor, 255 = hot */
-    uint8_t  t = (uint8_t)((level & 63u) * 4u);      /* position in segment  */
-
-    if (level < 64)  return RGB565(0, 0, t);                        /* black->blue  */
-    if (level < 128) return RGB565(0, t, 255);                      /* blue ->cyan  */
-    if (level < 192) return RGB565(t, 255, (uint8_t)(255 - t));     /* cyan ->yellow*/
-    return RGB565(255, (uint8_t)(255 - t), 0);                      /* yellow->red  */
+    return theme_heat(255u-intensity);
 }
 
 #ifdef DISPLAY_PIPELINE
 void draw_waterfall_screen(void)
 {
+    const theme_t *palette_theme=theme_get();
     const fft_config_t *cfg=fft_get_config();
     float fs;
     if (!analyze(false,&fs)) {
-        lcd_fill_rect(0,SCOPE_TOP,LCD_WIDTH,SCOPE_H,COLOR_BLACK);
-        font_draw_string(4,SCOPE_TOP+2,"WFALL: waiting for capture",COLOR_GRAY,COLOR_GRAY,&font_small);
+        lcd_fill_rect(0,SCOPE_TOP,LCD_WIDTH,SCOPE_H,palette_theme->background);
+        font_draw_string(4,SCOPE_TOP+2,"WFALL: waiting for capture",palette_theme->text_secondary,palette_theme->background,&font_small);
         return;
     }
     wf_clock_t *w=&sw->wf;
@@ -3792,12 +3803,12 @@ void draw_waterfall_screen(void)
         y=end;
     }
     if (!full && !sw->scroll && y<2u+font_small.height)
-        lcd_fill_rect(0,SCOPE_TOP+y,SPEC_W,2u+font_small.height-y,COLOR_BLACK);
+        lcd_fill_rect(0,SCOPE_TOP+y,SPEC_W,2u+font_small.height-y,palette_theme->background);
     if ((full || sw->scroll) && y<height) {
         memset(sw->shown+y,255,height-y);
-        lcd_fill_rect(0,SCOPE_TOP+y,SPEC_W,height-y,COLOR_BLACK);
+        lcd_fill_rect(0,SCOPE_TOP+y,SPEC_W,height-y,palette_theme->background);
     }
-    font_draw_string(4,SCOPE_TOP+2,"WFALL LIVE CH1",COLOR_WHITE,COLOR_WHITE,&font_small);
+    font_draw_string(4,SCOPE_TOP+2,"WFALL LIVE CH1",palette_theme->text_primary,palette_theme->background,&font_small);
     if (full || sw->scroll)
         draw_fft_axis_labels(SCOPE_TOP+height,fs,cfg->zoom_start_bin,cfg->zoom_end_bin);
     lcd_dma_drain();
@@ -3812,6 +3823,7 @@ void draw_waterfall_screen(void)
 #else
 void draw_waterfall_screen(void)
 {
+    const theme_t *palette_theme=theme_get();
     const fft_config_t *cfg = fft_get_config();
 
     int16_t *sbuf = fft_get_sample_buf();
@@ -3820,9 +3832,9 @@ void draw_waterfall_screen(void)
     float fs = 0.0f;
     fft_src_t src = fft_prepare_input(sbuf, &nsamp, &fs);
     if (src == FFT_SRC_NONE || nsamp == 0) {
-        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, COLOR_BLACK);
+        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, palette_theme->background);
         font_draw_string(4, SCOPE_TOP + 2, "WFALL: waiting for capture",
-                         COLOR_GRAY, COLOR_GRAY, &font_small);
+                         palette_theme->text_secondary, palette_theme->background, &font_small);
         return;
     }
     bool live = (src == FFT_SRC_LIVE);
@@ -3929,7 +3941,7 @@ void draw_waterfall_screen(void)
 
     if (block_h < SCOPE_H)
         lcd_fill_rect(0, (uint16_t)(SCOPE_TOP + block_h), LCD_WIDTH,
-                      (uint16_t)(SCOPE_H - block_h), COLOR_BLACK);
+                      (uint16_t)(SCOPE_H - block_h), palette_theme->background);
 
     uint16_t r;
     for (r = 0; r < rows_drawn; r++) {
@@ -3947,10 +3959,10 @@ void draw_waterfall_screen(void)
      * tone looks exactly like a waterfall of a probe. */
     if (live)
         font_draw_string(4, SCOPE_TOP + 2, "WFALL LIVE CH1",
-                         COLOR_WHITE, COLOR_WHITE, &font_small);
+                         palette_theme->text_primary, palette_theme->text_primary, &font_small);
     else
         font_draw_string(4, SCOPE_TOP + 2, "WFALL DEMO SIGNAL",
-                         COLOR_ORANGE, COLOR_ORANGE, &font_small);
+                         palette_theme->highlight, palette_theme->highlight, &font_small);
     draw_fft_axis_labels(SCOPE_TOP + SCOPE_H, fs, zoom_start, zoom_end);
 }
 #endif

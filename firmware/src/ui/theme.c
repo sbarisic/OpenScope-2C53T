@@ -36,7 +36,7 @@ static const theme_t themes[THEME_COUNT] = {
         .ch2             = 0x07FF, /* cyan */
         .trigger         = 0xFFE0, /* yellow */
         .text_primary    = 0x07E0, /* green */
-        .text_secondary  = 0x0320, /* dark green */
+        .text_secondary  = 0x05a0, /* muted green */
         .status_bar_bg   = 0x0200, /* very dark green */
         .menu_selected_bg = 0x0320,/* dark green */
         .highlight       = 0xFFE0, /* yellow */
@@ -53,12 +53,12 @@ static const theme_t themes[THEME_COUNT] = {
         .ch2             = 0xF800, /* red */
         .trigger         = 0x07E0, /* green */
         .text_primary    = 0x0000, /* black */
-        .text_secondary  = 0x8410, /* gray */
+        .text_secondary  = 0x4a49, /* dark gray */
         .status_bar_bg   = 0xE71C, /* light gray */
         .menu_selected_bg = 0xC618,/* lighter gray */
         .highlight       = 0x001F, /* blue */
-        .warning         = 0xF800, /* red */
-        .success         = 0x07E0, /* green */
+        .warning         = 0xb000, /* dark red */
+        .success         = 0x0320, /* dark green */
         .name            = "High Contrast",
     },
     /* THEME_NIGHT_RED — dark environment */
@@ -70,7 +70,7 @@ static const theme_t themes[THEME_COUNT] = {
         .ch2             = 0xFBE0, /* orange */
         .trigger         = 0xF800, /* red */
         .text_primary    = 0xF800, /* red */
-        .text_secondary  = 0x3000, /* dark red */
+        .text_secondary  = 0xd186, /* muted red */
         .status_bar_bg   = 0x2000, /* very dark red */
         .menu_selected_bg = 0x3000,/* dark red */
         .highlight       = 0xFBE0, /* orange */
@@ -109,6 +109,24 @@ theme_id_t theme_cycle_reverse(void)
 const theme_t *theme_get(void)
 {
     return &themes[current_theme_id];
+}
+
+uint16_t theme_heat(uint8_t level)
+{
+    /* Index palette generation only. Invert the ramp on a white page. */
+    unsigned r=level>>3,g=level>>2,b=level>>3;
+    switch (current_theme_id) {
+    case THEME_CLASSIC_GREEN: return (r/4<<11)|(g<<5)|(b/4);
+    case THEME_NIGHT_RED: return (r<<11)|((g*g/128)<<5);
+    case THEME_HIGH_CONTRAST: return ((31-r)<<11)|((63-g)<<5)|(31-b/2);
+    default: {
+        unsigned t=level&63;
+        if (level<64) return t/2;
+        if (level<128) return (t<<5)|31;
+        if (level<192) return ((t/2)<<11)|(63<<5)|(31-t/2);
+        return (31<<11)|((63-t)<<5);
+    }
+    }
 }
 
 theme_id_t theme_get_id(void)

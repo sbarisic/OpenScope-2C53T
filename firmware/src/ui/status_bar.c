@@ -14,6 +14,9 @@
 #include "scope_timebase.h"
 #include "scope_softkey.h"
 #include "signal_gen.h"
+#ifdef AWG
+#include "awg_output.h"
+#endif
 #include "fpga.h"
 #include "battery.h"
 #include "power.h"
@@ -138,6 +141,9 @@ void draw_gen_sign(void)
 {
     const theme_t *th = theme_get();
     bool on = siggen_get_config()->output_enabled;
+#ifdef AWG
+    on |= aw_busy() && aw_live.state!=AW_FAULT;
+#endif
 #if defined(RESIDENT) && defined(CH1_STREAM) && !defined(SDR_GUEST)
     on |= gen_fsk_active();
 #endif
@@ -159,7 +165,7 @@ void draw_status_bar(void)
         if (current_mode == MODE_OSCILLOSCOPE) {
             scope_status_draw();            /* the scope's readout owns this row */
         } else {
-            font_draw_string(4, 2, "OpenScope", th->ch2, th->status_bar_bg, &font_small);
+            font_draw_string(4, 2, "OpenScope", th->highlight, th->status_bar_bg, &font_small);
             font_draw_string_right(LCD_WIDTH - 50, 2, "2C53T",
                                    th->text_primary, th->status_bar_bg, &font_small);
         }
@@ -301,26 +307,27 @@ void draw_splash(void)
     shared_mem_release();
 #endif
 #else
-    lcd_clear(COLOR_BLACK);
+    const theme_t *splash=theme_get();
+    lcd_clear(splash->background);
 
     /* Title - large font, centered */
     font_draw_string_center(LCD_WIDTH / 2, 50, "OpenScope 2C53T",
-                            COLOR_CYAN, COLOR_BLACK, &font_large);
+                            splash->highlight, splash->background, &font_large);
 
     /* Version */
     font_draw_string_center(LCD_WIDTH / 2, 85, "Custom Firmware v0.1",
-                            COLOR_WHITE, COLOR_BLACK, &font_medium);
+                            splash->text_primary, splash->background, &font_medium);
 
     /* Hardware info */
     font_draw_string_center(LCD_WIDTH / 2, 125, "AT32F403A | FreeRTOS",
-                            COLOR_GRAY, COLOR_BLACK, &font_small);
+                            splash->text_secondary, splash->background, &font_small);
     font_draw_string_center(LCD_WIDTH / 2, 142, "ST7789V 320x240",
-                            COLOR_GRAY, COLOR_BLACK, &font_small);
+                            splash->text_secondary, splash->background, &font_small);
 
     /* Repo */
     font_draw_string_center(LCD_WIDTH / 2, 190, "github.com/",
-                            COLOR_DARK_GRAY, COLOR_BLACK, &font_small);
+                            splash->text_secondary, splash->background, &font_small);
     font_draw_string_center(LCD_WIDTH / 2, 206, "DavidClawson/OpenScope-2C53T",
-                            COLOR_DARK_GRAY, COLOR_BLACK, &font_small);
+                            splash->text_secondary, splash->background, &font_small);
 #endif
 }

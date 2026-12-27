@@ -134,7 +134,11 @@ void settings_store_apply(const device_config_t *cfg)
     ss->trigger.level   = clamp_level(cfg->scope_trigger_level);
     ss->trigger.fine    = cfg->scope_trigger_fine & 31u;
 
+#ifndef RESIDENT
+    /* Resident builds receive their session theme from the validated
+     * restart request. The unbound settings store only contains defaults. */
     theme_set((theme_id_t)clamp_idx(cfg->theme, THEME_COUNT, THEME_DARK_BLUE));
+#endif
 
     math_enabled = (cfg->math_enabled != 0u);
     math_op      = clamp_idx(cfg->math_op, MATH_COUNT, 0);

@@ -36,6 +36,9 @@ extern void system_clock_config(void);
 #include "meter_log.h"
 #include "input_handler.h"
 #include "instrument_menu.h"
+#ifdef AWG
+#include "probe_tool.h"
+#endif
 #include "settings_apps.h"
 #include "theme.h"
 #include "math_channel.h"
@@ -559,6 +562,9 @@ static uint32_t scope_ui_epoch(const scope_state_t *s)
 }
 
 /* Hash of everything draw_siggen_screen() renders. */
+#ifdef AWG
+#include "awg_ui.h"
+#endif
 static uint32_t siggen_ui_epoch(void)
 {
     uint32_t h = REDRAW_EPOCH_SEED;
@@ -573,6 +579,9 @@ static uint32_t siggen_ui_epoch(void)
     h = redraw_epoch_mix_f(h, c->frequency_hz);
     h = redraw_epoch_mix_f(h, c->amplitude_vpp);
     h = redraw_epoch_mix_f(h, c->offset_v);
+#ifdef AWG
+    h=redraw_epoch_mix(h,aw_epoch());
+#endif
     return h;
 }
 
@@ -752,7 +761,7 @@ static void vDisplayTask(void *pvParameters)
 
     /* Initial draw */
     (void)scope_layout_service();
-    lcd_clear(COLOR_BLACK);
+    lcd_clear(theme_get()->background);
     draw_status_bar();
     draw_info_bar();
     if (current_mode == MODE_MULTIMETER) {
@@ -822,6 +831,13 @@ static void vDisplayTask(void *pvParameters)
             if (due) display_pattern_draw();
             continue;
         }
+        /* A palette change also invalidates the static title, battery
+         * background and bottom navigation, not just the settings list. */
+        static theme_id_t last_palette=THEME_COUNT;
+        if (last_palette!=theme_get_id()) {
+            last_palette=theme_get_id();
+            display_repaint=true;
+        }
         if (display_repaint) {
             display_repaint=false;
             got_cmd=true;
@@ -886,6 +902,14 @@ static void vDisplayTask(void *pvParameters)
             got_cmd=true;
             cmd=DCMD_REDRAW_ALL;
         }
+#ifdef AWG
+        if (probe_active()) {
+            health_checkin(health_slot_display);
+            (void)fpga_service_requests();
+            if (!ui_modal_active) probe_draw(xTaskGetTickCount());
+            continue;
+        }
+#endif
         if (settings_app_active()) {
             health_checkin(health_slot_display);
             if (ui_modal_active) continue;
@@ -934,7 +958,7 @@ static void vDisplayTask(void *pvParameters)
 #ifdef DISPLAY_PIPELINE
                 settings_display_invalidate();
 #endif
-                lcd_clear(COLOR_BLACK);
+                lcd_clear(theme_get()->background);
                 status_bar_invalidate();
                 draw_status_bar();
                 draw_info_bar();
@@ -951,8 +975,12 @@ static void vDisplayTask(void *pvParameters)
                     draw_meter_screen();
                 } else if (current_mode == MODE_SIGNAL_GEN) {
                     ui_siggen_full_draws++;
+#ifdef AWG
+                    aw_invalidate();
+#endif
+                    uint32_t drawn=siggen_ui_epoch();
                     draw_siggen_screen(frame);
-                    redraw_gate_mark(&siggen_gate, siggen_ui_epoch(),
+                    redraw_gate_mark(&siggen_gate, drawn,
                                      frame, REDRAW_FULL);
                 } else if (current_mode == MODE_SETTINGS) {
                     draw_settings_screen();
@@ -977,6 +1005,12 @@ static void vDisplayTask(void *pvParameters)
                 }
                 break;
             case DCMD_DRAW_SIGGEN:
+#if defined(AWG) && defined(DISPLAY_PIPELINE)
+                /* The input task already applied the command. Present the
+                 * newest epoch once at the next panel slot, even if this
+                 * notification arrived between refreshes. */
+                break;
+#else
                 if (current_mode == MODE_SIGNAL_GEN) {
                     if (siggen_gate.primed &&
                         siggen_ui_epoch() == siggen_gate.drawn_epoch) {
@@ -990,6 +1024,7 @@ static void vDisplayTask(void *pvParameters)
                     g_screen_painted = true;
                 }
                 break;
+#endif
             case DCMD_DRAW_SETTINGS:
                 if (current_mode == MODE_SETTINGS) {
                     draw_settings_screen();
@@ -1231,9 +1266,20 @@ static void vDisplayTask(void *pvParameters)
             /* The USB burst changes state independently of the UI epoch. */
             static bool tx_visible;
             bool tx = gen_fsk_active();
-            if (tx != tx_visible) {
+            if (
+#ifdef AWG
+                !menu_current().root &&
+                (!siggen_gate.primed || siggen_gate.drawn_epoch!=siggen_ui_epoch() || tx!=tx_visible)
+#else
+                tx != tx_visible
+#endif
+            ) {
                 tx_visible = tx;
+                uint32_t drawn=siggen_ui_epoch();
                 draw_siggen_screen(frame);
+                redraw_gate_mark(&siggen_gate,drawn,frame,REDRAW_FULL);
+                g_screen_painted=true;
+                ui_siggen_full_draws++;
             }
 #endif
         } else if (current_mode == MODE_MULTIMETER) {
@@ -1287,8 +1333,12 @@ static void vDisplayTask(void *pvParameters)
                         meter_screen_invalidate();
                     draw_meter_screen();
                 } else if (current_mode == MODE_SIGNAL_GEN) {
+#ifdef AWG
+                    aw_invalidate();
+#endif
+                    uint32_t drawn=siggen_ui_epoch();
                     draw_siggen_screen(frame);
-                    redraw_gate_mark(&siggen_gate, siggen_ui_epoch(),
+                    redraw_gate_mark(&siggen_gate, drawn,
                                      frame, REDRAW_FULL);
                 } else if (current_mode == MODE_SETTINGS) {
                     draw_settings_screen();
@@ -1348,6 +1398,9 @@ static void vInputTask(void *pvParameters)
 
         uint32_t key_tick = xTaskGetTickCount();
         uint32_t wait = input_key_wait(key_tick);
+#ifdef AWG
+        if (aw_live.edge) wait=1;
+#endif
 #ifdef STREAM_BITMAP
         /* Keep the idle input timeout clear of the 500 ms health timer.
          * Real button transitions still wake the queue immediately. */
@@ -1355,6 +1408,9 @@ static void vInputTask(void *pvParameters)
             wait-=5u;
 #endif
         bool got = xQueueReceive(xInputQueue, &event, wait) == pdTRUE;
+#ifdef AWG
+        aw_ui_tick();
+#endif
         uint16_t held;
 #ifdef CH1_STREAM
         guard_service();
@@ -1483,6 +1539,7 @@ int main(void)
 #endif
     power_boot_t boot_mode = power_boot_decide();
 #ifdef RESIDENT
+    theme_init(THEME_DARK_BLUE);
     rs_dispatch(reset_cause);
 #endif
 
@@ -1571,8 +1628,9 @@ int main(void)
 
     wdt_counter_reload();
 
-    /* Initialize theme system */
+#ifndef RESIDENT
     theme_init(THEME_DARK_BLUE);
+#endif
 
     /* Initialize oscilloscope state */
     scope_state_init(scope_state_get());
@@ -1781,7 +1839,12 @@ int main(void)
     /* Create tasks */
     xTaskCreate(vDisplayTask, "display", 768, NULL, 1, &xDisplayTaskHandle);
     drawstat_watch(xDisplayTaskHandle);      /* `ui drawstat` away column */
+#ifdef AWG
+    /* Library validation and formatted previews share the input task. */
+    xTaskCreate(vInputTask,   "key",     512, NULL, 4, &xInputTaskHandle);
+#else
     xTaskCreate(vInputTask,   "key",     384, NULL, 4, &xInputTaskHandle);
+#endif
 
     /* Register tasks with health monitor */
     health_slot_display = health_register("display", xDisplayTaskHandle);

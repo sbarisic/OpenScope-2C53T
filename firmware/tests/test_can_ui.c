@@ -124,7 +124,7 @@ static void check_antialiasing(void)
         check_bar("Live IDs",NULL,"Off","Diff");
         for (unsigned style=0;style<4;style++) {
             uint16_t bg=style==1 ? t->menu_selected_bg : style==2 ? t->status_bar_bg : t->background;
-            uint16_t fg=style==2 ? t->ch2 : style==3 ? t->warning : t->text_primary;
+            uint16_t fg=style==2 ? t->highlight : style==3 ? t->warning : t->text_primary;
             line(ROWS-1,style,UINT64_C(1)<<39,"8%39s","8");
             for (unsigned i=0;i<2;i++) {
                 uint16_t palette[16], ink=i ? t->highlight : fg;
