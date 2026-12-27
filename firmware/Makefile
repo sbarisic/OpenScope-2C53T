@@ -1754,3 +1754,7 @@ $(BUILD_DIR)/trimmed_font_%.c: src/fonts/font_%.c ../scripts/trim_font.py | $(BU
 test-readout: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Werror -Isrc/ui -Isrc/dsp tests/test_readout.c src/ui/scope_measure.c -lm -o $(BUILD_DIR)/test_readout
 	$(BUILD_DIR)/test_readout
+.PHONY: test-scope-zero
+test-scope-zero: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Werror -Isrc/drivers -Isrc/ui tests/test_scope_zero.c -o $(BUILD_DIR)/test_zero
+	$(BUILD_DIR)/test_zero

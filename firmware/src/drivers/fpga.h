@@ -1174,6 +1174,16 @@ bool    fpga_acq_peak_active(void);
  * paused screen keeps a peak record after the setting has changed. */
 bool    fpga_acq_peak_requested(void);
 bool    fpga_acq_peak_supported(void);
+#ifdef GUARDED_GUEST
+typedef struct {
+    uint16_t zero[2];
+    int16_t level;
+    uint8_t range[2], coupling[2], probe[2], mask, rate, trigger, fine, edge, mode;
+} fpga_record_config_t;
+fpga_record_config_t fpga_record_config(void);
+uint16_t fpga_factory_zero_q8(uint8_t ch);
+uint16_t fpga_factory_zero_code(uint8_t ch);
+#endif
 bool    fpga_acq_record_peak(void);
 /* Index of the hardware trigger in a time-ordered record, or -1:
  * trig_edge_anchor(), except in peak detect, where it is 512 by construction

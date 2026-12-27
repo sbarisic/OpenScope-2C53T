@@ -93,13 +93,20 @@ bool scope_readout_due(void)
         if (ss->running && timing_expire(&r->clock,now)) dirty=true;
     }
     if (!fpga_data_ready() || !gen || (gen&1)) return dirty;
+    fpga_record_config_t cfg=fpga_record_config();
+    if (cfg.rate!=ss->timebase_idx || cfg.trigger!=ss->trigger.source ||
+        cfg.level!=ss->trigger.level || cfg.edge!=ss->trigger.edge ||
+        cfg.mode!=ss->trigger.mode || cfg.fine!=ss->trigger.fine ||
+        cfg.mask!=((unsigned)ss->ch1.enabled+2u*ss->ch2.enabled)) return dirty;
     unsigned preset=scope_strip_preset_get();
     bool want_time=!fpga_acq_record_peak() &&
         (preset==SCOPE_STRIP_BASIC || preset==SCOPE_STRIP_TIMING);
     unsigned first=turn;
     for (unsigned i=0;i<2;i++) {
         unsigned ch=first^i;
-        if (!(ch?ss->ch2.enabled:ss->ch1.enabled)) continue;
+        const channel_state_t *c=ch?&ss->ch2:&ss->ch1;
+        if (!c->enabled || cfg.range[ch]!=c->vdiv_idx || cfg.coupling[ch]!=c->coupling ||
+            cfg.probe[ch]!=c->probe) continue;
         reading_t *r=&readings[ch];
         const volatile uint8_t *buf=ch ? fpga_get_ch2_buf():fpga_get_ch1_buf();
         if (!buf) continue;

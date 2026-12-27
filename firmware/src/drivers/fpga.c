@@ -1786,6 +1786,66 @@ static uint8_t fpga_routing_mask(const scope_state_t *ss)
     return (c1 && c2) ? 3u : (c2 ? 2u : 1u);
 }
 
+#ifdef GUARDED_GUEST
+#include "scope_zero.h"
+static const volatile uint8_t *const zero_page = (const volatile uint8_t *)0x08006000u;
+static bool zero_valid;
+static uint8_t zero_range[2];
+static scope_zero_t zero_ref[2];
+_Static_assert(VDIV_COUNT == 10, "check factory endpoint layout");
+
+static void apply_factory_zero(uint8_t ch)
+{
+    /* Only bank zero has loopback evidence. Leave the existing bias
+     * untouched for fast/paired lanes, XY overrides and streaming. */
+    uint8_t rate=fpga_acq_rate_idx_get();
+    zero_ref[ch]=(scope_zero_t){0};
+    if (!zero_valid || stream_active() || rate<5 || rate>=TIMEBASE_COUNT) return;
+    scope_zero_t ref = scope_zero_lookup(zero_page, rate, fpga.channel_mask,
+                                         zero_range[ch], ch);
+    zero_ref[ch] = ref;
+    if (!ref.code) return;
+    /* PA4 (DAC1) and PA6 (TMR13 PWM) shift the ADC baseline.
+     * Leave the FPGA trigger level and sample gain alone. */
+    if (ch == 0) scope_trigger_dac_raw(ref.code);
+    else         scope_trigger_ch2_raw(ref.code);
+}
+
+uint16_t fpga_factory_zero_code(uint8_t ch)
+{
+    return ch < 2 && zero_valid ? zero_ref[ch].code : 0;
+}
+
+uint16_t fpga_factory_zero_q8(uint8_t ch)
+{
+    if (ch > 1 || !zero_valid) return 0;
+    /* A shell override or the XY servo can replace the midpoint. */
+    uint16_t code = ch ? scope_trigger_ch2_last() : scope_trigger_dac_last();
+    return code == zero_ref[ch].code ? zero_ref[ch].raw_q8 : 0;
+}
+
+static void refresh_factory_zero(void)
+{
+    apply_factory_zero(0);
+    apply_factory_zero(1);
+}
+static volatile fpga_record_config_t staged_config, record_config;
+static void capture_config(void)
+{
+    const scope_state_t *ss=scope_state_get();
+    staged_config=(fpga_record_config_t){
+        .range={zero_range[0],zero_range[1]},
+        .zero={fpga_factory_zero_q8(0),fpga_factory_zero_q8(1)},
+        .mask=fpga.channel_mask,.rate=fpga_acq_rate_idx_get(),
+        .coupling={ss->ch1.coupling,ss->ch2.coupling},
+        .probe={ss->ch1.probe,ss->ch2.probe},
+        .trigger=ss->trigger.source,.level=ss->trigger.level,.fine=ss->trigger.fine,
+        .edge=ss->trigger.edge,.mode=ss->trigger.mode
+    };
+}
+fpga_record_config_t fpga_record_config(void) { return record_config; }
+#endif
+
 /* Apply BOTH channels from their own volts/div indices. */
 static void fpga_set_scope_frontend_ranges(const scope_state_t *ss)
 {
@@ -1798,6 +1858,11 @@ static void fpga_set_scope_frontend_ranges(const scope_state_t *ss)
     uint8_t r1 = (ss->ch1.vdiv_idx < VDIV_COUNT) ? ss->ch1.vdiv_idx : (VDIV_COUNT - 1);
     uint8_t r2 = (ss->ch2.vdiv_idx < VDIV_COUNT) ? ss->ch2.vdiv_idx : (VDIV_COUNT - 1);
 
+#ifdef GUARDED_GUEST
+    zero_range[0]=r1;
+    zero_range[1]=r2;
+    refresh_factory_zero();
+#endif
     fpga_set_ch1_frontend_range(r1);
     fpga_set_ch2_frontend_range(r2);
     fpga_scope_frontend_enables();
@@ -1816,6 +1881,12 @@ void fpga_scope_set_range_diag_ch(uint8_t ch, uint8_t range_idx)
 {
     if (range_idx >= VDIV_COUNT) range_idx = VDIV_COUNT - 1;
 
+#ifdef GUARDED_GUEST
+    for (unsigned i=0;i<2;i++) if (i==ch || ch>1) {
+        zero_range[i]=range_idx;
+        apply_factory_zero(i);
+    }
+#endif
     if (ch == 0)      fpga_set_ch1_frontend_range(range_idx);
     else if (ch == 1) fpga_set_ch2_frontend_range(range_idx);
     else            { fpga_set_ch1_frontend_range(range_idx);
@@ -3117,6 +3188,9 @@ static void fpga_acq_frames_commit(void)
     acq_frame_gen++;                                   /* odd: committing */
     __DMB();
 #ifdef CH1_STREAM
+#ifdef GUARDED_GUEST
+    record_config=staged_config;
+#endif
     committed_mask=fpga.channel_mask;
     committed_rate=fpga_acq_rate_idx_get();
     committed_range=scope_state_get()->ch1.vdiv_idx;
@@ -3427,6 +3501,9 @@ void fpga_set_channel_mask(uint8_t mask)
     default: GPIOC->scr = (1u << 2); GPIOC->clr = (1u << 1); break;  /* BOTH */
     }
     fpga.channel_mask = mask;
+#ifdef GUARDED_GUEST
+    refresh_factory_zero();
+#endif
 }
 
 /* See fpga.h. Until 2026-12-21 only scope entry and a volts/div change set
@@ -4017,6 +4094,9 @@ bool fpga_apply_timebase(uint8_t code)
         return false;
     fpga_scope_write_reg(0x01, code);
     acq_rate_idx = code;
+#ifdef GUARDED_GUEST
+    refresh_factory_zero();
+#endif
     acq_reprime_req = true;
     fpga_acq_resume();
     return true;
@@ -4665,6 +4745,9 @@ static void fpga_warmtest_acq_task(void *pv)
          * one is committed atomically in fpga_acq_frames_commit(). */
         volatile uint8_t *w1 = acq_write_ch1();
         volatile uint8_t *w2 = acq_write_ch2();
+#ifdef GUARDED_GUEST
+        capture_config();
+#endif
         fpga.arm_read_cyc = DWT->CYCCNT;
         uint8_t s1 = fpga_warmtest_read_channel(0x04, w1);
         if (acq_pair_gap_ms) vTaskDelay(pdMS_TO_TICKS(acq_pair_gap_ms));
@@ -4931,6 +5014,10 @@ static void fpga_warmtest_acq_task(void *pv)
              * capture. Rare by construction, so it does not fight the UI
              * vertical-position control the way a per-poll re-arm would. */
             if (++fpga.spi3_timeout_count >= 32) {
+#ifdef GUARDED_GUEST
+                if (zero_valid) refresh_factory_zero();
+                else
+#endif
                 scope_trigger_dac_raw(2048);
                 fpga.spi3_timeout_count = 0;
             }
@@ -6746,6 +6833,9 @@ void fpga_init(void)
      * 2544 boots CH2 centered, mirroring CH1's fixed-arm pattern. The runtime
      * `fpga scope center ch2` servo refines this per-range / per-unit. */
     scope_trigger_ch2_raw(2544);
+#ifdef GUARDED_GUEST
+    zero_valid=scope_zero_valid(zero_page);
+#endif
 #endif
 
     /* Frontend relays — bench run 3 (2026-08-12, first live capture): the
