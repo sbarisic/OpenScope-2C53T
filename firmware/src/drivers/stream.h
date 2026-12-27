@@ -51,3 +51,8 @@ bool stream_pending(void);
 bool stream_route(const uint8_t *p, unsigned n, uint8_t state[3]);
 bool stream_transition_due(void);
 void stream_screen(void);
+/* Bounded GEN loopback for ADC timing measurements. */
+bool pair_test_active(void);
+bool pair_test_begin(void);
+void pair_test_service(bool cancel);
+void pair_test_contact(void);

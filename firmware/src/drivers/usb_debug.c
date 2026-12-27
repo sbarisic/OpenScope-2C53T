@@ -9118,7 +9118,7 @@ static void remote_to_shell(const uint8_t *data, uint16_t len, void *ctx)
 {
     (void)ctx;
 #ifdef CH1_STREAM
-    if (stream_active() || stream_pending()) return;
+    if (stream_active() || stream_pending() || pair_test_active()) return;
 #endif
     shell_feed(data, len, true);
 }

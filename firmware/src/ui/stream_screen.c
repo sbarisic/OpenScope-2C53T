@@ -5,6 +5,7 @@
 #include "ui.h"
 #include "fpga.h"
 #include "signal_gen.h"
+#include "scope_state.h"
 #include "fw_loader.h"
 #include "settings_store.h"
 #include "meter_autoselect.h"
@@ -23,10 +24,61 @@ bool stream_pending(void) { return pending; }
 
 static bool available(void)
 {
-    return fpga.initialized && !fpga.bus_released && !settings_store_pending() &&
+    return !pair_test_active() && fpga.initialized && !fpga.bus_released && !settings_store_pending() &&
            !meter_autoselect_is_running() && !fw_loader_active() && !ui_modal_active && !fpga_holdlog_active() &&
            !siggen_get_config()->output_enabled && !stream_active() &&
            !(current_mode==MODE_SETTINGS && settings_depth);
+}
+
+/* A fixed-duration lease cannot be restarted by a poll. Only enable
+ * the square wave already selected on the handheld. No profile writes.
+ * A local key, loss of CDC or missing pair requests stop the DAC. */
+static volatile bool testing;
+static volatile TickType_t started, contact;
+
+bool pair_test_active(void) { return testing; }
+
+static bool loopback_ready(void)
+{
+    const scope_state_t *ss=scope_state_get();
+    return stream_usb_online() && !pending && current_mode==MODE_OSCILLOSCOPE &&
+           ss && ss->running && ss->ch1.enabled && !ss->ch2.enabled &&
+           fpga.channel_mask==1 && ss->timebase_idx<=4 &&
+           fpga_acq_rate_idx_get()==ss->timebase_idx &&
+           fpga_acq_mode_active()==FPGA_ACQ_PLAIN;
+}
+
+bool pair_test_begin(void)
+{
+    const siggen_config_t *cfg=siggen_get_config();
+    vTaskSuspendAll();
+    bool ok=available() && loopback_ready() && cfg->waveform==SIGGEN_SQUARE &&
+            cfg->frequency_hz>=1000 && cfg->frequency_hz<=25000;
+    if (ok) {
+        started=contact=xTaskGetTickCount();
+        testing=true;
+        siggen_enable(true);
+    }
+    xTaskResumeAll();
+    return ok;
+}
+
+void pair_test_contact(void)
+{
+    if (testing) contact=xTaskGetTickCount();
+}
+
+void pair_test_service(bool cancel)
+{
+    if (!testing) return;
+    vTaskSuspendAll();
+    TickType_t now=xTaskGetTickCount();
+    if (testing && (cancel || !loopback_ready() || ui_modal_active ||
+        now-started>=pdMS_TO_TICKS(5000) || now-contact>=pdMS_TO_TICKS(700))) {
+        siggen_enable(false);
+        testing=false;
+    }
+    xTaskResumeAll();
 }
 
 bool stream_route(const uint8_t *p, unsigned n, uint8_t state[3])

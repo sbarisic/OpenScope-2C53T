@@ -785,6 +785,24 @@ void esp_comm_process(const esp_packet_t *pkt)
         stream_request(pkt->cmd,pkt->payload,pkt->payload_len);
         return;
     }
+    if (pkt->cmd==0x2b) {
+        if (pkt->payload_len!=5 || memcmp(pkt->payload,"GEN1",4) || pkt->payload[4]>1) {
+            esp_comm_send_nak(ESP_ERR_BAD_ARG);
+        } else if (pkt->payload[4] && !pair_test_begin()) {
+            esp_comm_send_nak(ESP_ERR_NOT_READY);
+        } else {
+            if (!pkt->payload[4]) pair_test_service(true);
+            esp_comm_send_response(0x95,pkt->payload+4,1);
+        }
+        return;
+    }
+    if (pair_test_active()) {
+        if (pkt->cmd!=ESP_CMD_CH1_LANES || pkt->payload_len) {
+            esp_comm_send_nak(ESP_ERR_NOT_READY);
+            return;
+        }
+        pair_test_contact();
+    }
     if (pkt->cmd==0x2e) {
         uint8_t state[3];
         if (stream_route(pkt->payload,pkt->payload_len,state))

@@ -1021,6 +1021,10 @@ static void vInputTask(void *pvParameters)
         /* Block until TMR3 ISR confirms a debounced button press */
         if (xQueueReceive(xInputQueue, &pressed, pdMS_TO_TICKS(100)) == pdTRUE) {
 #ifdef CH1_STREAM
+            if (pair_test_active()) {
+                pair_test_service(true);
+                if (pressed!=BTN_POWER) continue;
+            }
             if (stream_active() || stream_pending()) {
                 if (pressed==BTN_OK && stream_active()) stream_exit();
                 else if (pressed==BTN_POWER) input_handle_button(pressed,xDisplayQueue);
@@ -1036,6 +1040,7 @@ static void vInputTask(void *pvParameters)
 
         /* Auto power-off: countdown for the last 30 s, then off. */
 #ifdef CH1_STREAM
+        pair_test_service(false);
         if (!stream_active() && !stream_pending())
 #endif
         input_auto_off_service(xDisplayQueue);
