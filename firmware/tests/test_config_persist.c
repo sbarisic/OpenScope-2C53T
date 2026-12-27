@@ -341,6 +341,10 @@ static const flash_region_backend_t model_backend = {
     .read = model_read, .erase_sector = model_erase, .program = model_program, .ctx = NULL,
 };
 
+static uint8_t test_preset;
+uint8_t scope_strip_preset_get(void) { return test_preset; }
+void scope_strip_preset_set(uint8_t p) { test_preset = p; }
+
 /* The device binding, replaced for the host build. settings_store_init() calls
  * this; on hardware it binds the flash_fs raw SPI2 primitives. */
 flash_region_status_t flash_regions_bind_w25q(void)
@@ -941,6 +945,17 @@ static void test_live_settings_survive_a_power_cycle(void)
     power_cycle();
     settings_store_init();
 
+    device_config_t old;
+    config_init_defaults(&old);
+    CHECK(((uint8_t *)&old)[23]==0 && sizeof old==56,"v3 layout changed");
+    settings_store_apply(&old);
+    CHECK(instrument_options.volume==3 && !instrument_options.calibrated &&
+          instrument_options.effects==255 && test_preset==0,"legacy v3 defaults");
+    old.instrument_options=0xbf;
+    settings_store_apply(&old);
+    CHECK(instrument_options.volume==3 && !instrument_options.calibrated,"invalid extension");
+    instrument_options=(instrument_options_t){0x47,4,true};
+    test_preset=2;
     /* The user changes things. */
     scope_state_t *ss = scope_state_get();
     ss->ch1.vdiv_idx = 8;
@@ -966,6 +981,8 @@ static void test_live_settings_survive_a_power_cycle(void)
     power_cycle();
     settings_store_init();
 
+    CHECK(instrument_options.volume==4 && instrument_options.calibrated &&
+          instrument_options.effects==0x47 && test_preset==2,"instrument options lost");
     ss = scope_state_get();
     CHECK(ss->ch1.vdiv_idx == 8, "vdiv not restored (%u)", ss->ch1.vdiv_idx);
     CHECK(ss->ch2.coupling == COUPLING_AC, "coupling not restored");

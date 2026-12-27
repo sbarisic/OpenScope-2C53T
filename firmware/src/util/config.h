@@ -91,6 +91,9 @@ typedef struct {
     uint8_t  scope_bars_mode;    /* scope_bars_mode_t. Sits in what was a padding byte, so the
                                   * record keeps its size and version; older records, zeroed
                                   * before they were filled, read as 0 = Always. */
+    /* v3 byte 23 was zero padding. Marker 10, volume 0..5, preset 0..3,
+     * calibrated scale bit. Without the marker sound_enabled remains a bool. */
+    uint8_t  instrument_options;
     float    siggen_frequency;
     float    siggen_amplitude;
     float    siggen_offset;
@@ -101,7 +104,7 @@ typedef struct {
     uint8_t  startup_mode;       /* CONFIG_MODE_* */
     /* System */
     uint8_t  auto_shutdown_mins; /* 0=disabled, 5/10/15/30/60 */
-    uint8_t  sound_enabled;
+    uint8_t  sound_enabled; /* per-effect mask for extended v3 */
     /* v3 block */
     uint8_t  theme;              /* theme_id_t */
     uint8_t  scope_ch1_probe;    /* 0=1x, 1=10x */

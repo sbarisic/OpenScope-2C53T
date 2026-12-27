@@ -21,6 +21,12 @@
 #include "auto_off.h"
 
 #include <string.h>
+#include <stddef.h>
+#include "scope_strip.h"
+
+_Static_assert(sizeof(device_config_t)==56 && offsetof(device_config_t,instrument_options)==23 &&
+               offsetof(device_config_t,checksum)==52,"v3 ABI");
+instrument_options_t instrument_options={255,3,false};
 
 /* Trigger level is a pixel offset from the centre of the plot. The UI and the
  * shell keep it within ±100 (scope_state.c, usb_debug.c); 103 was half the
@@ -75,6 +81,9 @@ void settings_store_capture(device_config_t *cfg)
 
     const scope_state_t *ss = scope_state_get();
 
+    cfg->instrument_options = 0x80u | (instrument_options.volume<<3) |
+        (scope_strip_preset_get()<<1) | instrument_options.calibrated;
+    cfg->sound_enabled = instrument_options.effects;
     cfg->scope_ch1_enabled   = ss->ch1.enabled;
     cfg->scope_ch1_vdiv      = ss->ch1.vdiv_idx;
     cfg->scope_ch1_coupling  = (uint8_t)ss->ch1.coupling;
@@ -112,6 +121,13 @@ void settings_store_apply(const device_config_t *cfg)
     if (!cfg) return;
 
     scope_state_t *ss = scope_state_get();
+
+    unsigned opt=cfg->instrument_options, volume=(opt>>3)&7;
+    bool extended=(opt&0xc0)==0x80 && volume<=5;
+    instrument_options.volume=extended ? volume:3;
+    instrument_options.calibrated=extended && (opt&1);
+    instrument_options.effects=extended ? cfg->sound_enabled : (cfg->sound_enabled ? 255:0);
+    scope_strip_preset_set(extended ? (opt>>1)&3 : 0);
 
     ss->ch1.enabled  = cfg->scope_ch1_enabled;
     ss->ch1.vdiv_idx = clamp_idx(cfg->scope_ch1_vdiv, VDIV_COUNT, 3);
@@ -277,6 +293,8 @@ config_load_result_t settings_store_load_and_apply(void)
     g_status.load_result = r;
 
     settings_store_apply(&g_live);
+    /* Normalize legacy padding in RAM only. Do not schedule a migration write. */
+    settings_store_capture(&g_live);
 
     /* Baseline for change detection. On a defaulted boot this is the DEFAULT
      * image, not a flash image — so the first real change writes a record and

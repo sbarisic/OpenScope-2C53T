@@ -61,6 +61,12 @@ typedef struct {
  *
  * Never fails in a way the caller must handle: with no storage, or with an
  * unreadable/corrupt/foreign record, the device comes up on defaults. */
+typedef struct {
+    uint8_t effects, volume;
+    bool calibrated;
+} instrument_options_t;
+extern instrument_options_t instrument_options;
+
 void settings_store_init(void);
 
 /* Load the newest record (or defaults) and apply it. Split out of _init() so

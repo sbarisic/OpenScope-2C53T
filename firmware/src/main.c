@@ -1080,7 +1080,10 @@ static void vInputTask(void *pvParameters)
         pair_test_service(false);
         if (!stream_active() && !stream_pending())
 #endif
-        input_auto_off_service(xDisplayQueue);
+        {
+            (void)settings_store_service(xTaskGetTickCount()*portTICK_PERIOD_MS);
+            input_auto_off_service(xDisplayQueue);
+        }
 
         /* Check in with health monitor */
         health_checkin(health_slot_input);

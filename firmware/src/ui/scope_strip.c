@@ -7,8 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
-/* One byte of static RAM. Not persisted yet (the settings layout is pinned
- * by test_config_persist); the strip starts on Basic after a power cycle. */
+/* Persisted through the v3 settings extension.
+ * An older record defaults to Basic. */
 static uint8_t g_preset = SCOPE_STRIP_BASIC;
 
 uint8_t scope_strip_preset_get(void) { return g_preset; }
