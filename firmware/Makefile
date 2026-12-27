@@ -256,6 +256,11 @@ LDFLAGS += -lc -lm -lnosys
 ######################################################################
 TARGET = firmware
 
+ifeq ($(BACKPORTS),1)
+C_SOURCES += src/drivers/boot_asset.c
+CFLAGS += -DBOOT_ASSETS
+endif
+
 all: $(BUILD_DIR)/$(TARGET).bin
 
 # List of C objects
@@ -1695,3 +1700,14 @@ test-guest-guard: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Werror -DFW_LOADER_HOST_TEST -DGUARDED_GUEST -Isrc/drivers tests/test_guard.c -o $(BUILD_DIR)/test_guard
 	$(BUILD_DIR)/test_guard
 	python3 ../scripts/test_guest_guard.py
+
+ifeq ($(BACKPORTS),1)
+ifneq (,$(wildcard src/ui/splash_image.h))
+$(BUILD_DIR)/status_bar.o: $(BUILD_DIR)/splash_packed.h
+$(BUILD_DIR)/splash_packed.h: src/ui/splash_image.h ../scripts/boot_asset.py | $(BUILD_DIR)
+	python3 ../scripts/boot_asset.py $< $@
+endif
+endif
+.PHONY: test-boot-assets
+test-boot-assets:
+	python3 tests/test_boot_assets.py
