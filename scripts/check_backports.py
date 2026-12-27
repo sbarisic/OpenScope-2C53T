@@ -21,6 +21,7 @@ def main():
     parser.add_argument("--build", type=Path, default=FIRMWARE/"build-backports")
     parser.add_argument("--scope", type=Path, default=ROOT/"fpga/out/scope.fs")
     parser.add_argument("--stream", type=Path, default=ROOT/"fpga/out/streaming.fs")
+    parser.add_argument("--raw", action="store_true")
     args = parser.parse_args()
     for fixture in ((0xb9001,0x20000000), (1,0x20037fe1)):
         try:
@@ -56,6 +57,10 @@ def main():
         for role, name in enumerate((args.scope,args.stream),1):
             wire = read_fs_bits(name)[0]
             encoded = pack(wire,role)
+            if args.raw:
+                if image.count(wire) != 1 or encoded in image:
+                    raise ValueError("Missing or duplicated raw payload")
+                continue
             if image.count(encoded)!=1 or wire in image:
                 raise ValueError("Missing or duplicated FPGA payload")
             (t/"data").write_bytes(encoded)
