@@ -44,6 +44,8 @@ if __name__ == "__main__":
     normal = read_trace(verify("normal", 483))
     verify("transition", 2)  # Keep both transient readings out of the regressions.
     deep = read_trace(verify("deep", 43), deep=True)
+    verify("wake", 1)
+    deep2 = read_trace(verify("deep2", 46), deep=True)
     with (ROOT / "discharge-10runs.csv").open(newline="") as src:
         discharge = [(float(r["midpoint_min_excluding_USB"])/60, int(r["mean_mV"]))
                      for r in csv.DictReader(src)]
@@ -51,3 +53,4 @@ if __name__ == "__main__":
     estimate(normal, discharge, 60)
     # Only two discharge points fall within the settled Deep Charge window.
     estimate(deep, discharge, 3, (3490, 3550))
+    estimate(deep2, discharge, 3, (3490, 3550))

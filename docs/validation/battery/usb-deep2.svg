@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 560" width="1100" height="560">
+<title>Deep Charge battery voltage with USB connected</title>
+<rect width="100%" height="100%" fill="white"/>
+<g font-family="Segoe UI,DejaVu Sans,sans-serif">
+<text x="42" y="37" text-anchor="start" font-size="15" font-weight="700" fill="#007779">FNIRSI  2C53T     /     DEEP CHARGE     /     USB</text>
+<text x="42" y="82" text-anchor="start" font-size="30" font-weight="700" fill="#112f48">Battery voltage in Deep Charge</text>
+<text x="1050" y="76" text-anchor="end" font-size="35" font-weight="700" fill="#007779">3.547 V</text>
+<text x="42" y="119" text-anchor="start" font-size="16" font-weight="400" fill="#506779">27 Dec 2026   23:25:04 – 23:36:22 +0100     ·     46 readings     ·     +11 mV overall</text>
+<text x="1050" y="119" text-anchor="end" font-size="17" font-weight="600" fill="#ae4913">+74.2 mV/h after minute 3</text>
+<line x1="106.0" x2="137.0" y1="157.0" y2="157.0" stroke="#97aeba" stroke-width="3" stroke-dasharray="none"/>
+<text x="147" y="162" text-anchor="start" font-size="15" font-weight="400" fill="#506779">One-second sample</text>
+<line x1="394.0" x2="425.0" y1="157.0" y2="157.0" stroke="#007779" stroke-width="3" stroke-dasharray="none"/>
+<text x="435" y="162" text-anchor="start" font-size="15" font-weight="400" fill="#506779">Filtered voltage</text>
+<line x1="670.0" x2="701.0" y1="157.0" y2="157.0" stroke="#ae4913" stroke-width="3" stroke-dasharray="none"/>
+<text x="711" y="162" text-anchor="start" font-size="15" font-weight="400" fill="#506779">Fitted trend after 3 min</text>
+<rect x="106" y="193" width="248.0" height="261" fill="#f1f5f8"/>
+<line x1="106.0" x2="1040.0" y1="454.0" y2="454.0" stroke="#dae6ee" stroke-width="1" stroke-dasharray="none"/>
+<text x="94" y="459.0" text-anchor="end" font-size="15" font-weight="400" fill="#506779">3.530 V</text>
+<line x1="106.0" x2="1040.0" y1="388.8" y2="388.8" stroke="#dae6ee" stroke-width="1" stroke-dasharray="none"/>
+<text x="94" y="393.75" text-anchor="end" font-size="15" font-weight="400" fill="#506779">3.535 V</text>
+<line x1="106.0" x2="1040.0" y1="323.5" y2="323.5" stroke="#dae6ee" stroke-width="1" stroke-dasharray="none"/>
+<text x="94" y="328.5" text-anchor="end" font-size="15" font-weight="400" fill="#506779">3.540 V</text>
+<line x1="106.0" x2="1040.0" y1="258.2" y2="258.2" stroke="#dae6ee" stroke-width="1" stroke-dasharray="none"/>
+<text x="94" y="263.25" text-anchor="end" font-size="15" font-weight="400" fill="#506779">3.545 V</text>
+<line x1="106.0" x2="1040.0" y1="193.0" y2="193.0" stroke="#dae6ee" stroke-width="1" stroke-dasharray="none"/>
+<text x="94" y="198.0" text-anchor="end" font-size="15" font-weight="400" fill="#506779">3.550 V</text>
+<text x="106.0" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">0</text>
+<text x="188.65486725663715" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">1</text>
+<text x="271.3097345132743" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">2</text>
+<text x="353.9646017699115" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">3</text>
+<text x="436.61946902654864" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">4</text>
+<text x="519.2743362831858" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">5</text>
+<text x="601.929203539823" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">6</text>
+<text x="684.5840707964602" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">7</text>
+<text x="767.2389380530973" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">8</text>
+<text x="849.8938053097345" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">9</text>
+<text x="932.5486725663716" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">10</text>
+<text x="1015.2035398230088" y="479" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">11</text>
+<polyline points="106.0,362.6 126.7,414.9 147.3,362.6 168.0,362.6 188.7,362.6 209.3,362.6 231.4,388.8 252.0,362.6 272.7,349.6 293.4,336.6 314.0,349.6 334.7,388.8 355.3,362.6 376.0,362.6 396.7,362.6 417.3,349.6 438.0,362.6 458.7,362.6 479.3,336.6 500.0,336.6 520.7,349.6 541.3,336.6 562.0,323.5 584.0,349.6 604.7,349.6 625.3,297.4 646.0,323.5 666.7,297.4 687.3,297.4 708.0,323.5 728.7,297.4 749.3,297.4 770.0,310.4 790.7,271.3 811.3,297.4 832.0,297.4 852.6,271.3 873.3,271.3 894.0,271.3 914.6,271.3 935.3,245.2 957.3,232.2 978.0,232.2 998.7,245.2 1019.3,232.2 1040.0,232.2" stroke="#97aeba" stroke-width="1.5" fill="none"/>
+<polyline points="106.0,375.7 126.7,388.8 147.3,375.7 168.0,375.7 188.7,375.7 209.3,375.7 231.4,349.6 252.0,349.6 272.7,349.6 293.4,349.6 314.0,349.6 334.7,362.6 355.3,362.6 376.0,349.6 396.7,362.6 417.3,362.6 438.0,362.6 458.7,349.6 479.3,349.6 500.0,336.6 520.7,336.6 541.3,349.6 562.0,336.6 584.0,336.6 604.7,323.5 625.3,310.4 646.0,310.4 666.7,297.4 687.3,297.4 708.0,297.4 728.7,284.4 749.3,284.4 770.0,297.4 790.7,284.4 811.3,297.4 832.0,284.4 852.6,271.3 873.3,284.4 894.0,271.3 914.6,258.2 935.3,258.2 957.3,245.2 978.0,245.2 998.7,245.2 1019.3,232.2 1040.0,232.2" stroke="#007779" stroke-width="3" fill="none"/>
+<line x1="355.3" x2="1040.0" y1="369.9" y2="236.3" stroke="#ae4913" stroke-width="2.5" stroke-dasharray="8 5"/>
+<text x="550" y="511" text-anchor="middle" font-size="17" font-weight="600" fill="#112f48">Minutes in this segment</text>
+<text x="550" y="542" text-anchor="middle" font-size="15" font-weight="400" fill="#506779">The first three minutes are excluded from the fit. Voltage alone cannot establish net current.</text>
+</g></svg>
