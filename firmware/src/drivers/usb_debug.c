@@ -6722,6 +6722,14 @@ static void cmd_meter_wave_args(const char *args)
     usb_send_str("Usage: meter wave [reset|sampler|path|selector|preacq]\r\n");
 }
 
+static void cmd_battery(void)
+{
+    battery_info_t b = battery_info();
+    usb_debug_printf("tick=%lu raw=%u n=%u spread_mV=%u mV=%u pct=%u usb=%u PC7=%u PC14=%u state=%u low=%u\r\n",
+                     (unsigned long)b.tick, b.raw, b.valid, b.spread, b.mv, b.pct,
+                     b.usb, b.pins & 1, b.pins >> 1, b.state, b.low);
+}
+
 static void cmd_uptime(void)
 {
     extern volatile uint32_t uptime_seconds;
@@ -8863,6 +8871,8 @@ static const shell_cmd_t shell_cmds[] = {
           "version                         Firmware info\r\n"),
     CMD_V("status", cmd_status, SC_EXACT,
           "status                          FPGA & system status\r\n"),
+    CMD_V("battery", cmd_battery, SC_EXACT,
+          "battery                         Battery ADC and charger diagnostics\r\n"),
     CMD_V("usbstat", cmd_usbstat, SC_EXACT,
           "usbstat                         USB CDC health + remote protocol counters (#39)\r\n"),
     CMD_A("usbstat heal", cmd_usbstat_heal, SC_NEEDARGS,

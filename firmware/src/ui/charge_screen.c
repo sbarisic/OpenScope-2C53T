@@ -87,7 +87,7 @@ void charge_screen_run(bool need_release)
     const theme_t *th = theme_get();
 
     /* PC7 / PC14 as inputs with pull-up for the duration, then put back:
-     * nothing else in this firmware configures them, but fpga.c reads PC7
+     * battery_adc_init configures the same pulls later. fpga.c reads PC7
      * for the meter command tail, and that behaviour must not change
      * depending on whether the boot went through this screen. */
     uint32_t saved_l   = GPIOC->cfglr & (0xFu << 28);

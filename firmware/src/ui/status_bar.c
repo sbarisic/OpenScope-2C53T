@@ -180,44 +180,38 @@ void draw_status_bar(void)
                          th->success, th->status_bar_bg, &font_small);
     }
 
-    /* Battery status */
-    {
-        char buf[12];
-        if (battery_is_critical()) {
-            /* Flash LOW warning — alternates red/dark each second */
-            uint16_t color = (uptime_seconds & 1) ? th->warning : th->status_bar_bg;
-            snprintf(buf, sizeof(buf), " LOW");
-            font_draw_string_right(LCD_WIDTH - 4, 2, buf,
-                                   color, th->status_bar_bg, &font_small);
-        } else if (battery_is_charging()) {
-            snprintf(buf, sizeof(buf), " CHG");
-            font_draw_string_right(LCD_WIDTH - 4, 2, buf,
-                                   th->success, th->status_bar_bg, &font_small);
-        } else {
-            uint8_t pct = battery_percent();
-            snprintf(buf, sizeof(buf), "%3d%%", pct);
-            uint16_t bat_color = (pct <= 15) ? th->warning :
-                                 (pct <= 30) ? 0xFE00 : th->success;
-            font_draw_string_right(LCD_WIDTH - 4, 2, buf,
-                                   bat_color, th->status_bar_bg, &font_small);
-        }
-    }
-    draw_gen_sign();        /* after the battery: " LOW" starts 3 px before it */
-
-    /* Auto-shutdown at critical battery — protect the LiPo cell */
+    /* The battery has 33 px alongside the independent GEN badge. */
+    battery_info_t bat = battery_info();
+    uint16_t bg = th->status_bar_bg;
+    uint16_t color = !bat.mv ? th->text_secondary :
+                     bat.pct <= 15 ? th->warning :
+                     bat.pct <= 30 ? th->highlight : th->success;
+    char label[8];
     if (battery_is_critical()) {
-        static uint8_t shutdown_timer = 0;
-        shutdown_timer++;
-        if (shutdown_timer >= 30) {  /* 30 seconds of critical = shutdown */
-            lcd_fill_rect(40, 80, 240, 80, 0x0000);
-            font_draw_string_center(160, 95, "Battery Critical",
-                                    th->warning, 0x0000, &font_large);
-            font_draw_string_center(160, 130, "Shutting down...",
-                                    th->text_secondary, 0x0000, &font_medium);
-            /* Brief delay so user can see the message */
-            for (volatile uint32_t d = 0; d < 100000000; d++);
-            power_off();             /* PC9 LOW, then reset (power.h) */
-        }
+        color = (uptime_seconds & 1) ? th->warning : bg;
+        snprintf(label, sizeof(label), "LOW");
+    } else if (battery_is_charging()) {
+        color = th->success;
+        snprintf(label, sizeof(label), "CHG");
+    } else if (!bat.mv) {
+        snprintf(label, sizeof(label), "--");
+    } else {
+        snprintf(label, sizeof(label), "%u%%", bat.pct);
+    }
+    font_draw_string_box(287, 2, 33, label, color, bg, &font_small, FONT_ALIGN_CENTER);
+    lcd_fill_rect(289, 15, 29, 1, bg);
+    if (bat.pct) lcd_fill_rect(289, 15, (bat.pct * 29 + 50) / 100, 1, color);
+    draw_gen_sign();
+
+    if (battery_shutdown_due()) {
+        lcd_fill_rect(40, 80, 240, 80, 0x0000);
+        font_draw_string_center(160, 95, "Battery Critical",
+                                th->warning, 0x0000, &font_large);
+        font_draw_string_center(160, 130, "Shutting down...",
+                                th->text_secondary, 0x0000, &font_medium);
+        /* Brief delay so user can see the message */
+        for (volatile uint32_t d = 0; d < 100000000; d++);
+        power_off();             /* PC9 LOW, then reset (power.h) */
     }
 }
 

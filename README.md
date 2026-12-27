@@ -17,6 +17,10 @@
 > [!WARNING]
 > **FNIRSI 2C53T only.** Check the exact model and [back up your unit’s factory calibration](docs/install.md#back-up-your-factory-calibration-first) before installing. Keep a recovery image and the [installation and recovery guide](docs/install.md) handy. Treat readings from this experimental build as provisional.
 
+## Battery diagnostics
+
+Open **MENU → Toolset → Battery Diagnostics** for the estimated voltage, charge indicators, ADC spread and one minute of history. USB host detection is separate from charger activity. The percentage uses the factory voltage bands. See [battery monitoring and verification](docs/design/battery.md) for the conversion, limitations and USB command.
+
 ## Choose a capture mode
 
 For a recording you can play back, use **USB Streaming**. For a close look at fast edges, use **Oscilloscope**. The highest sample rate on the display applies to short captures.

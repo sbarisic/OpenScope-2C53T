@@ -1589,6 +1589,11 @@ guest-coldtrace: clean all
 # Experimental, stock-IAP guest only. Generate a separate header so
 # guest-ownfpga-coldtrace retains its original bitstream.
 # Paired targets use separate objects. The normal instrument stays unchanged.
+.PHONY: test-battery
+test-battery: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/drivers tests/test_battery.c -o $(BUILD_DIR)/test_battery
+	$(BUILD_DIR)/test_battery
+
 .PHONY: test-probe
 test-probe: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/dsp tests/test_probe_comp.c src/dsp/probe_comp.c -o $(BUILD_DIR)/test_probe
