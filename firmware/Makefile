@@ -67,6 +67,7 @@ C_SOURCES += src/drivers/buzzer_pwm.c
 C_SOURCES += src/drivers/dfu_boot.c
 C_SOURCES += src/drivers/battery.c
 C_SOURCES += src/drivers/fpga.c
+C_SOURCES += src/drivers/fpga_payload.c
 C_SOURCES += src/drivers/fpga_meter_plan.c
 C_SOURCES += src/drivers/fpga_scanner.c
 C_SOURCES += src/drivers/dac_output.c
@@ -138,6 +139,7 @@ ifneq ($(findstring FFT,$(FEATURES)),)
     C_SOURCES += $(CMSIS_DSP)/Source/BasicMathFunctions/arm_scale_f32.c
     FFT_INCLUDES = -I$(CMSIS_DSP)/Include
     FFT_DEFS += -DUSE_CMSIS_DSP -DARM_MATH_CM4
+    FFT_DEFS += -DARM_DSP_CONFIG_TABLES -DARM_FFT_ALLOW_TABLES -DARM_TABLE_TWIDDLECOEF_RFFT_F32_4096 -DARM_TABLE_TWIDDLECOEF_F32_2048 -DARM_TABLE_BITREVIDX_FLT_2048
   endif
 endif
 
