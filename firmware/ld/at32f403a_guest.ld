@@ -4,7 +4,8 @@
  *
  * Flash layout:
  *   0x08000000 - 0x08003FFF  Bootloader (16KB, not touched by app)
- *   0x08004000 - 0x080FFFFF  Application (1008KB)
+ *   0x08007000 - 0x080FFFFF  Guest link window (996 KiB).
+ *   The CDC installer accepts only the part below 0x080C0000.
  *
  * RAM: 224KB with EOPB0=0xFE
  * Note: 0x20037FF0 is reserved for bootloader magic word
@@ -82,6 +83,13 @@ SECTIONS
     *arm_cfft_radix8_f32.o(.text .text.*)
     *arm_cmplx_mag_f32.o(.text .text.*)
     *arm_scale_f32.o(.text .text.*)
+    /* Keep the queue, codec and endpoint pump in the same fast window
+     * as the acquisition task. Never drag the whole debug shell here. */
+    *stream.o(.text .text.*)
+    *display_runtime.o(.text .text.*)
+    *presenter.o(.text .text.*)
+    *keys.o(.text .text.*)
+    *usb_debug.o(.text.USBFS_L_CAN1_RX0_IRQHandler .text.stream_usb_*)
     *(.text.fast .text.fast.*)
     . = ALIGN(4);
     _efast = .;

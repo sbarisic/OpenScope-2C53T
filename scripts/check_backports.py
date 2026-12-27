@@ -33,9 +33,20 @@ def main():
     sections = [row.split() for row in table.splitlines() if row.strip()[:1].isdigit()]
     high = max(int(r[3],16)+int(r[2],16) for r in sections if r[3].startswith("200"))
     limits(len(image),high)
-    assert int.from_bytes(image[:4],"little")==0x20037fe0
+    symbols = subprocess.check_output(["arm-none-eabi-nm","--defined-only",
+                                       args.build/"firmware.elf"],text=True)
+    addresses = {s[2]: int(s[0],16) for line in symbols.splitlines()
+                 if len(s := line.split()) == 3}
+    for name in ("fpga_warmtest_acq_task","TMR3_GLOBAL_IRQHandler","stream_poll",
+                 "stream_usb_irq","USBFS_L_CAN1_RX0_IRQHandler","display_wait"):
+        if not 0x08007000 <= addresses[name] < 0x08020000:
+            raise ValueError(f"{name} outside fast flash")
+    print("fast flash spare",0x08020000-addresses["_efast"])
+    if len(image)<8 or int.from_bytes(image[:4],"little")!=0x20037fe0:
+        raise ValueError("Invalid initial stack pointer")
     pc = int.from_bytes(image[4:8],"little")
-    assert pc&1 and 0x08007000<pc<0x08007000+len(image)
+    if not pc&1 or not 0x08007000<pc<0x08007000+len(image):
+        raise ValueError("Bad entry point")
     print("image",len(image),"bytes, CDC margin",0xb9000-len(image),
           "RAM margin after linker reservations",0x20037fe0-high)
     with tempfile.TemporaryDirectory() as temp:
@@ -45,10 +56,12 @@ def main():
         for role, name in enumerate((args.scope,args.stream),1):
             wire = read_fs_bits(name)[0]
             encoded = pack(wire,role)
-            assert image.count(encoded)==1 and wire not in image
+            if image.count(encoded)!=1 or wire in image:
+                raise ValueError("Missing or duplicated FPGA payload")
             (t/"data").write_bytes(encoded)
             subprocess.run([t/"check",t/"data",str(role),t/"raw"],check=True)
-            assert (t/"raw").read_bytes()==wire
+            if (t/"raw").read_bytes()!=wire:
+                raise ValueError("FPGA wire mismatch")
             print(name,len(encoded),"bytes, full wire match")
 
 
