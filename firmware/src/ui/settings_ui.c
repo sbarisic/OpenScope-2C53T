@@ -223,6 +223,10 @@ static void draw_settings_osc(void)
 
     draw_menu_item(8, scroll, settings_sub_selected,
                    "Softkeys", scope_bars_mode_name(), th);
+#ifdef GUARDED_GUEST
+    draw_menu_item(9, scroll, settings_sub_selected, "Vertical scale",
+                   ss->true_scale ? "Calibrated" : "Auto-fit", th);
+#endif
 }
 
 /* ═══════════════════════════════════════════════════════════════════

@@ -364,6 +364,7 @@ static uint32_t scope_ui_epoch(const scope_state_t *s)
                             | ((uint32_t)s->ch1.coupling << 8)
                             | ((uint32_t)s->ch1.probe    << 12)
                             | ((uint32_t)s->ch1.bw_limit << 16));
+    h = redraw_epoch_mix(h, s->true_scale);
     h = redraw_epoch_mix(h, (uint32_t)(uint16_t)s->ch1.position);
     h = redraw_epoch_mix(h, (uint32_t)s->ch2.enabled
                             | ((uint32_t)s->ch2.vdiv_idx << 1)

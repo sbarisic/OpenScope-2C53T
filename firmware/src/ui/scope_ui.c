@@ -725,12 +725,17 @@ void scope_popup_overlay_tick(void)
  * Two copies of a transform that are supposed to agree will not stay agreeing.
  * One copy, two callers.
  */
-typedef struct {
-    bool    on;
-    int16_t y_top, y_bot;
-    int     h, span, mn;      /* span and mn in 1/256 counts (dsp/avg_sample.h) */
-    const volatile int8_t *fr; /* the drawn samples' fractions, or NULL */
-} autofit_t;
+#include "scope_vertical.h"
+typedef trace_map_t autofit_t;
+
+static void vertical_key(const autofit_t *a, uint16_t color)
+{
+    if (a->on && a->missing)
+        font_draw_string(6, a->y_top + 3, "Auto: no ref", theme_get()->warning,
+                         theme_get()->background, &font_small);
+    if (a->on && a->span == 65536 && a->origin_y >= a->y_top && a->origin_y < a->y_bot)
+        lcd_fill_rect(0, a->origin_y, 6, 1, color);
+}
 
 /* mask_ch: the channel this band draws (0/1), or -1. When a finished mask
  * covers it, the fit also spans the mask's extent, so the bounds drawn over
@@ -753,29 +758,26 @@ static void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
         if (elo * 256 < mn) mn = elo * 256;
         if (ehi * 256 > mx) mx = ehi * 256;
     }
-    /* Don't zoom pure noise to full band; averaging leaves far less of it. */
-    const int span_min = fr ? 2 * 256 : 8 * 256;
-    int span = mx - mn;
-    if (span < span_min) span = span_min;
-    int h = (int)(y_bot - y_top) - 3;       /* usable height, small margin */
-    if (h < 4) h = 4;
-
-    a->on    = true;
-    a->y_top = y_top;
-    a->y_bot = y_bot;
-    a->h     = h;
-    a->span  = span;
-    a->mn    = mn;
-    a->fr    = fr;
+    *a = trace_map_make(GRATICULE_AUTO, y_top, y_bot, SCOPE_H, mn, mx, fr);
+#ifdef GUARDED_GUEST
+    const scope_state_t *ss = scope_state_get();
+    if (mask_ch < 0 || mask_ch > 1) return;
+    const channel_state_t *c = mask_ch ? &ss->ch2 : &ss->ch1;
+    if (ss->true_scale) {
+        fpga_record_config_t cfg = fpga_record_config();
+        if (cfg.zero[mask_ch] && cfg.range[mask_ch] == c->vdiv_idx &&
+            cfg.probe[mask_ch] == c->probe && cfg.coupling[mask_ch] == c->coupling &&
+            scope_cal_true_scale_ok(mask_ch + 1, c->vdiv_idx)) {
+            *a = trace_map_make(GRATICULE_TRUE, y_top, y_bot, SCOPE_H, mn, mx, fr);
+            trace_map_zero(a, cfg.zero[mask_ch], (int)FPGA_ADC_OFFSET);
+            if (y_bot - y_top < SCOPE_H) trace_map_place_zero(a, mn, mx);
+        } else a->missing = true;
+    }
+    a->origin_y -= c->position;
+#endif
 }
 
-static inline int16_t autofit_y_fine(const autofit_t *a, int v)
-{
-    int yy = (int)(a->y_bot - 2) - ((v - a->mn) * a->h) / a->span;
-    if (yy < a->y_top) yy = a->y_top;
-    if (yy >= a->y_bot) yy = a->y_bot - 1;
-    return (int16_t)yy;
-}
+#define autofit_y_fine trace_y_fine
 
 static inline int16_t autofit_y(const autofit_t *a, uint8_t v)
 {
@@ -876,7 +878,7 @@ static int16_t trigger_marker_y_full(const scope_state_t *ss)
     const bool c1 = ss->ch1.enabled, c2 = ss->ch2.enabled;
     const volatile uint8_t *src = src2 ? b2 : b1;
     uint16_t toff = scope_soft_trigger_offset(ss, src);
-    autofit_t a = { false, 0, 0, 0, 8 * 256, 0, NULL };
+    autofit_t a = {0};
     if (c1 && c2)
         autofit_prep(&a, src + toff, src2 ? (int16_t)(SCOPE_MID_Y + 1) : (int16_t)SCOPE_TOP,
                                      src2 ? (int16_t)SCOPE_BOT : (int16_t)(SCOPE_MID_Y - 1),
@@ -1011,6 +1013,7 @@ static float draw_channel_autofit(const volatile uint8_t *buf, uint16_t color,
         prev_y = y;
     }
 
+    vertical_key(&a, color);
     return autofit_counts_per_pixel(&a);
 }
 
@@ -1304,8 +1307,13 @@ void draw_demo_waveform(uint32_t frame)
          * always autofits (its grid has no volts meaning to honour). Default
          * ss->true_scale == false keeps every build on autofit unless toggled
          * from the shell. */
+#ifdef GUARDED_GUEST
+        /* Both scales share the marker, mask and cursor transform. */
+        const bool fx1 = false, fx2 = false;
+#else
         bool fx1 = ss->true_scale && scope_cal_true_scale_ok(1u, ss->ch1.vdiv_idx);
         bool fx2 = ss->true_scale && scope_cal_true_scale_ok(2u, ss->ch2.vdiv_idx);
+#endif
 
         /* Whatever transform each band ends up drawn with is recorded for the
          * cursor readout — see vband_note(). */
@@ -2377,14 +2385,12 @@ void draw_scope_live_frame(void)
      * top, so matching its geometry means matching its y_bot, not its visible
      * extent.
      *
-     * The channel position offset is deliberately NOT applied. The full path
-     * ignores it, and against an autoscaled trace it has no meaning — keeping
-     * it here is what let the two paths disagree in the first place. */
+     * Full and incremental updates share autofit_prep. */
     const bool en1 = ss->ch1.enabled;
     const bool en2 = ss->ch2.enabled;
 
-    autofit_t a1 = { false, 0, 0, 0, 8 * 256, 0, NULL };
-    autofit_t a2 = { false, 0, 0, 0, 8 * 256, 0, NULL };
+    autofit_t a1 = {0};
+    autofit_t a2 = {0};
     if (en1 && en2) {
         autofit_prep(&a1, b1, SCOPE_TOP, SCOPE_MID_Y - 1, 0);
         autofit_prep(&a2, b2, SCOPE_MID_Y + 1, SCOPE_BOT, 1);
@@ -2513,6 +2519,8 @@ void draw_scope_live_frame(void)
         }
     }
 
+    vertical_key(&a1, th->ch1);
+    vertical_key(&a2, th->ch2);
     /* ⚠ Measurement badges are NOT refreshed here — REVERTED 2026-08-14.
      * DO NOT REINSTATE WITHOUT READING THIS.
      *
@@ -3015,6 +3023,11 @@ void draw_split_screen(uint32_t frame)
      * height — one screen column is still one sample. */
     const volatile uint8_t *b1 = fpga_get_ch1_buf();
     bool trace_live = fpga_data_ready() && b1 != NULL;
+#ifdef GUARDED_GUEST
+    autofit_t band = {0};
+    if (trace_live)
+        autofit_prep(&band, b1 + SCOPE_RECORD_HEAD_SKIP, scope_top, scope_bot, 0);
+#endif
 
     static const int8_t sin_lut[64] = {
          0, 10, 19, 29, 38, 47, 56, 63, 71, 77, 83, 88, 92, 96, 98, 99,
@@ -3042,8 +3055,12 @@ void draw_split_screen(uint32_t frame)
         if (trace_live) {
             /* Start past sample 0 (scope_record.h), like the trace. */
             if (x + SCOPE_RECORD_HEAD_SKIP < FPGA_ADC_BUF_SIZE)
+#ifdef GUARDED_GUEST
+                wy = trace_y_fine(&band, avg_fine(b1 + SCOPE_RECORD_HEAD_SKIP, band.fr, x));
+#else
                 wy = (int16_t)scope_mid -
                      (int16_t)(((int16_t)b1[x + SCOPE_RECORD_HEAD_SKIP] - 128) * band_h / 256);
+#endif
         } else if (SCOPE_DEMO_REACHABLE) {
             uint8_t idx = (uint8_t)((x * 4 + frame) & 0x3F);
             wy = (int16_t)(scope_mid - (sin_lut[idx] * 25 / 100));
@@ -3057,6 +3074,9 @@ void draw_split_screen(uint32_t frame)
         lcd_blit_rect(x, scope_top, 1, col_h, fft_col);
     }
 
+#ifdef GUARDED_GUEST
+    vertical_key(&band, COLOR_CH1);
+#endif
     uint16_t divider_y = SCOPE_TOP + SCOPE_H / 2;
     lcd_fill_rect(0, divider_y, LCD_WIDTH, 1, COLOR_GRID_CENTER);
 

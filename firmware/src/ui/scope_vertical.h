@@ -14,7 +14,7 @@ typedef enum {
 } scope_graticule_t;
 
 typedef struct {
-    bool on;
+    bool on, missing;
     int16_t y_top, y_bot;
     int origin_y, origin_q8;
     int h, span;

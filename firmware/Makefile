@@ -1758,3 +1758,8 @@ test-readout: | $(BUILD_DIR)
 test-scope-zero: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Werror -Isrc/drivers -Isrc/ui tests/test_scope_zero.c -o $(BUILD_DIR)/test_zero
 	$(BUILD_DIR)/test_zero
+
+.PHONY: test-scope-vertical
+test-scope-vertical: | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/drivers -Isrc/ui tests/test_scope_vertical.c -o $(BUILD_DIR)/test_scope_vertical
+	$(BUILD_DIR)/test_scope_vertical

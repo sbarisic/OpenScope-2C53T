@@ -128,7 +128,11 @@ extern volatile bool          persist_enabled;
 #else
 #define SETTINGS_ITEM_COUNT     12
 #endif
+#ifdef GUARDED_GUEST
+#define SETTINGS_OSC_ITEM_COUNT 10
+#else
 #define SETTINGS_OSC_ITEM_COUNT 9
+#endif
 #define SETTINGS_ABOUT_LINES    5
 #define METER_SUBMODE_COUNT     11
 /* Meter views (softkey UI, 2026-10-06), cycled by the View softkey (PRM):

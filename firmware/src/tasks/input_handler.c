@@ -109,6 +109,12 @@ static void osc_settings_adjust(int dir)
     case 7: /* Trigger Edge */
         ss->trigger.edge = (trigger_edge_t)((ss->trigger.edge + TRIG_EDGE_COUNT + dir) % TRIG_EDGE_COUNT);
         break;
+#ifdef GUARDED_GUEST
+    case 9:
+        ss->true_scale = !ss->true_scale;
+        instrument_options.calibrated = ss->true_scale;
+        break;
+#endif
     case 8: /* Softkeys: Always / Auto-hide / Off (scope_layout.h) */
         scope_bars_mode_set((scope_bars_mode_t)((scope_bars_mode_get() + SCOPE_BARS_MODE_COUNT + dir)
                                                 % SCOPE_BARS_MODE_COUNT));
@@ -199,6 +205,9 @@ void input_handle_settings_ok(void)
         case 5: ss->ch2.bw_limit = false; break;
         case 6: scope_cycle_trigger_mode(ss); break;
         case 7: scope_cycle_trigger_edge(ss); break;
+#ifdef GUARDED_GUEST
+        case 9:
+#endif
         case 8: osc_settings_adjust(1); break;
         default: break;
         }

@@ -126,6 +126,7 @@ void settings_store_apply(const device_config_t *cfg)
     bool extended=(opt&0xc0)==0x80 && volume<=5;
     instrument_options.volume=extended ? volume:3;
     instrument_options.calibrated=extended && (opt&1);
+    ss->true_scale=instrument_options.calibrated;
     instrument_options.effects=extended ? cfg->sound_enabled : (cfg->sound_enabled ? 255:0);
     scope_strip_preset_set(extended ? (opt>>1)&3 : 0);
 
