@@ -1,12 +1,12 @@
 # OpenScope for the FNIRSI 2C53T
 
+**Capture both scope channels, log meter readings, stream CH1 or listen to broadcast FM on a PC.** This is the experimental `continuous-streaming` branch of [David Clawson’s OpenScope](https://github.com/DavidClawson/OpenScope-2C53T). The firmware runs on the original hardware with the case closed.
+
 > **Meter safety.** [Automatic voltage checks](docs/design/live_voltage_interlock.md) default to Off. Turning them on enables validation mode and blocks the nine non-voltage functions pending reference measurements. Current and capacitance still require confirmation on the handheld when checks are off.
 
 [Resident OpenScope and SDR](docs/design/resident.md) is an experimental two-application build with separate FPGA packages. Switching applications restarts the scope without reflashing it. Follow the resident installation and update instructions for that layout. The legacy guest instructions below are for instruments without the resident pair.
 
-**Capture both scope channels, log meter readings, stream CH1 or listen to broadcast FM on a PC.** This is the experimental `continuous-streaming` branch of [David Clawson’s OpenScope](https://github.com/DavidClawson/OpenScope-2C53T). The firmware runs on the original hardware with the case closed.
-
-[Build and install](#getting-started) · [Windows monitor](#record-and-listen-on-windows) · [Meter audio](#meter-audio) · [FM radio and sample](#broadcast-fm-on-windows) · [SDR guide](docs/design/sdr.md) · [Button manual](docs/button_manual.md) · [Bench results](docs/design/ch1_streaming.md#dual-image-bench-results)
+[Build and install](#getting-started) · [Windows monitor](#record-and-listen-on-windows) · [Handheld controls](#on-the-handheld) · [Battery](#battery-diagnostics) · [Meter audio](#meter-audio) · [FM radio and sample](#broadcast-fm-on-windows) · [SDR guide](docs/design/sdr.md) · [Button manual](docs/button_manual.md) · [Bench results](docs/design/ch1_streaming.md#dual-image-bench-results)
 
 | Two channels | Spectrum | Audible resistance |
 |---|---|---|
@@ -16,12 +16,6 @@
 
 > [!WARNING]
 > **FNIRSI 2C53T only.** Check the exact model and [back up your unit’s factory calibration](docs/install.md#back-up-your-factory-calibration-first) before installing. Keep a recovery image and the [installation and recovery guide](docs/install.md) handy. Treat readings from this experimental build as provisional.
-
-## Battery diagnostics
-
-Open **MENU → Toolset → Battery Diagnostics** for voltage, charger status and a live 60-second graph. Press **SELECT** to change power profiles or **RIGHT** to set a full-charge reference. The gauge uses a provisional discharge curve. After at least ten minutes on battery, a steady decline allows the instrument to estimate runtime.
-
-The USB command `battery history` retrieves up to 60 one-minute averages from RAM. Reconnect without restarting. See the [discharge measurements and graphs](docs/validation/battery/README.md) and [how the gauge works](docs/design/battery.md).
 
 ## Choose a capture mode
 
@@ -90,26 +84,70 @@ A 2C53T in Bjelovar picked up FM with a passive 10 m cable on CH1. The sample is
 
 ## On the handheld
 
-| MENU · choose an instrument | CH1 / CH2 · acquisition | SELECT · measurements |
+Press **MENU** to choose a mode, move with the arrows and press **OK** to open it. Inside a submenu, tap **MENU** to go back one level or hold it for half a second to jump to the mode picker.
+
+| Select mode | Toolset | Power off |
 |---|---|---|
-| ![Mode picker with Oscilloscope, Multimeter, Signal Generator, CAN Monitor, USB Streaming and Settings](docs/screenshots/readme-modes.png) | ![Channel menu with Normal, Peak Detect and Averaging](docs/screenshots/readme-acquire.png) | ![Measure menu with the Levels readout highlighted](docs/screenshots/readme-readout.png) |
+| ![Eight modes on the resident build with Toolset highlighted](docs/screenshots/readme-modes.png) | ![Toolset with CH1 Probe, CH2 Probe and Battery Diagnostics](docs/screenshots/readme-toolset.png) | ![Power off prompt with Cancel selected and a four-second hold option](docs/screenshots/readme-power.png) |
 
-*Mode picker captured over USB from a 2C53T. Scope menus shown with simulator inputs.*
+*The mode picker and Toolset were captured on the 2C53T over USB. The shutdown prompt is from the firmware simulator.*
 
+In both OpenScope and SDR, tapping **POWER** opens the prompt with **Cancel** selected. Press **RIGHT → OK** to shut down, or **MENU** to return. To shut down without selecting **OK**, hold **POWER** continuously for **4 seconds**.
+
+| CH1 / CH2 · acquisition | SELECT · measurements | Toolset · probe compensation |
+|---|---|---|
+| ![Channel menu with Normal, Peak Detect and Averaging](docs/screenshots/readme-acquire.png) | ![Measure menu with the Levels readout highlighted](docs/screenshots/readme-readout.png) | ![CH1 probe compensation showing +0.93% edge error on a 1 kHz square wave](docs/screenshots/probe-compensation.png) |
+
+*The first two screens use simulator inputs. The third shows a 10× probe connected to the handheld’s GEN output.*
+
+- **[Probe compensation](docs/button_manual.md#toolset-and-probe-compensation)** — In Toolset, choose **CH1 Probe** or **CH2 Probe**. Adjust the probe trimmer towards **0.00%** edge error. Positive values indicate overshoot and negative values indicate rounding. The tool leaves factory calibration unchanged.
 - **Oscilloscope** — Choose **Levels** for DC measurements or **Counter** for independent CH1 edge counting. The trigger level is shown in volts. Use **PRM** for FFT, Split, Waterfall and X-Y. [Display settings](docs/design/display_refresh.md) cover persistence, envelopes and the Performance and Quality profiles.
 - **[Signal generator](docs/button_manual.md#signal-generator-mode)** — SELECT cycles waveforms. OK toggles the GEN output. On resident builds, MOVE opens the [programmable generator](docs/programmable_generator.md) for custom points, bursts, sequences and saved presets.
 - **[Passive CAN monitor](docs/design/can_monitor.md)** — Switch between live IDs and rolling history, filter frames and inspect bytes in hex, decimal or binary. The dedicated resident FPGA design passed isolated Classical CAN tests from 10 kbit/s to 1 Mbit/s. The SWCAN preset adds high-voltage wake detection and a GMLAN ID breakdown. SWCAN and CAN FD have passed simulation and still need physical bus testing.
-- **[Multimeter](docs/button_manual.md#multimeter-mode)** — MOVE opens the function picker. PRM opens Big, Graph, Stats, Limits, Fuse and Audio. Fuse is available in DC voltage. Fast continuity follows the meter chip’s dedicated contact signal and counts brief interruptions.
+- **[Multimeter](docs/button_manual.md#multimeter-mode)** — Press **MOVE**, **LEFT** or **RIGHT** on the main meter screen to open the function picker. Choose an icon and press **OK** to apply it. **PRM** opens Big, Graph, Stats, Limits, Fuse and Audio. Fuse is available in DC voltage. Fast continuity follows the meter chip’s dedicated contact signal and counts brief interruptions.
+
+## Battery diagnostics
+
+On the resident build, open **MENU → Toolset → Battery Diagnostics**. The graph shows the last **60 seconds**. Press **SELECT** to cycle through power profiles. Leaving the tool restores Normal.
+
+| On USB | Estimated time remaining | Reset charged |
+|---|---|---|
+| ![Battery Diagnostics on USB showing 3.744 V, 59% and Charging](docs/validation/battery/curve-verified.png) | ![Simulated runtime estimate of 3 hours 5 minutes at 3.940 V](docs/screenshots/readme-runtime.png) | ![Reset charged menu with Set current voltage to 100% highlighted](docs/screenshots/readme-charged.png) |
+
+*The first and last screens are device captures. The middle screen illustrates the runtime display in the simulator.*
+
+| Profile | Backlight | Scope acquisition |
+|---|---|---|
+| Normal | Full brightness | Unchanged |
+| Eco | 20% duty | Paused |
+| Deep charge | 10% duty, then dark after 10 seconds | Paused |
+
+Tap **SELECT** once to wake the dark display in Deep charge. The charger status and USB host indicator are separate. A charging indication alone cannot tell you whether the battery is gaining charge under load.
+
+- **Time remaining** — After at least ten minutes on battery, **Run** estimates how long the remaining capacity will last at the recent consumption rate. The gauge uses a provisional nonlinear discharge curve. **Unsteady** means the voltage trend is too flat or noisy. Connecting USB or changing profiles resets the live estimate.
+- **Full-charge reference** — When the battery is full and the reading has settled, press **RIGHT** or open **Settings → Reset charged**. Choose **Set current voltage to 100%** and confirm with **OK**. A higher reading later can take the gauge above 100%. **Restore default scale** clears the saved reference. This setting only changes the gauge.
+- **Research log** — Reconnect USB without restarting and send `battery history` to read up to **60 one-minute averages** from RAM. The log survives USB reconnection. Restarting or switching applications clears it.
+
+<details>
+<summary>Discharge measurements from three runs in Normal</summary>
+
+The earlier 30-second logger recorded [97 averages](docs/validation/battery/curve-3runs.csv) over **48 minutes 30 seconds** on battery. The estimated voltage fell from **4.020 V to 3.895 V**. The initial drop slowed after about ten minutes. These runs cover only the upper part of the curve, so total runtime remains a projection.
+
+![Three discharge runs with USB intervals excluded, showing the initial steep drop and slower decline](docs/validation/battery/battery-discharge-three-runs.png)
+
+See the [bench results and limitations](docs/validation/battery/README.md) and [how the gauge estimates capacity and consumption](docs/design/battery.md#capacity-and-consumption).
+
+</details>
 
 ## Meter audio
 
-Choose **MOVE → DC Voltage, AC Voltage or Resistance → OK**, then **PRM → Audio → OK**. Press **SELECT** to edit options, **TRIGGER** to reset the peak and **OK** to hold the reading and mute monitoring.
+Press **MOVE**, select **DC Volts**, **AC Volts** or **Resistance** and confirm with **OK**. Then choose **PRM → Audio → OK**. Press **SELECT** to edit options, **TRIGGER** to reset the peak and **OK** to hold the reading and mute monitoring.
 
 | Choose a function | Choose Audio | Set the pitch span and alarms |
 |---|---|---|
-| ![Meter function picker with Resistance selected](docs/screenshots/readme-function.png) | ![View picker with Audio selected and Fuse disabled for resistance](docs/screenshots/readme-views.png) | ![Audio options with logarithmic pitch and independent low and high alarm settings](docs/screenshots/readme-options.png) |
+| ![Meter function picker with DC Volts active and Resistance highlighted](docs/screenshots/readme-function.png) | ![View picker with Audio highlighted and Fuse disabled for resistance](docs/screenshots/readme-views.png) | ![Audio options with logarithmic pitch and independent low and high alarm settings](docs/screenshots/readme-options.png) |
 
-*These three screens came from the connected 2C53T over USB.*
+*Firmware simulator captures. The highlight shows the next choice. The active function or view stays marked until you press OK.*
 
 - **Voltage** rises in pitch with magnitude. Choose a 2, 5, 12 or 24 V span. Negative DC produces a pulsing tone. Positive DC and AC produce steady tones. Pitch is silent within ±5 mV.
 - **Resistance** uses a higher pitch for lower readings. Choose a logarithmic scale or a fixed span from 10 Ω to 1 MΩ. Open probes are silent. A valid reading above the pitch span produces one warning.
@@ -127,9 +165,9 @@ The [audio controller](firmware/src/drivers/audio_service.c) gives continuity pr
 
 <a id="first-time-hardware-setup"></a>
 
-For **FM, AM, Band Scan and [Clock](docs/design/sdr.md#reading-the-clock) (ALS162 and HGA22)**, use the [resident build and installation guide](docs/design/resident.md). FM needs both the wideband SDR FPGA image and the matching Radio application.
+For **Toolset, the programmable generator, FM, AM, Band Scan and [Clock](docs/design/sdr.md#reading-the-clock) (ALS162 and HGA22)**, use the [resident build and installation guide](docs/design/resident.md). FM needs both the wideband SDR FPGA image and the matching Radio application.
 
-For **OpenScope without SDR**, build **`guest-stream`** from this branch. The [upstream releases](https://github.com/DavidClawson/OpenScope-2C53T/releases) have different feature sets. Use a Linux x86-64 checkout with LF line endings for the firmware and FPGA build.
+For **streaming without the resident features**, build **`guest-stream`** from this branch. The [upstream releases](https://github.com/DavidClawson/OpenScope-2C53T/releases) have different feature sets. Use a Linux x86-64 checkout with LF line endings for the firmware and FPGA build.
 
 1. Install the [ARM toolchain and firmware libraries](docs/building.md#prerequisites) and [FPGA prerequisites](fpga/README.md#build). From the repository root, build both FPGA images and the application.
 
