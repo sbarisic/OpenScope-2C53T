@@ -93,6 +93,7 @@ env:
   MCP_SDK: 2.4.0
   PYSERIAL: '3.5'
   NUMPY: 2.5.5
+  UNICORN: 2.1.4
 
 jobs:
   gate:
@@ -179,6 +180,9 @@ jobs:
           sudo apt-get install -y cmake build-essential libboost-all-dev libeigen3-dev python3-dev
           bash fpga/setup.sh
           bash fpga/build.sh
+          bash fpga/build.sh --can
+          python3 firmware/tests/test_boot_assets.py fpga/out/can.fs
+          make -C firmware BUILD_DIR=build-memory-tests can-rtl-check
           echo "REQUIRE_STREAM=1" >> "$GITHUB_ENV"
 
       - name: Gate
@@ -200,7 +204,18 @@ jobs:
           else
             echo "::notice::guest-stream unverified on this run. Dispatch Gate to synthesize both FPGA images."
           fi
-          make -C firmware BUILD_DIR=build-memory-tests test-keys test-shmem-layout test-trig-edge test-stream test-stream-slots test-fuse test-font test-can-listen test-fft-live test-measure-refresh test-presenter test-spectrum-history
+          make -C firmware BUILD_DIR=build-memory-tests test-keys test-shmem-layout test-trig-edge test-stream test-stream-slots test-fuse test-font test-font-trim test-can-listen test-fft-live test-fft-compact test-measure-refresh test-presenter test-spectrum-history
+
+      - name: Replay CAN and compare linked resident FFT on Cortex-M4
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python3 -m pip install --quiet "unicorn==${UNICORN}"
+          make -C firmware guest-instrument RESIDENT=1 DISPLAY_PIPELINE=1 CAN_LISTEN=1
+          ref=firmware/build-gate-stream/firmware.elf
+          candidate=firmware/build-resident/firmware.elf
+          python3 scripts/compare_display_fft.py "$ref" "$candidate"
+          python3 scripts/compare_measurements.py "$ref" "$candidate"
+          python3 scripts/compare_can_rtl.py "$candidate" firmware/build-memory-tests
 
       - name: Collect images and SHA256SUMS
         if: ${{ !cancelled() }}

@@ -68,6 +68,13 @@ void fft_restore_after_can(void) { shared_mem_acquire(SHMEM_OWNER_FFT); }
 void cl_ui_reset(void) {}
 unsigned cl_analog_start(cm_session *s) { assert(s); return err; }
 void cl_analog_stop(void) { stops++; }
+#ifdef CAN_IMAGE
+#include "resident.h"
+static unsigned mode,parked;
+unsigned rs_request(void) { return mode; }
+void rs_park(void) { parked++; }
+void rs_reset(unsigned request) { mode=request; }
+#endif
 #include "../src/drivers/can_listen.c"
 
 static unsigned wait_body(unsigned ticks_to_wait)
@@ -99,6 +106,15 @@ int main(void)
 {
     static cm_session trace;
     uint8_t packet[8]={0,0xc3,0x31,0xd3};
+#ifdef CAN_IMAGE
+    for (unsigned i=0;i<65545;i++) {
+        packet[4]=i;
+        packet[5]=i>>8;
+        bank_header(&trace,packet,i*78643u);
+        assert((packet[4]|(packet[5]<<8))==(uint16_t)i);
+    }
+    assert(!trace.masked_tag && !trace.repaired);
+#else
     for (unsigned masked=0;masked<=1;masked++) {
         cm_start(&trace);
         for (unsigned i=0;i<65545;i++) {
@@ -113,6 +129,7 @@ int main(void)
     packet[4]=9; /* Could be 13 after four missing banks. */
     bank_header(&trace,packet,65549u*78643u);
     assert(!packet[3] && !trace.wire_valid);
+#endif
     dma.src_sel0=0xabc; dma.src_sel1=0x34;
     uint8_t target[512];
     complete_body=true;
@@ -130,6 +147,23 @@ int main(void)
     updating=true; cl_enter(); assert(!cl_active()); updating=false;
     shared_mem_acquire(SHMEM_OWNER_FFT);
     cl_enter(); cl_poll();
+#ifdef CAN_IMAGE
+    assert(mode==RS_CAN && parked==1 && !transfer && !cl_session);
+    cl_poll();
+    assert(cl_state==CL_ENTER && !transfer);
+    ticks=750;
+    cl_poll();
+    assert(cl_state==CL_RUN && transfer);
+    /* A cold SPI byte may displace the very first preamble. */
+    complete(0);
+    uint8_t shifted[]={0,0,0xc3,0x31,0xd3};
+    memcpy(cl_session->packets[rd],shifted,sizeof shifted);
+    cl_poll();
+    assert(cl_state==CL_STOPPED && stops==1 && !transfer);
+    assert(cl_session->primed_again && !cl_session->rx.ticks);
+    stops=0;
+    cl_poll();
+#endif
     assert(cl_state==CL_RUN && transfer==1 && !shared_mem_acquire(SHMEM_OWNER_DISPLAY));
     shared_mem_release();
     assert(shared_mem_owner()==SHMEM_OWNER_CAN);
@@ -154,6 +188,14 @@ int main(void)
     complete(31); cl_poll();
     assert(cl_copy_bank(bank) && bank[4]==31 && cl_session->bad_run==0);
     assert(cl_session->headers[0][3]==0xd3 && cl_session->header_count==32);
+#ifdef CAN_IMAGE
+    assert(!cl_session->masked_tag && !cl_session->repaired && cl_session->packed==29);
+    port.idt=0; cl_ready_irq(); port.idt=1;
+    complete(32);
+    memcpy(cl_session->packets[rd],shifted,sizeof shifted);
+    cl_poll();
+    assert(cl_state==CL_RUN && cl_session->rejected==2 && !stops);
+#endif
     port.idt=0; cl_ready_irq();
     assert(transfer);
     cl_request(false,false); cl_poll();
@@ -173,6 +215,10 @@ int main(void)
     err=CL_IMAGE; cl_request(true,false); cl_poll();
     assert(cl_state==CL_FAULT && cl_error==CL_IMAGE && !ready);
     cl_request(false,true); cl_poll();
+#ifdef CAN_IMAGE
+    assert(mode==RS_CAN_RETURN && parked==2 && !transfer);
+    cl_poll();
+#endif
     assert(!cl_active() && !cl_session && fft_is_initialized());
     puts("CAN driver: DMA queue, discard, pause, recovery, timeout and ownership OK");
 }

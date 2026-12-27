@@ -259,6 +259,7 @@ LDSCRIPT = ld/at32f403a_app.ld
 
 LDFLAGS  = $(MCU)
 LDFLAGS += $(NANO_SPECS)
+CAN_LISTEN ?= 1
 ifeq ($(RESIDENT),1)
 ifeq (,$(filter guest-sdr guest-instrument,$(MAKECMDGOALS)))
 $(error RESIDENT requires guest-instrument or guest-sdr)
@@ -266,6 +267,25 @@ endif
 comma := ,
 override BUILD_DIR := $(if $(filter guest-sdr,$(MAKECMDGOALS)),build-radio,build-resident)
 CFLAGS += -DRESIDENT
+ifneq (,$(filter guest-instrument,$(MAKECMDGOALS)))
+C_SOURCES += src/drivers/boot_asset.c
+CFLAGS += -I$(BUILD_DIR) -DBOOT_ASSETS
+$(BUILD_DIR)/font.o: Makefile
+$(BUILD_DIR)/font.o: CFLAGS += -DFONT_CROP
+$(addprefix $(BUILD_DIR)/,font_small.o font_medium.o font_large.o): $(BUILD_DIR)/%.o: $(BUILD_DIR)/trimmed_%.c Makefile
+	$(CC) -c $(CFLAGS) $< -o $@
+$(BUILD_DIR)/fft.o: CFLAGS += -DFFT_COMPACT
+$(BUILD_DIR)/fft.o: src/dsp/fft_compact.h $(BUILD_DIR)/fft_quarter.h
+ifneq (,$(wildcard src/ui/splash_image.h))
+$(BUILD_DIR)/status_bar.o: $(BUILD_DIR)/splash_packed.h
+$(BUILD_DIR)/splash_packed.h: src/ui/splash_image.h ../scripts/boot_asset.py | $(BUILD_DIR)
+	python3 ../scripts/boot_asset.py $< $@
+endif
+ifeq ($(CAN_LISTEN),1)
+CFLAGS += -DCAN_IMAGE
+$(BUILD_DIR)/fpga.o: src/drivers/can_payload.h
+endif
+endif
 LDFLAGS += $(if $(filter guest-sdr,$(MAKECMDGOALS)),-Wl$(comma)--defsym=_radio=1) -Tld/resident.ld
 endif
 LDFLAGS += -T$(LDSCRIPT)
@@ -307,6 +327,13 @@ endif
 # Re-select on incremental links even when switching to an older header.
 .PHONY: select-fpga-payload
 $(BUILD_DIR)/fpga_payload.o: select-fpga-payload
+$(BUILD_DIR)/trimmed_font_%.c: src/fonts/font_%.c ../scripts/trim_font.py | $(BUILD_DIR)
+	python3 ../scripts/trim_font.py $< $@
+
+$(BUILD_DIR)/utah_teapot.o: CFLAGS += -I$(BUILD_DIR)
+$(BUILD_DIR)/utah_teapot.o: $(BUILD_DIR)/teapot_packed.h
+$(BUILD_DIR)/teapot_packed.h: src/ui/teapot_mesh.inc ../scripts/pack_teapot.py | $(BUILD_DIR)
+	python3 ../scripts/pack_teapot.py $< $@
 $(BUILD_DIR)/fpga.o $(BUILD_DIR)/usb_debug.o: src/drivers/fpga_payload.h
 $(BUILD_DIR)/usb_debug.o: src/drivers/can_console.h
 $(BUILD_DIR)/can_listen.o $(BUILD_DIR)/can_monitor.o $(BUILD_DIR)/can_ui.o \
@@ -690,13 +717,37 @@ test-stream-slots: | $(BUILD_DIR)
 # completion that lands mid-write.
 .PHONY: test-stream
 .PHONY: test-can-listen
-test-can-listen: | $(BUILD_DIR)
-	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/decode tests/test_can_monitor.c src/decode/can_monitor.c src/decode/can_rx.c -o $(BUILD_DIR)/test_can_monitor
+.PHONY: test-fft-compact
+$(BUILD_DIR)/fft_quarter.h: ../scripts/fft_quarter.py | $(BUILD_DIR)
+	python3 $< $@
+
+test-fft-compact: $(BUILD_DIR)/fft_quarter.h
+	$(HOST_CC) -std=c11 -O2 -fno-strict-aliasing -D__GNUC_PYTHON__ -ICMSIS-DSP/Include -Isrc/dsp -I$(BUILD_DIR) \
+	    -DARM_DSP_CONFIG_TABLES -DARM_FFT_ALLOW_TABLES -DARM_TABLE_TWIDDLECOEF_RFFT_F32_4096 \
+	    -DARM_TABLE_TWIDDLECOEF_F32_2048 -DARM_TABLE_BITREVIDX_FLT_2048 tests/test_fft_compact.c \
+	    $(addprefix CMSIS-DSP/Source/TransformFunctions/,arm_cfft_f32.c arm_cfft_init_f32.c arm_cfft_radix8_f32.c arm_rfft_fast_f32.c arm_rfft_fast_init_f32.c) \
+	    CMSIS-DSP/Source/CommonTables/arm_common_tables.c CMSIS-DSP/Source/CommonTables/arm_const_structs.c -lm -o $(BUILD_DIR)/test_fft_compact
+	$(BUILD_DIR)/test_fft_compact
+
+.PHONY: can-rtl-check
+CAN_SIM_BIN ?= ../fpga/.toolchain/oss-cad-suite/bin
+$(BUILD_DIR)/test_can_monitor: tests/test_can_monitor.c tests/test_can_reference.c src/decode/can_monitor.c src/decode/can_rx.c src/decode/can_monitor.h src/decode/can_rx.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/decode tests/test_can_monitor.c tests/test_can_reference.c src/decode/can_monitor.c src/decode/can_rx.c -o $(BUILD_DIR)/test_can_monitor
+
+can-rtl-check: $(BUILD_DIR)/test_can_monitor
+	$(CAN_SIM_BIN)/iverilog -g2012 -DSIM_BEHAV -s tb_can -o $(BUILD_DIR)/can.vvp ../fpga/tb/tb_can.v ../fpga/rtl/can_top.v
+	$< tests/fixtures/can_wire.txt --wave $(BUILD_DIR)/can.wave
+	$(CAN_SIM_BIN)/vvp -n $(BUILD_DIR)/can.vvp +wire=$(BUILD_DIR)/can.wave +spi=$(BUILD_DIR)/can.spi
+	$< tests/fixtures/can_wire.txt --spi $(BUILD_DIR)/can.spi
+
+test-can-listen: $(BUILD_DIR)/test_can_monitor
 	$(BUILD_DIR)/test_can_monitor tests/fixtures/can_wire.txt $(CAN_LOG)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCAN_LISTEN -Isrc/decode -Isrc/drivers -Isrc/ui -Isrc/fonts tests/test_can_ui.c src/ui/theme.c src/decode/can_monitor.c src/decode/can_rx.c -o $(BUILD_DIR)/test_can_ui
 	$(BUILD_DIR)/test_can_ui
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCAN_LISTEN -Isrc/drivers -Isrc/decode -Isrc/dsp tests/test_can_port.c src/dsp/shared_mem.c src/decode/can_monitor.c src/decode/can_rx.c -o $(BUILD_DIR)/test_can_port
 	$(BUILD_DIR)/test_can_port
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCAN_LISTEN -DCAN_IMAGE -Isrc/drivers -Isrc/decode -Isrc/dsp tests/test_can_port.c src/dsp/shared_mem.c src/decode/can_monitor.c src/decode/can_rx.c -o $(BUILD_DIR)/test_can_image
+	$(BUILD_DIR)/test_can_image
 
 test-stream: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/drivers tests/stream_vectors.c -o $(BUILD_DIR)/stream_vectors
@@ -870,6 +921,20 @@ $(BUILD_DIR)/test_font: tests/test_font.c src/fonts/font.c src/fonts/font.h src/
 		src/fonts/font_small.c src/fonts/font_medium.c src/fonts/font_large.c \
 		src/fonts/font_xlarge.c src/fonts/font_huge.c src/fonts/font_unit.c -o $@
 
+TRIM_SIZES := small medium large
+ORIG_FONTS := $(addprefix $(BUILD_DIR)/original_,$(addsuffix .o,$(TRIM_SIZES)))
+TRIM_FONTS := $(addprefix $(BUILD_DIR)/trimmed_font_,$(addsuffix .c,$(TRIM_SIZES)))
+
+$(BUILD_DIR)/original_%.o: src/fonts/font_%.c src/fonts/font.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Dfont_$*=original_$* -c $< -o $@
+
+.PHONY: test-font-trim
+test-font-trim: $(TRIM_FONTS) $(ORIG_FONTS)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -DFONT_CROP -Isrc/fonts -Isrc/drivers \
+		tests/test_font.c src/fonts/font.c src/fonts/font_xlarge.c src/fonts/font_huge.c \
+		src/fonts/font_unit.c $^ -o $(BUILD_DIR)/test_font_trim
+	$(BUILD_DIR)/test_font_trim
+
 test-font: $(BUILD_DIR)/test_font
 	$<
 
@@ -882,10 +947,12 @@ $(BUILD_DIR)/test_lcd_shadow: tests/test_lcd_shadow.c src/drivers/lcd.c src/driv
 
 .PHONY: test-presenter
 .PHONY: test-keys
-test-keys: | $(BUILD_DIR)
-	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/tasks -Isrc/ui -Isrc/dsp tests/test_keys.c \
+test-keys: $(BUILD_DIR)/teapot_packed.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD_DIR) -Isrc/tasks -Isrc/ui -Isrc/dsp tests/test_keys.c \
 	    src/tasks/keys.c src/ui/pulse_flight.c src/ui/utah_teapot.c src/dsp/shared_mem.c -lm -o $(BUILD_DIR)/test_keys
 	$(BUILD_DIR)/test_keys
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD_DIR) -Isrc/ui tests/test_teapot.c -lm -o $(BUILD_DIR)/test_teapot
+	$(BUILD_DIR)/test_teapot
 
 test-presenter: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/ui tests/test_presenter.c src/ui/presenter.c -o $(BUILD_DIR)/test_presenter
@@ -1507,7 +1574,6 @@ stream-header:
 	python3 ../scripts/fs2header.py ../fpga/out/scope.fs src/drivers/fpga_bitstream_stream.h --name openscope-instrument
 	python3 ../scripts/fs2header.py ../fpga/out/streaming.fs src/drivers/fpga_bitstream_bitmap.h --name openscope-stream --symbol fpga_bitmap_bytes --size-macro FPGA_BITMAP_SIZE
 
-CAN_LISTEN ?= 1
 DISPLAY_PIPELINE ?= 1
 guest-stream: CFLAGS += $(if $(filter 1,$(DISPLAY_PIPELINE)),-DMETER_LOG) -DSTREAM_BITMAP -DSCOPE_BODY_DMA $(if $(filter 1,$(DISPLAY_PIPELINE)),-DDISPLAY_PIPELINE) $(if $(filter 1,$(CAN_LISTEN)),-DCAN_LISTEN) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_stream.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM=1
 ifeq ($(METER_ORDER_TEST),1)

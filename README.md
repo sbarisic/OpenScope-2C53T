@@ -15,7 +15,7 @@
 *Firmware simulator captures. The first two screens show the same 10 kHz signal in the time and frequency domains.*
 
 > [!WARNING]
-> **FNIRSI 2C53T only.** Check the exact model and [back up your unit’s factory calibration](docs/install.md#back-up-your-factory-calibration-first) before installing. Keep a recovery image. Treat readings from this experimental build as provisional.
+> **FNIRSI 2C53T only.** Check the exact model and [back up your unit’s factory calibration](docs/install.md#back-up-your-factory-calibration-first) before installing. Keep a recovery image and the [installation and recovery guide](docs/install.md) handy. Treat readings from this experimental build as provisional.
 
 ## Choose a capture mode
 
@@ -92,7 +92,7 @@ A 2C53T in Bjelovar picked up FM with a passive 10 m cable on CH1. The sample is
 
 - **Oscilloscope** — Choose **Levels** for DC measurements or **Counter** for independent CH1 edge counting. The trigger level is shown in volts. Use **PRM** for FFT, Split, Waterfall and X-Y. [Display settings](docs/design/display_refresh.md) cover persistence, envelopes and the Performance and Quality profiles.
 - **[Signal generator](docs/button_manual.md#signal-generator-mode)** — SELECT cycles waveforms. OK toggles the GEN output.
-- **[Passive CAN monitor](docs/design/can_monitor.md)** — Switch between live IDs and rolling history, filter frames and inspect bytes in hex, decimal or binary. Classical CAN and CAN FD decoding still need validation against a reference bus.
+- **[Passive CAN monitor](docs/design/can_monitor.md)** — Switch between live IDs and rolling history, filter frames and inspect bytes in hex, decimal or binary. The dedicated resident FPGA design passed isolated Classical CAN tests from 10 kbit/s to 1 Mbit/s. CAN FD still needs a physical reference bus.
 - **[Multimeter](docs/button_manual.md#multimeter-mode)** — MOVE opens the function picker. PRM opens Big, Graph, Stats, Limits, Fuse and Audio. Fuse is available in DC voltage. Fast continuity follows the meter chip’s dedicated contact signal and counts brief interruptions.
 
 ## Meter audio
@@ -148,7 +148,7 @@ For **OpenScope without SDR**, build **`guest-stream`** from this branch. The [u
 
 <a id="hardware"></a>
 
-The AT32F403A runs at 240 MHz with 224 KiB of SRAM. The instrument FPGA design handles triggered capture and measurements. USB Streaming loads a second design for continuous sampling and lossless compression. The resident build adds a third design for radio reception. It keeps both MCU applications and all three FPGA packages in internal flash, so switching applications only requires a restart.
+The AT32F403A runs at 240 MHz with 224 KiB of SRAM. The instrument FPGA design handles triggered capture and measurements. USB Streaming loads a second design for continuous sampling and lossless compression. Resident OpenScope also includes a compressed CAN design, and the Radio application uses a dedicated SDR design. Both applications and all four FPGA designs fit in internal flash. Switching designs restarts the scope without reflashing it.
 
 - [Streaming design, USB protocol and measurements](docs/design/ch1_streaming.md)
 - [Radio FPGA and receiver](docs/design/sdr.md) · [FM demodulator](firmware/src/sdr/fm.c) · [Windows FM player](scripts/fm_radio.py)

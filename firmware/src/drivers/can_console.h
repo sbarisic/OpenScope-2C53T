@@ -23,12 +23,37 @@ static void can_hex(const uint8_t *bytes, unsigned n)
 
 static void cmd_can(const char *args)
 {
+    if (!strcmp(args,"reset")) {
+        usb_send_str(cl_queue_key(CL_KEY_RESET) ? "CAN resetting\r\n":"CAN unavailable\r\n");
+        return;
+    }
     if (!strcmp(args,"exit")) {
         usb_send_str(cl_queue_key(CL_KEY_EXIT) ? "CAN leaving\r\n":"CAN unavailable\r\n");
         return;
     }
     if (!strcmp(args,"bank")) {
         if (!cl_copy_bank(shell_bus_scratch)) { usb_send_str("CAN no bank\r\n"); return; }
+#ifdef CAN_IMAGE
+        /* Preserve the original packed bank interface for diagnostics. */
+        uint8_t *p=shell_bus_scratch;
+        if (p[6]&2) {
+            _Static_assert(sizeof shell_bus_scratch>=1032,"CAN bank scratch");
+            unsigned n=p[7]+((p[6]&4u)<<6),pos=0;
+            memcpy(p+520,p+8,n);
+            memset(p+8,0,512);
+            for (unsigned i=0;i<n;i++) {
+                unsigned v=p[520+i],end=pos+1+(v&127);
+                if (end>4096) break;
+                while (pos<end) {
+                    if (v&128) p[8+pos/8]|=0x80u>>(pos%8);
+                    pos++;
+                }
+            }
+            if (pos!=4096) { usb_send_str("CAN bad bank\r\n"); return; }
+            p[6]&=1;
+            p[7]=0;
+        }
+#endif
         usb_send_str("CAN bank ");
         can_hex(shell_bus_scratch,520);
         return;
@@ -46,7 +71,7 @@ static void cmd_can(const char *args)
         }
     } else if (*args && strcmp(args,"status") && strcmp(args,"headers")) {
 usage:
-        usb_send_str("can status|live N|history N|bank|headers|exit\r\n");
+        usb_send_str("can status|live N|history N|bank|headers|reset|exit\r\n");
         return;
     }
 
@@ -87,6 +112,7 @@ usage:
     }
     cm_config c=s->config;
     unsigned low=s->low, high=s->high, range=s->range, raw=s->raw;
+    unsigned encoded=s->encoded, packed=s->packed, prime=s->primed_again;
     unsigned total=s->total, rows=s->rows, retained=s->retained, fd=s->fd;
     unsigned queue=s->high_water, spi=s->spi_cycles, decode=s->worst_cycles;
     unsigned discard=s->discarded, clipped=s->rx.clipped;
@@ -106,6 +132,6 @@ usage:
                      (unsigned long)errors[CR_CRC],(unsigned long)errors[CR_STUFF],
                      (unsigned long)errors[CR_FORM],(unsigned long)errors[CR_GAP],
                      missing,discard,queue,spi,decode,tag);
-    usb_debug_printf("rejected=%u masked=%u repaired=%u\r\n",rejected,masked,repaired);
+    usb_debug_printf("rejected=%u masked=%u repaired=%u encoded=%u packed=%u prime=%u\r\n",rejected,masked,repaired,encoded,packed,prime);
 }
 #endif

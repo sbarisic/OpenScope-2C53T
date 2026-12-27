@@ -2,6 +2,8 @@
 
 OpenScope and Radio each have their own vector table, program and RAM layout. The instrument, streaming and SDR FPGA designs each occupy one internal flash region. Normal switching resets the processor and loads the requested design into volatile FPGA memory. It does not install firmware or change a cache.
 
+With CAN Monitor enabled, a fourth design is embedded in **scope.rs2**. It uses two independent raw DEFLATE streams and the shared scratch pool at boot. Entering and leaving CAN uses one-shot reset requests and reloads the volatile FPGA. The five-component installer layout stays unchanged. Update **scope** to replace the CAN design. Updating **instrument** alone changes the oscilloscope design. See [CAN build and validation](can_monitor.md#reproduce-the-offline-checks).
+
 Use **MENU → SDR → OK**, release, then confirm with OK. Return with **Radio → OpenScope** and a second OK. The display goes dark during reset. A normal power-on starts OpenScope and respects its startup screen preference. A one-use SRAM request plus its complement can select Radio on a software reset. The lower application checks the receiver and its FPGA before transferring control. A new boot cannot preserve the receiver clock.
 
 The [receiver guide](sdr.md) describes the screens. The [meter interlock](live_voltage_interlock.md) is off by default. Local current and capacitance confirmations remain mandatory. Enabling experimental voltage checks inhibits entry into protected functions until qualification. This build has no independent reference validation.
@@ -12,15 +14,15 @@ All sizes include the 128-byte component header. End addresses are exclusive. Th
 
 | File | Start | End | Capacity | Tested build | Free |
 | --- | --- | --- | ---: | ---: | ---: |
-| scope.rs2 | 0x08007000 | 0x08087000 | 524288 | 508908 | 15380 |
+| scope.rs2 | 0x08007000 | 0x08087000 | 524288 | 461128 | 63160 |
 | instrument.rs2 | 0x08087000 | 0x080A3800 | 116736 | 115766 | 970 |
 | streaming.rs2 | 0x080A3800 | 0x080C0000 | 116736 | 115766 | 970 |
-| radio.rs2 | 0x080C0000 | 0x080E3000 | 143360 | 135680 | 7680 |
+| radio.rs2 | 0x080C0000 | 0x080E3000 | 143360 | 140900 | 2460 |
 | sdr.rs2 | 0x080E3000 | 0x080FF800 | 116736 | 115766 | 970 |
 
-The first 28 KiB and last 2 KiB remain outside the installer. Preserve the factory updater, unit-specific calibration, option bytes and settings. The resident links need 224 KiB SRAM. The link audits found 5160 and 4544 bytes free below the handoff after reserved allocations, respectively. Neither number measures runtime stack use. The receiver runs in upper flash with wait states. Its capture, DSP and drawing loops are copied into RAM at startup.
+The first 28 KiB and last 2 KiB remain outside the installer. Preserve the factory updater, unit-specific calibration, option bytes and settings. The resident links need 224 KiB SRAM. The [OpenScope link audit](firmware_memory.md) found 4,520 bytes free below the handoff after reservations. This does not measure runtime stack use. The receiver runs in upper flash with wait states. Its capture, DSP and drawing loops are copied into RAM at startup.
 
-Each FPGA package contains the original 115638 wire bytes exactly once. Offline 1 KiB LZ4 blocks measured 60435, 57717 and 47145 bytes including headers. DEFLATE with a 2 KiB window measured 40091, 37919 and 29258. Those are storage experiments, excluding target decoder and workspace. Neither codec has qualified configuration timing. The fixed regions already fit raw payloads and reject other codecs. A smaller package would reclaim no application pages without a new layout.
+Each of the three separately installable FPGA packages contains the original 115638 wire bytes exactly once. Offline 1 KiB LZ4 blocks measured 60435, 57717 and 47145 bytes including headers. DEFLATE with a 2 KiB window measured 40091, 37919 and 29258. Those are storage experiments, excluding target decoder and workspace. Neither codec has qualified configuration timing. The fixed regions already fit raw payloads and reject other codecs. A smaller package would reclaim no application pages without a new layout.
 
 ## Build and validate
 

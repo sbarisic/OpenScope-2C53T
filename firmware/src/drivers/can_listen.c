@@ -7,6 +7,9 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "stream.h"
+#ifdef CAN_IMAGE
+#include "resident.h"
+#endif
 #include "fw_loader.h"
 #include "persistence.h"
 #endif
@@ -176,6 +179,10 @@ static void bank_header(cm_session *s, uint8_t *p, uint32_t now)
         s->wire_valid=false;
         return;
     }
+#ifdef CAN_IMAGE
+    /* v2 carries the complete counter. Never infer a missing tag. */
+    (void)now;
+#else
     uint16_t tag=p[4]|((uint16_t)p[5]<<8);
     uint32_t elapsed=now-s->last_cycle;
     s->last_cycle=now;
@@ -205,6 +212,7 @@ static void bank_header(cm_session *s, uint8_t *p, uint32_t now)
     }
     s->wire_tag=tag;
     s->wire_valid=true;
+#endif
 }
 
 void DMA1_Channel1_IRQHandler(void)
@@ -263,8 +271,22 @@ static void fault(unsigned code)
  * boundary. Never touch a bank still owned by DMA, including while stopping. */
 void cl_poll(void)
 {
+#ifdef CAN_IMAGE
+    if (wanted!=CL_LEAVE && rs_request()!=RS_CAN) {
+        rs_park();
+        rs_reset(RS_CAN);
+        return;
+    }
+#endif
     if (wanted==CL_LEAVE) {
         stop();
+#ifdef CAN_IMAGE
+        if (rs_request()==RS_CAN) {
+            rs_park();
+            rs_reset(RS_CAN_RETURN);
+            return;
+        }
+#endif
         cl_state=CL_LEAVE;
         if (cl_session) {
             shared_mem_release_can();
@@ -279,6 +301,15 @@ void cl_poll(void)
         return;
     }
     if (cl_state==CL_ENTER) {
+#ifdef CAN_IMAGE
+        /* Match the cold-start splash interval. On this board an early
+         * conversion can latch CLIP before the analog path has settled.
+         * Resume and session resets do not pass through CL_ENTER. */
+        if (xTaskGetTickCount()<pdMS_TO_TICKS(750)) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+            return;
+        }
+#endif
         reader=xTaskGetCurrentTaskHandle();
         restore_fft=shared_mem_owner()==SHMEM_OWNER_FFT && fft_is_initialized();
         restore_persist=persist_is_initialized();
@@ -325,12 +356,30 @@ void cl_poll(void)
     }
     __DMB();
     uint32_t begin=DWT->CYCCNT;
+#ifdef CAN_IMAGE
+    /* On the first DMA after reset a pending SPI byte has occasionally
+     * shifted the entire preamble by one. Re-arm once before publishing
+     * any sample. Never splice a partial bank or forgive a mid-run gap. */
+    const uint8_t *p=s->packets[rd];
+    if (!s->encoded && !s->packed && !s->rejected && !s->primed_again &&
+        p[1]!=0xc3 && p[2]==0xc3 && p[3]==0x31 && p[4]==0xd3) {
+        stop();
+        s->primed_again=1;
+        cl_state=CL_STOPPED;
+        vTaskDelay(pdMS_TO_TICKS(20));
+        return;
+    }
+#endif
     /* A rejected header breaks the decoder epoch. Discard its payload,
      * then require a fresh frame start. Persistent faults still stop DMA. */
     if (!cr_bank(&s->rx,s->packets[rd])) {
         s->rejected++;
         if (++s->bad_run>=3) { fault(CL_DMA); return; }
-    } else s->bad_run=0;
+    } else {
+        s->bad_run=0;
+        if (s->packets[rd][6]&2) s->encoded++;
+        else s->packed++;
+    }
     uint32_t elapsed=DWT->CYCCNT-begin;
     if (elapsed>s->worst_cycles) s->worst_cycles=elapsed;
     __DMB();

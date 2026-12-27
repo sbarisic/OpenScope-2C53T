@@ -642,6 +642,9 @@ static void test_waveform_args(void)
     reset(); esp_comm_set_waveform_provider(wave_provider);
     route(buf, frame(buf, ESP_CMD_GET_WAVEFORM, two, 2), 0);
     CHECK(only_nak(ESP_ERR_BAD_LENGTH), "two payload bytes: BAD_LENGTH");
+    reset(); esp_comm_set_waveform_provider(wave_provider);
+    route(buf, frame(buf, ESP_CMD_CH1_LANES, two, 1), 0);
+    CHECK(only_nak(ESP_ERR_BAD_LENGTH) && wave_calls == 0, "CH1_LANES takes no mask");
 }
 
 static void test_waveform_all_or_nothing(void)

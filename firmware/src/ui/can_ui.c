@@ -38,8 +38,10 @@ static struct {
     uint16_t colors[ROWS];
 } u;
 
+static bool reset_pending;
 void cl_ui_reset(void)
 {
+    reset_pending=false;
     memset(&u,0,sizeof u);
     take=put=0;
 }
@@ -49,14 +51,14 @@ void cl_ui_invalidate(void)
     memset(u.valid,0,sizeof u.valid);
 }
 
-volatile bool cl_display_hold;
+volatile bool cl_display_hold, cl_display_busy;
 
 /* Both the input task and the CDC console can enqueue keys. Publish one
  * key at a time and never retain a key for another instrument. */
 bool cl_queue_key(unsigned k)
 {
     taskENTER_CRITICAL();
-    if (cl_state==CL_OFF || cl_state==CL_ENTER || cl_state==CL_LEAVE || u.exiting) {
+    if (cl_state==CL_OFF || cl_state==CL_ENTER || cl_state==CL_LEAVE || cl_state==CL_CLEAR || reset_pending || u.exiting) {
         taskEXIT_CRITICAL();
         return false;
     }
@@ -481,11 +483,8 @@ static void stats(cm_session *s)
     line(14,2,0,"Left/Right timing   AUTO back   OK stop");
 }
 
-void cl_draw(void)
+static void draw_frame(void)
 {
-    /* Keep the same LCD shadow through both passes of screen dumpbin.
-     * The acquisition task continues to own and drain the DMA ring. */
-    if (cl_display_hold) return;
     if (u.exiting) {
 #ifndef CAN_UI_TEST
         static TickType_t deadline;
@@ -503,6 +502,17 @@ void cl_draw(void)
         if (cl_state==CL_FAULT) cl_request(false,true);
         return;
     }
+    if (reset_pending) {
+        if (cl_state!=CL_STOPPED && cl_state!=CL_FAULT) return;
+        /* DMA is stopped. Keep the session invisible to the higher
+         * priority shell and input tasks until the clear is complete. */
+        cl_state=CL_CLEAR;
+        cl_ui_reset();
+        cm_start(s);
+        cl_state=CL_STOPPED;
+        cl_request(true,false);
+        return;
+    }
     if (u.restart && (cl_state==CL_STOPPED || cl_state==CL_FAULT)) {
         s->config=u.draft;
         u.restart=false;
@@ -511,6 +521,11 @@ void cl_draw(void)
     while (take!=put) {
         unsigned key=keys[take];
         take=(take+1)&15;
+        if (key==CL_KEY_RESET) {
+            reset_pending=true;
+            cl_request(false,false);
+            return;
+        }
         if (key==CL_KEY_EXIT) {
             u.exiting=true;
             cl_request(false,true);
@@ -535,5 +550,16 @@ void cl_draw(void)
     case STATS: stats(s); break;
     default: filter_view(s); break;
     }
+}
+
+void cl_draw(void)
+{
+    taskENTER_CRITICAL();
+    if (cl_display_hold) { taskEXIT_CRITICAL(); return; }
+    cl_display_busy=true;
+    taskEXIT_CRITICAL();
+    draw_frame();
+    __DMB();
+    cl_display_busy=false;
 }
 #endif

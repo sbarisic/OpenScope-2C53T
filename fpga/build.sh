@@ -10,7 +10,7 @@ STOCK=out/stock.fs
 [ -x "$NP" ] && [ -x "$B/yosys" ] || { echo "run ./setup.sh first"; exit 1; }
 export PYTHONHASHSEED=0      # same inputs, same bitstream
 mkdir -p out
-if [[ ${1:-} != --sdr ]]; then
+if [[ ${1:-} != --sdr && ${1:-} != --can ]]; then
 rm -f out/streaming.fs
 if [[ ${1:-} != --stream-only ]]; then rm -f out/scope.fs out/packed.fs; fi
 fi
@@ -26,7 +26,7 @@ sim() {   # name, vvp argument, iverilog arguments
     "$B/iverilog" -g2012 -DSIM_BEHAV "$@" -o "out/$n.vvp" tb/tb_cap3_top.v tb/sim_rpll.v rtl/cap3_top.v \
         && "$B/vvp" -n "out/$n.vvp" $a > "out/$n.log" && grep -q '^PASS' "out/$n.log"
 }
-if [[ ${1:-} != --sdr ]]; then
+if [[ ${1:-} != --sdr && ${1:-} != --can ]]; then
 "$B/iverilog" -g2012 -s tb_counter -o out/counter.vvp tb/tb_counter.v rtl/cap3_top.v
 "$B/vvp" -n out/counter.vvp > out/counter.log
 grep -q '^PASS counter' out/counter.log
@@ -40,12 +40,16 @@ build_image() {
 local dir=$1 defines=$2 seed=$3 top=${4:-cap3_top}
 local extra=""
 if [[ $top == sdr_top ]]; then extra=-nodsp; fi
+# The tiny CAN metadata RAM lost tag bit 4 on the bench. Keep both
+# headers in flops and the two payload planes in dual-port block RAM.
+if [[ $top == can_top ]]; then extra=-nolutram; fi
 mkdir -p "$dir"
 # -noalu: the carry-chain build simulates correctly but answers SPI with a
 # constant on the real chip. Cause unknown; see README.md, "Open questions".
 # -nowidelut: without it the mapper spends hundreds of LUTs feeding wide muxes:
 # 1824 LUTs against 1099 when measured on 2026-12-18, and slower.
 "$B/yosys" -q -p "read_verilog $defines rtl/$top.v; synth_gowin $extra -top $top -noalu -nowidelut -json $dir/synth.json"
+if [[ $top == can_top ]]; then "$PY" tools/place_can.py "$dir/synth.json"; fi
 NEXTPNR_GOWIN_NO_SEGMENTS=1 NEXTPNR_GOWIN_PLL_SPINES="TRPLL0CLK1:SPINE18,SPINE26;TRPLL0CLK2:SPINE21,SPINE29" \
 "$NP" --device GW1N-UV1P5QN48XFC7/I6 --vopt family=GW1N-2 --vopt sspi_as_gpio --vopt cst=cap3.cst --sdc clocks.sdc --seed "$seed" --timing-allow-fail --detailed-timing-report \
     --json $dir/synth.json --write $dir/pnr.json --report $dir/report.json > $dir/pnr.log 2>&1 || { tail -20 $dir/pnr.log; exit 1; }
@@ -56,6 +60,15 @@ GOWIN_PACK_STOCK_TIES=$STOCK GOWIN_PACK_STOCK_CFG=1 "$PY" -m apycula.gowin_pack 
 "$PY" tools/stock_pll.py verify "$STOCK" $dir/packed.fs
 }
 
+if [[ ${1:-} == --can ]]; then
+    rm -f out/can.fs
+    "$B/iverilog" -g2012 -DSIM_BEHAV -s tb_can -o out/can.vvp tb/tb_can.v rtl/can_top.v
+    "$B/vvp" -n out/can.vvp >out/can.log || { cat out/can.log; exit 1; }
+    grep -q '^PASS can' out/can.log
+    build_image out/can "" "${CAN_SEED:-3}" can_top
+    "$PY" tools/stockshape.py out/can/packed.fs out/can.fs
+    exit
+fi
 if [[ ${1:-} == --sdr ]]; then
     rm -f out/sdr.fs
     "$B/iverilog" -g2012 -DSIM_BEHAV -s tb_sdr -o out/sdr.vvp tb/tb_sdr.v rtl/sdr_top.v

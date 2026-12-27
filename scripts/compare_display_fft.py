@@ -5,6 +5,7 @@ Requires Python unicorn and arm-none-eabi-nm. Supply the reference and candidate
 """
 import argparse
 import math
+import random
 from pathlib import Path
 import struct
 import subprocess
@@ -59,6 +60,19 @@ class Engine:
         return [result[12:], *buffers]
 
 
+def test_inputs():
+    for n, f, g in [(1023, 0, 0), (1023, 10000, 0), (1023, 31123, 32002),
+                    (1023, 31123, 62246), (4096, 62500, 210000)]:
+        yield (n, f, g), [round(16000*math.sin(2*math.pi*i*f/1250000)
+                                + 8000*math.sin(2*math.pi*i*g/1250000)) for i in range(n)]
+    rng = random.Random(511)
+    for n in (1, 8, 1023, 2048, 4095, 4096):
+        yield (n, "noise"), [rng.randint(-32768, 32767) for _ in range(n)]
+        yield (n, "rails"), [32767, -32768] * (n//2) + [32767] * (n%2)
+        yield (n, "impulse"), [0] * (n-1) + [32767]
+        yield (n, "silence"), [0] * n
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
@@ -69,13 +83,10 @@ def main():
     for window in range(5):
         ref.init(window)
         new.init(window)
-        for n, f, g in [(1023, 0, 0), (1023, 10000, 0), (1023, 31123, 32002),
-                        (1023, 31123, 62246), (4096, 62500, 210000)]:
-            samples = [round(16000*math.sin(2*math.pi*i*f/1250000)
-                             + 8000*math.sin(2*math.pi*i*g/1250000)) for i in range(n)]
+        for label, samples in test_inputs():
             a, b = ref.process(samples), new.process(samples)
             for x, y, field in zip(a, b, ("peaks and metadata", "live", "average", "hold")):
-                assert x == y, (window, n, f, g, field, "first byte",
+                assert x == y, (window, label, field, "first byte",
                                 next(k for k in range(len(x)) if x[k] != y[k]))
             cases += 1
     print(f"PASS {cases} ARM CMSIS comparisons, 2048 bins, average, hold and peak metadata")

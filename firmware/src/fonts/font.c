@@ -48,8 +48,15 @@ typedef struct {
 
 static glyph_cursor glyph_begin(const font_t *f, unsigned i)
 {
-    return (glyph_cursor){ f->data+f->offsets[i], 0, 0,
-                           i>=f->aa_count ? MONO : f->rle ? RUNS : PAIRS };
+    const uint8_t *start=f->data+f->offsets[i];
+    if (i>=f->aa_count) return (glyph_cursor){start,0,0,MONO};
+#ifdef FONT_CROP
+    /* For packed pairs the two counters mean blank rows before the ink
+     * and number of stored rows. An empty glyph has no stored rows. */
+    if (f->rle==FONT_TRIMMED)
+        return (glyph_cursor){start+2,start[0],start[1],PAIRS};
+#endif
+    return (glyph_cursor){start,0,f->height,f->rle ? RUNS : PAIRS};
 }
 
 /* Read every packed byte only once. The flash beyond 0x08020000 has a
@@ -57,6 +64,15 @@ static glyph_cursor glyph_begin(const font_t *f, unsigned i)
 static void glyph_row(glyph_cursor *g, unsigned width, const uint16_t *palette, uint16_t *out)
 {
     if (g->format==PAIRS) {
+#ifdef FONT_CROP
+        if (g->remaining || !g->alpha) {
+            if (g->remaining) g->remaining--;
+            uint16_t pixel=palette ? palette[0] : 0;
+            while (width--) *out++=pixel;
+            return;
+        }
+        g->alpha--;
+#endif
         while (width>=2) {
             unsigned pair=*g->next++;
             *out++=palette ? palette[pair>>4] : pair>>4;
@@ -148,12 +164,19 @@ void font_column_alpha(const char *str, uint16_t dx, const font_t *font, uint8_t
         unsigned width=font->widths[i], col=dx-gx;
         if (col<width) {
             glyph_cursor g=glyph_begin(font,i);
+            if (g.format==PAIRS) {
+                unsigned stride=(width+1)/2;
+                for (unsigned r=0;r<g.alpha;r++) {
+                    unsigned pair=g.next[r*stride+col/2];
+                    unsigned a=(col&1) ? pair&15 : pair>>4;
+                    if (a>alpha[g.remaining+r]) alpha[g.remaining+r]=a;
+                }
+                gx+=font->advances[i];
+                continue;
+            }
             for (unsigned r=0;r<font->height;r++) {
                 unsigned a;
-                if (g.format==PAIRS) {
-                    unsigned pair=g.next[r*((width+1)/2)+col/2];
-                    a=(col&1) ? pair&15 : pair>>4;
-                } else if (g.format==MONO) {
+                if (g.format==MONO) {
                     a=(g.next[r*((width+7)/8)+col/8]&(128u>>(col&7))) ? 15 : 0;
                 } else {
                     glyph_row(&g,width,NULL,font_band);

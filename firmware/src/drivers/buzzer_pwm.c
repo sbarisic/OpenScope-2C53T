@@ -24,7 +24,9 @@
 
 static volatile unsigned remaining;
 static volatile uint32_t samples, late, cycles;
+#ifndef EMULATOR_BUILD
 static uint32_t tone_div;
+#endif
 static uint32_t s_hz;
 static uint32_t s_duty;
 static uint8_t  s_ready;

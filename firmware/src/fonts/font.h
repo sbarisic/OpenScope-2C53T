@@ -13,6 +13,9 @@
 
 #include <stdint.h>
 
+/* Packed 4-bit pixels with a two-byte top margin and ink height. */
+#define FONT_TRIMMED 2
+
 /* Font descriptor */
 typedef struct {
     uint8_t         height;      /* Glyph height in pixels (constant for all glyphs) */
@@ -27,7 +30,7 @@ typedef struct {
     /* First aa_count glyphs have 4-bit coverage. Any remaining glyphs
      * are 1-bit (legacy font sources and emulator language pages). */
     uint8_t aa_count;
-    uint8_t rle;  /* high nibble = run minus one, low nibble = coverage */
+    uint8_t rle;  /* 0 pairs, 1 runs of 1..16 pixels, 2 trimmed pairs */
 } font_t;
 
 extern const uint8_t font_ascii_map[95]; /* printable ASCII, in order */

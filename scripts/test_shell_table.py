@@ -6,7 +6,7 @@ The table replaced a ~110-entry if/strcmp dispatch chain on 2026-08-20
 command's name, handler, bus-safety flag and help text together — these
 tests fail the suite if that binding rots:
 
-  1. every row's handler function is defined in the file;
+  1. every row's handler function is defined in the translation unit;
   2. every non-alias row carries help text (an alias row is an extra name
      for a handler that already has a helped row);
   3. row names are unique;
@@ -29,7 +29,12 @@ ROW_RE = re.compile(
 
 
 def parse():
-    text = SRC.read_text()
+    text = SRC.read_text(encoding="utf-8")
+    # Include the private CAN handlers in both the definition check and
+    # the transitive SPI3 ownership scan. Only expand an actual include.
+    text = re.sub(r'^\s*#include\s+"can_console\.h"\s*$',
+                  lambda _: SRC.with_name("can_console.h").read_text(encoding="utf-8"),
+                  text, flags=re.MULTILINE)
     rows = []
     for m in re.finditer(
             r'CMD_([AV])\(\s*"([^"]+)",\s*(\w+),\s*([A-Z0-9_ |]+?),\s*(NULL|")',

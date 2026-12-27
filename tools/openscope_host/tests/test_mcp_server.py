@@ -427,7 +427,9 @@ class TestDenyListAgainstFirmwareTable(unittest.TestCase):
     REVIEWED_UNSAFE_ONLY = {
         # Streaming build diagnostics. Keep the SPI benchmark and display
         # overrides out of the default and measurement-only command sets.
-        "flash readbench", "ui present",
+        # GEN can drive a signal. CAN includes capture reset. Its exit
+        # command also reboots the resident build and is denied separately.
+        "genfsk", "can", "flash readbench", "ui present",
         "?", "usbstat heal", "btn", "usart raw", "usart tx", "bench snapshot", "buzzer test", "beep",
         "mem read", "flash diag", "screen dump", "screen dumpbin", "screen shadow",
         "fpga cmd", "fpga frame", "fpga selftest", "fpga stock diag", "fpga stock clear",
@@ -466,6 +468,9 @@ class TestDenyListAgainstFirmwareTable(unittest.TestCase):
         for name in devmod.NEVER_SHELL_ROWS:
             row_under_it = any(self.wp(r, name) for r in self.rows)
             argument_form = any(self.wp(name, r) for r in self.rows) and name in self.text
+            if name == "can exit":
+                with open(os.path.join(DRIVERS, "can_console.h"), encoding="utf-8") as f:
+                    argument_form = "can" in self.rows and 'strcmp(args,"exit")' in f.read()
             self.assertTrue(row_under_it or argument_form, f"{name!r} matches no firmware command")
         for name in devmod.NEVER_SHELL_RESERVED:
             self.assertFalse(any(self.wp(r, name) for r in self.rows),
@@ -483,6 +488,13 @@ class TestDenyListAgainstFirmwareTable(unittest.TestCase):
                              "BENCH_SHELL or NEVER_SHELL_ROWS (device.py) or REVIEWED_UNSAFE_ONLY")
             if where == ["bench"]:
                 self.assertIn(r, devmod.BENCH_SHELL, f"{r!r} is bench only because a shorter name covers it")
+
+    def test_resident_transitions_are_never_sent(self):
+        for command in ("rsmaint", "rsradio confirm", "can exit"):
+            for level in devmod.SHELL_LEVELS:
+                self.assertIn("never", devmod.shell_refusal(command, level) or "")
+        for command in ("can reset", "genfsk 8000 100 1 101"):
+            self.assertIsNotNone(devmod.shell_refusal(command, "bench"))
 
     def test_no_bench_command_is_denied(self):
         for b in devmod.BENCH_SHELL:

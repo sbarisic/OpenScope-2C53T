@@ -2,8 +2,8 @@
 #define OPEN_CAN_LISTEN_H
 #include "can_monitor.h"
 #ifdef CAN_LISTEN
-enum { CL_KEY_EXIT = 0xff }; /* Hold MENU, consumed on the display task. */
-enum { CL_OFF, CL_ENTER, CL_RUN, CL_STOPPED, CL_FAULT, CL_LEAVE };
+enum { CL_KEY_RESET = 0xfe, CL_KEY_EXIT = 0xff }; /* Hold MENU, consumed on the display task. */
+enum { CL_OFF, CL_ENTER, CL_RUN, CL_STOPPED, CL_FAULT, CL_LEAVE, CL_CLEAR };
 enum { CL_READY, CL_IMAGE, CL_INPUT, CL_DMA, CL_TIMEOUT, CL_MEMORY };
 extern volatile uint8_t cl_state, cl_error;
 extern cm_session *cl_session;
@@ -16,7 +16,7 @@ void cl_ui_reset(void);
 void cl_ui_invalidate(void);
 void cl_key(unsigned key);
 bool cl_queue_key(unsigned key);
-extern volatile bool cl_display_hold;
+extern volatile bool cl_display_hold, cl_display_busy;
 bool cl_copy_bank(uint8_t *dst);
 void cl_draw(void);
 unsigned cl_analog_start(cm_session *);

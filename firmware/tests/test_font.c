@@ -252,6 +252,13 @@ uint16_t lcd_shadow_pixel(uint16_t x, uint16_t y) { return fb[y][x]; }
 
 static void reference_alpha(const font_t *f, unsigned idx, uint8_t *alpha)
 {
+#ifdef FONT_CROP
+    /* Compare the rendered result against the unchanged source fonts. */
+    extern const font_t original_small, original_medium, original_large;
+    if (f==&font_small) f=&original_small;
+    if (f==&font_medium) f=&original_medium;
+    if (f==&font_large) f=&original_large;
+#endif
     const uint8_t *p=f->data+f->offsets[idx];
     unsigned w=f->widths[idx], n=w*f->height;
     if (f->rle) {

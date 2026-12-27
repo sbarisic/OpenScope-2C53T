@@ -718,6 +718,26 @@ static bool display_owns_status;
 static void update_status(unsigned periods);
 #endif
 
+#if defined(DISPLAY_PIPELINE) && !defined(SDR_GUEST)
+/* Hold at a frame boundary without suspending a task inside an LCD write.
+ * Release between calls so a timed-out USB transfer cannot wedge the UI. */
+static volatile bool snapshot_requested,snapshot_ready;
+bool display_snapshot_begin(void)
+{
+    TickType_t start=xTaskGetTickCount();
+    snapshot_requested=true;
+    while (!snapshot_ready) {
+        if (xTaskGetTickCount()-start>=pdMS_TO_TICKS(500)) {
+            snapshot_requested=false;
+            return false;
+        }
+        vTaskDelay(1);
+    }
+    return true;
+}
+void display_snapshot_end(void) { snapshot_requested=false; }
+#endif
+
 static void vDisplayTask(void *pvParameters)
 {
     (void)pvParameters;
@@ -757,6 +777,18 @@ static void vDisplayTask(void *pvParameters)
 #endif
 #ifdef DISPLAY_PIPELINE
         display_tick_end();
+#ifndef SDR_GUEST
+        taskENTER_CRITICAL();
+        while (snapshot_requested) {
+            snapshot_ready=true;
+            taskEXIT_CRITICAL();
+            health_checkin(health_slot_display);
+            vTaskDelay(1);
+            taskENTER_CRITICAL();
+        }
+        snapshot_ready=false;
+        taskEXIT_CRITICAL();
+#endif
         /* Preserve the legacy 50 ms animation time base even if the
          * display task wakes for a command or a calibration sample. */
         uint32_t wait=display_wait();
@@ -1717,6 +1749,14 @@ int main(void)
 #endif
     if (!image_ok || image!=IMAGE_NORMAL) {
         current_mode=MODE_SETTINGS;
+#ifdef CAN_IMAGE
+        if (image==IMAGE_CAN) {
+            if (!image_ok) rs_reset(RS_CAN_RETURN);
+            cl_enter();
+            if (!cl_active()) rs_reset(RS_CAN_RETURN);
+        } else if (image==IMAGE_CAN_RETURN && image_ok) menu_modes(DEST_CAN);
+        else
+#endif
         if (!image_ok) stream_boot_failed();
         else if (image==IMAGE_USB) stream_enter();
         else menu_modes(DEST_STREAM);

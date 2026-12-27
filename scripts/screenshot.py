@@ -9,16 +9,14 @@ the pixel bytes is checked before anything is written, so a short or
 corrupted transfer is refused rather than saved as a plausible picture.
 
 Usage:
-  screenshot.py out.png [--port /dev/ttyACM0] [--scale 2]
+  screenshot.py out.png [--port /dev/ttyACM0] [--scale 2] [--verify-trailer]
 """
 import argparse
 import re
-import sys
 import time
 import zlib
 
 import serial
-from PIL import Image
 
 # RGB565 values of lcd.c's lcd_shadow_palette[], in index order (lcd.h).
 PALETTE_565 = [0x0000, 0xFFFF, 0xF800, 0x07E0, 0x001F, 0xFFE0, 0x07FF, 0xF81F,
@@ -33,9 +31,14 @@ def rgb(c):
 
 
 HDR = re.compile(rb"SCREENBIN x=(\d+) y=(\d+) w=(\d+) h=(\d+) format=indexed4 len=(\d+) crc32=([0-9A-F]{8})\r\n")
+END = re.compile(rb"\r\nSCREENBIN END crc32=([0-9A-F]{8})\r\n")
 
 
-def capture(port, timeout=20.0, region=None):
+def capture(port, timeout=20.0, region=None, verify_trailer=False):
+    rect = (0, 0, 320, 240) if region is None else tuple(region)
+    x, y, w, h = rect
+    if not (0 <= x < x+w <= 320 and 0 <= y < y+h <= 240):
+        raise SystemExit("region outside the 320x240 display")
     with serial.Serial(port, 115200, timeout=0.2) as s:
         s.reset_input_buffer()
         s.write(b"\r\n")
@@ -44,29 +47,46 @@ def capture(port, timeout=20.0, region=None):
         cmd = "screen dumpbin" + ("" if region is None else " %d %d %d %d" % tuple(region))
         s.write(cmd.encode() + b"\r\n")
         buf = b""
-        t0 = time.time()
+        deadline = time.monotonic() + timeout
         m = None
-        while time.time() - t0 < timeout:
+        while time.monotonic() < deadline:
             buf += s.read(4096)
             m = HDR.search(buf)
             if m:
                 break
+            if b"display busy" in buf.lower():
+                raise SystemExit("display busy, retry the capture")
+            buf = buf[-512:]
         if not m:
             raise SystemExit("no SCREENBIN header within %.0f s" % timeout)
-        w, h, n, crc = int(m.group(3)), int(m.group(4)), int(m.group(5)), int(m.group(6), 16)
+        n, crc = int(m[5]), int(m[6], 16)
+        if tuple(map(int, m.groups()[:4])) != rect or n != ((w+1)//2)*h:
+            raise SystemExit("unexpected screen rectangle or byte count")
         data = buf[m.end():]
-        while len(data) < n and time.time() - t0 < timeout:
-            data += s.read(n - len(data))
+        # A legacy device may send only the header. In strict mode consume
+        # the trailer at the exact byte boundary, even for an odd-width crop.
+        need = n + (len(b"\r\nSCREENBIN END crc32=00000000\r\n") if verify_trailer else 0)
+        while len(data) < need and time.monotonic() < deadline:
+            data += s.read(need - len(data))
         if len(data) < n:
             raise SystemExit("short dump: %d of %d bytes" % (len(data), n))
-        data = data[:n]
+        data, trailer = data[:n], data[n:]
         got = zlib.crc32(data) & 0xFFFFFFFF
+        if verify_trailer:
+            end = END.match(trailer)
+            if not end:
+                raise SystemExit("missing SCREENBIN trailer")
+            if int(end[1], 16) != got:
+                raise SystemExit("trailer CRC mismatch during transfer")
+            if crc != got:
+                raise SystemExit("display changed between CRC passes")
         if got != crc:
             raise SystemExit("CRC mismatch: device %08X, received %08X -- not saved" % (crc, got))
         return w, h, data
 
 
 def to_image(w, h, data):
+    from PIL import Image
     pal = [rgb(c) for c in PALETTE_565]
     img = Image.new("RGB", (w, h))
     px = img.load()
@@ -85,12 +105,14 @@ def main():
     ap.add_argument("--port", default="/dev/ttyACM0")
     ap.add_argument("--scale", type=int, default=2)
     ap.add_argument("--region", type=int, nargs=4, metavar=("X", "Y", "W", "H"),
-                    help="capture only this rectangle (a static region passes the CRC "
-                         "check even while the trace is live)")
+                    help="capture only this rectangle")
+    ap.add_argument("--verify-trailer", action="store_true",
+                    help="require both firmware CRCs to match the received pixels")
     a = ap.parse_args()
-    w, h, data = capture(a.port, region=a.region)
+    w, h, data = capture(a.port, region=a.region, verify_trailer=a.verify_trailer)
     img = to_image(w, h, data)
     if a.scale > 1:
+        from PIL import Image
         img = img.resize((w * a.scale, h * a.scale), Image.NEAREST)
     img.save(a.out)
     print("saved %s (%dx%d, CRC verified)" % (a.out, w, h))

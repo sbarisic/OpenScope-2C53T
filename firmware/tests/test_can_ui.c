@@ -205,7 +205,13 @@ int main(void)
     key(BTN_RIGHT); assert(u.perf);
     shot("timing");
     key(BTN_LEFT); assert(!u.perf);
-    key(BTN_MENU); key(BTN_MENU);
+    assert(strstr(request("reset"),"resetting"));
+    cl_draw();
+    assert(cl_state==CL_STOPPED && !cl_display_busy);
+    cl_draw();
+    assert(cl_state==CL_RUN && !cl_display_busy && !s->retained && !s->config.source);
+    assert(u.page==LIST);
+    key(BTN_MENU);
     assert(cl_state==CL_OFF);
     check_antialiasing();
     puts("CAN UI: views, pause, formats, filters, controls, 320x240 bounds and antialiasing in all themes OK");

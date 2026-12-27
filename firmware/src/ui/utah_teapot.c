@@ -2,10 +2,10 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include "teapot_mesh.inc"
+#include "teapot_packed.h"
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
-_Static_assert(COUNT(vertices) <= 1024, "projection capacity");
+_Static_assert(COUNT(codes) <= 1024, "projection capacity");
 
 static void line(teapot_t *t, unsigned a, unsigned b)
 {
@@ -28,15 +28,22 @@ void teapot_project(teapot_t *t, uint32_t ms)
     float angle = (ms % 8000) * (6.2831853f / 8000.0f);
     float c = cosf(angle), s = sinf(angle);
     memset(t->lines, 0, sizeof t->lines);
-    for (unsigned i = 0; i < COUNT(vertices); i++) {
-        const int16_t *v = vertices[i];
-        float x = v[0]*c - v[1]*s, depth = v[0]*s + v[1]*c;
+    for (unsigned i = 0; i < COUNT(codes); i++) {
+        unsigned code = codes[i], swap = (code >> 8) & 1;
+        const int16_t *v = points[code & 255];
+        int vx = code & 512 ? -v[swap] : v[swap];
+        int vy = code & 1024 ? -v[!swap] : v[!swap];
+        float x = vx*c - vy*s, depth = vx*s + vy*c;
         /* Fixed 15 degree elevation. Positive Y points away from the viewer. */
         t->xy[i][0] = (int16_t)(160.5f + x * (42.0f/1024));
         t->xy[i][1] = (int16_t)(96.5f - (v[2]*0.966f + depth*0.259f)*(42.0f/1024));
         t->depth[i] = (int8_t)((depth*0.966f - v[2]*0.259f)/32);
     }
-    for (unsigned i = 0; i < COUNT(edges); i++) line(t, edges[i][0], edges[i][1]);
+    /* Each edge ORs into a bit plane, so edge order does not affect depth. */
+    for (unsigned i = 0; i < COUNT(codes); i++)
+        for (unsigned mask = codes[i] >> 11; mask; mask &= mask-1)
+            line(t, i, i + offsets[__builtin_ctz(mask)]);
+    for (unsigned i = 0; i < COUNT(other); i++) line(t, other[i][0], other[i][1]);
 }
 
 void teapot_row(const teapot_t *t, int y, uint16_t *pixels)

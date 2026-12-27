@@ -4260,7 +4260,12 @@ unsigned cl_analog_start(cm_session *s)
     SPI3_CS_ASSERT();
     for (unsigned i=0;i<sizeof h;i++) h[i]=spi3_xfer(i?0xff:0x0e);
     SPI3_CS_DEASSERT();
-    if (h[16]!=0xca || h[17]!=1 || before!=fpga.spi3_hw_timeouts) return CL_IMAGE;
+#ifdef CAN_IMAGE
+    const unsigned version=2;
+#else
+    const unsigned version=1;
+#endif
+    if (h[16]!=0xca || h[17]!=version || before!=fpga.spi3_hw_timeouts) return CL_IMAGE;
     cm_config c=s->config;
     unsigned ch=c.source==2 ? 2 : 1;
     float factor=scope_cal_probe_factor(ch);
@@ -4304,6 +4309,15 @@ unsigned cl_analog_start(cm_session *s)
     fpga_scope_write_reg(0x33,s->high);
     fpga_scope_write_reg(0x34,(!c.source ? 1:0)|(c.source==2 ? 2:0)|(c.invert ? 4:0));
     fpga_scope_write_reg(0x30,5);
+#ifdef CAN_IMAGE
+    /* The first DMA transaction after a reset must not inherit a stale
+     * byte from the final polled write. No producer data clocked yet. */
+    unsigned wait=2048;
+    while ((SPI3->sts & SPI_I2S_BF_FLAG) && --wait) {}
+    if (!wait) return CL_DMA;
+    if (SPI3->sts & SPI_I2S_RDBF_FLAG) (void)SPI3->dt;
+    (void)SPI3->sts;
+#endif
     return before==fpga.spi3_hw_timeouts ? CL_READY : CL_IMAGE;
 }
 
@@ -5792,6 +5806,18 @@ static void bb_cmd16(uint8_t hi, uint8_t lo)
     GPIOB->scr = BB_CS;
 }
 
+#ifdef CAN_IMAGE
+#include "boot_asset.h"
+#include "can_payload.h"
+static bool upload_member(const uint8_t *src,unsigned size,unsigned n)
+{
+    const uint8_t *p=boot_unpack(src,size,n);
+    if (!p) return false;
+    for (unsigned i=0;i<n;i++) (void)bb_xfer(p[i]);
+    shared_mem_release();
+    return true;
+}
+#endif
 static uint8_t upload_image(const fpga_payload_t *image)
 {
     gpio_init_type gpio_cfg;
@@ -5851,10 +5877,20 @@ static uint8_t upload_image(const fpga_payload_t *image)
     (void)bb_xfer(0);
     GPIOB->clr = BB_CS;
     (void)bb_xfer(0x3B);
-    for (uint32_t i = 0; i < image->size; ++i)
-        (void)bb_xfer(image->bytes[i]);
+#ifdef CAN_IMAGE
+    /* Both members form one uninterrupted configuration transaction.
+     * Only the reset path may use the boot scratch area. */
+    if (!image) {
+        bool ok=upload_member(can_image_0_packed,sizeof can_image_0_packed,CAN_IMAGE_0_BYTES) &&
+                upload_member(can_image_1_packed,sizeof can_image_1_packed,CAN_IMAGE_1_BYTES);
+        fpga.h2_bytes_sent=ok ? CAN_IMAGE_0_BYTES+CAN_IMAGE_1_BYTES : 0;
+    } else
+#endif
+    {
+        for (uint32_t i=0;i<image->size;i++) (void)bb_xfer(image->bytes[i]);
+        fpga.h2_bytes_sent=image->size;
+    }
     GPIOB->scr = BB_CS;
-    fpga.h2_bytes_sent  = image->size;
     fpga.h2_upload_done = 1;
 
 #if FPGA_CONFIG_B_FAITHFUL
@@ -5959,6 +5995,10 @@ static unsigned boot_image;
 unsigned stream_boot_image(void)
 {
 #ifdef RESIDENT
+#ifdef CAN_IMAGE
+    if (rs_request()==RS_CAN) return boot_image=IMAGE_CAN;
+    if (rs_request()==RS_CAN_RETURN) return boot_image=IMAGE_CAN_RETURN;
+#endif
     return boot_image=rs_request()==RS_USB ? IMAGE_USB : rs_request()==RS_RETURN ? IMAGE_RETURN : IMAGE_NORMAL;
 #endif
     uint32_t tag=image_request[0], inverse=image_request[1];
@@ -5972,6 +6012,9 @@ unsigned stream_boot_image(void)
 uint8_t fpga_bitbang_config_sequence(void)
 {
 #ifdef STREAM_BITMAP
+#ifdef CAN_IMAGE
+    if (boot_image==IMAGE_CAN) return upload_image(NULL);
+#endif
     if (boot_image==IMAGE_USB) return upload_image(&fpga_stream_payload);
 #endif
     return upload_image(&fpga_payload);
@@ -6003,6 +6046,29 @@ static bool image_fault;
 bool stream_check_boot(bool streaming)
 {
     image_fault=true;
+#ifdef CAN_IMAGE
+    if (boot_image==IMAGE_CAN) {
+        uint32_t errors=fpga.spi3_hw_timeouts;
+        fpga_scope_write_reg(0x30,0);
+        fpga_scope_write_reg(0x30,7);
+        systick_delay_ms(2);
+        bool ok=true;
+        for (unsigned i=0;i<2;i++) {
+            /* Complementary test tags exercise the entire high byte
+             * and the tag bits normal startup banks leave at zero. */
+            const uint8_t header[]={0,0xc3,0x31,0xd3,i?0xab:0x55,i?0xaa:0x55,0,0};
+            SPI3_CS_ASSERT();
+            for (unsigned j=0;j<520;j++) {
+                uint8_t b=spi3_xfer(j ? 0xff:0x31);
+                if (j && b!=(j<8 ? header[j]:0x55)) ok=false;
+            }
+            SPI3_CS_DEASSERT();
+        }
+        fpga_scope_write_reg(0x30,0);
+        image_fault=!ok || errors!=fpga.spi3_hw_timeouts;
+        return !image_fault;
+    }
+#endif
     if (!stream_image_matches(streaming)) return false;
     uint32_t errors=fpga.spi3_hw_timeouts;
     unsigned banks=streaming ? 8u : 2u;

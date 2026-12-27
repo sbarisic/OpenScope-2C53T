@@ -96,15 +96,28 @@ Stock's own registers keep their meaning; the rest are ours.
 | `0F xx` | fast rates only, boots 03. Bits 0 and 1: take CH1 / CH2 on the falling clock edge |
 | `0D xx` | bits 2..0: ADC clock, 0 = 12.5 MHz at the slow rates, 4 = 125 MHz always, 3 = stopped. Bit 3: raw capture. Bit 4: stock's ~200 ms pause |
 
-The [CAN monitor](../docs/design/can_monitor.md) shares the two CH1 stream
-banks. Check diagnostic bytes 16–17 for CA 01 before using it. While stopped
-(30 00), write the low and high comparator thresholds to 32 and 33. Register
-34 selects differential on bit 0, CH2 on bit 1 and inverted polarity on bit 2.
-Use 30 05 to start packed capture at the 12.5 MHz input clock. Opcode 31
-reads a complete 520-byte bank. Bytes 1–3 are C3 31 D3, 4–5 hold the
-little-endian sequence number, and bit 0 of byte 6 flags ADC clipping.
-Bytes 8–519 contain 4,096 decisions, earliest first in the MSB. A short read
-leaves the bank pending. The instrument image reserves 30 03 and 30 01 for its boot check and
+Resident OpenScope uses a separate [CAN monitor](../docs/design/can_monitor.md)
+image. Build with `bash fpga/build.sh --can`, then follow the monitor guide
+to regenerate the compressed header and verify it against the wire bytes.
+The diagnostic signature at offsets 16–17 is CA 02. Legacy guests still use
+CA 01 from the instrument image, which shares the two CH1 stream banks.
+
+While stopped (30 00), write low and high comparator thresholds to 32 and
+33. Register 34 selects differential on bit 0, CH2 on bit 1 and inversion
+on bit 2. Start with 30 05 for 12.5 MS/s. Opcode 31 reads a 520-byte bank.
+Bytes 1–3 are C3 31 D3, 4–5 hold the little-endian sequence number, and
+bit 0 of byte 6 flags ADC clipping. A short read leaves the bank pending.
+
+- CA 01 and uncompressed CA 02 banks carry 4,096 decisions, earliest in
+  the MSB of byte 8. The remaining flags and byte 7 are zero.
+- CA 02 sets bit 1 of byte 6 for run coding. Bit 2 followed by byte 7
+  gives a 9-bit count from 1 to 511. Each run byte has the decision in
+  bit 7 and its duration minus one in bits 6–0. Durations must sum to
+  4,096. Unused bytes are zero. At 512 runs or more the packed copy wins.
+- CA 02 self-test (30 07) returns 55 hex throughout the body. The first
+  two tags are 5555 and AAAB hex to check complementary header bits.
+
+The instrument image reserves 30 03 and 30 01 for its boot check and
 refill. These produce the ramp or a single ADC sample per group at fixed
 D=12. Only the dedicated streaming image implements variable D and
 averages every conversion in the group. Scope record averaging is separate.
@@ -172,7 +185,7 @@ Before this, the design knew only codes `0D` to `12` and ran every other one at
 
 ## Size
 
-The streaming guest uses two independently routed configurations. The
+The legacy streaming guest uses two independently routed configurations. The
 instrument image contains the fast capture engine and CAN. The streaming
 image trades fast capture for eight raw and eight encoded 512-byte banks
 and four lossless predictors. The MCU reloads the FPGA over a controlled
@@ -182,9 +195,10 @@ restart when entering or leaving streaming.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Instrument | 1777 | 1059 | 4 | 83 MHz | 61 MHz |
 | Streaming | 1823 | 822 | 4 | 75 MHz | 56 MHz |
+| Dedicated CAN (resident only) | 378 | 240 | 2 | 91 MHz | 66 MHz |
 
 These are routed timing estimates. The bus operates at 60 MHz. The fast
-instrument clock passes at 166 MHz against a 150 MHz timing requirement.
+instrument clock passes at 166 MHz and the dedicated CAN design at 274 MHz against a 150 MHz timing requirement.
 Diagnostic bytes 18–19 identify the active configuration. See the
 [streaming contract](../docs/design/ch1_streaming.md).
 

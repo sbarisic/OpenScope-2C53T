@@ -265,7 +265,13 @@ void draw_info_bar(void)
  * original text splash, so the build never depends on the asset pipeline. */
 #if defined(__has_include)
 #  if __has_include("splash_image.h")
-#    include "splash_image.h"
+#    ifdef BOOT_ASSETS
+#      include "boot_asset.h"
+#      include "splash_packed.h"
+#      define SPLASH_IMAGE_H
+#    else
+#      include "splash_image.h"
+#    endif
 #  endif
 #endif
 
@@ -274,16 +280,26 @@ void draw_splash(void)
 #ifdef SPLASH_IMAGE_H
     /* Stream the RLE image straight into one full-screen window. Records are
      * (uint8 run, uint16 LE color); runs cross row boundaries freely. */
+#ifdef BOOT_ASSETS
+    const uint8_t *p=boot_unpack(splash_packed,sizeof splash_packed,SPLASH_BYTES);
+    if (!p) return;
+    const uint8_t *end=p+SPLASH_BYTES;
+    lcd_set_window(0,0,LCD_WIDTH,LCD_HEIGHT);
+#else
     lcd_set_window(0, 0, SPLASH_IMAGE_WIDTH, SPLASH_IMAGE_HEIGHT);
     const uint8_t *p   = splash_image_rle;
     const uint8_t *end = splash_image_rle + sizeof(splash_image_rle);
-    while (p + 3 <= end) {
+#endif
+    while (end-p >= 3) {
         uint8_t  run   = p[0];
         uint16_t color = (uint16_t)(p[1] | ((uint16_t)p[2] << 8));
         p += 3;
         while (run--)
             lcd_write_data(color);
     }
+#ifdef BOOT_ASSETS
+    shared_mem_release();
+#endif
 #else
     lcd_clear(COLOR_BLACK);
 

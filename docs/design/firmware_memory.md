@@ -1,6 +1,40 @@
 # OpenScope flash and RAM audit
 
-The selected image is the uncompressed `guest-stream CAN_LISTEN=1 DISPLAY_PIPELINE=1` build. Hardware testing used the 2C53T with disconnected inputs. No FPGA logic, factory tables, display precision, sample depth, app slot boundaries or update protocol changed.
+## Resident OpenScope with dedicated CAN
+
+The measured OpenScope image occupies **455,100 of 524,288 bytes**, leaving 69,188 bytes in the application slot. The preceding 513,704-byte build left 10,584 bytes. The net saving of 58,604 bytes includes the cost of the new CAN FPGA configuration, its boot reader and the decoder and screenshot changes. The separate instrument, streaming, Radio and SDR components stayed in place.
+
+| Resource | Original | Resident storage | Verification |
+|---|---:|---:|---|
+| CAN FPGA wire bytes | 115,638 | 11,250 | Two independent raw DEFLATE streams, byte comparison against routed image and FPGA startup test |
+| Boot splash RLE | 34,185 | 9,042 | DEFLATE round trip, same RGB565 pixels |
+| 4096-point real and 2048-point complex twiddles | 32,768 | 4,100 | Reconstructed in turn from a quarter sine wave. All 8,192 coefficients including signed zero and 64 full transforms match CMSIS bit for bit. |
+| 2048-point bit reversal | 7,616 | 0 table bytes | Rotate the mixed-radix permutation directly after each CFFT with a 256-byte visited set in magnitude scratch |
+| Utah teapot | 11,502 | 4,126 | Symmetric vertices and common edge offsets, 471 original projections and raster masks compared |
+| Small, medium and large font coverage | 20,904 | 14,806 | Trimmed blank rows. All 285 glyphs match the source, including antialiasing and partial updates. |
+
+These are data sizes. They exclude code and alignment. The mesh remains editable in `teapot_mesh.inc`. The Makefile packs it locally. Neither geometry nor FFT savings depend on reducing the display resolution or sample count. The compact FFT assumes the scalar forward CMSIS implementation. The input, output and magnitude buffers must be distinct. The real split stage reads each coefficient pair before overwriting it with the result. Recheck that ordering if updating CMSIS or changing the scalar implementation. The Cortex-M4 assembly loads two complete swaps before writing either one. Sequential overlapping swaps can pass a scalar host test while corrupting real spectra. This build bypasses the assembly for this transform and rotates each permutation cycle directly.
+
+For the linked Cortex-M4 check, build a standard guest-stream reference with the ordinary CMSIS tables, then the resident candidate. Install Python Unicorn in the build environment. The two comparisons cover 145 FFT cases and 22 measurement cases. The FFT test compares the 2,048 live bins, averages, peak hold and metadata, including full-scale alternation, impulses, random data, silence and partial captures.
+
+```sh
+make -C firmware guest-stream BUILD_DIR=build-reference DISPLAY_PIPELINE=1 CAN_LISTEN=1
+make -C firmware guest-instrument RESIDENT=1 DISPLAY_PIPELINE=1 CAN_LISTEN=1
+python3 scripts/compare_display_fft.py firmware/build-reference/firmware.elf firmware/build-resident/firmware.elf
+python3 scripts/compare_measurements.py firmware/build-reference/firmware.elf firmware/build-resident/firmware.elf
+```
+
+The default 99,840-byte shared pool also supplies boot scratch before acquisition begins. The link margin below the handoff is 4,520 bytes after reservations. This is separate from task stack watermarks.
+
+The build processes the original three text fonts with [trim_font.py](../../scripts/trim_font.py). Each glyph stores two bytes for its top margin and number of rows with ink. Widths, advances and row stride stay unchanged, so the FFT can still read a single column directly. Large numeric fonts retain their existing run encoding. `test-font-trim` links the unmodified bitmaps under separate names for a pixel comparison.
+
+Run `make -C firmware test-keys test-fft-compact test-font-trim test-can-listen`, the [CAN asset checks](can_monitor.md#reproduce-the-offline-checks) and `python3 scripts/audit_firmware_memory.py firmware/build-resident/firmware.elf --expect resident`. The audit checks linked compressed bytes against their original data and reports sizes per member.
+
+Short hardware checks used timer pacing, both channels at 1.27 V/div, 5 MS/s and a 500 kbit/s alternating CAN pattern. Over three seconds per view, FFT, Split and Waterfall measured 42.44, 43.91 and 47.48 FPS respectively. No display DMA faults were recorded. The live FFT showed the expected component near 250 kHz. Frame rate varies with the trace and pacing.
+
+## Earlier streaming guest
+
+The earlier image was the uncompressed `guest-stream CAN_LISTEN=1 DISPLAY_PIPELINE=1` build. Hardware testing used the 2C53T with disconnected inputs. No FPGA logic, factory tables, display precision, sample depth, app slot boundaries or update protocol changed.
 
 ## Matched build
 

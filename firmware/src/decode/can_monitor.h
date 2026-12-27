@@ -33,9 +33,9 @@ typedef struct {
     uint8_t selected_change[64];
     uint16_t watched;
     cm_config config;
-    uint8_t low, high, range, raw;
+    uint8_t low, high, range, raw, primed_again;
     uint8_t headers[32][8], header_count, bad_run;
-    uint32_t rejected, repaired, last_cycle;
+    uint32_t rejected, repaired, last_cycle, encoded, packed;
     uint16_t wire_tag;
     bool masked_tag, wire_valid;
 } cm_session;

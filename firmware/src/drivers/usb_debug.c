@@ -2631,51 +2631,39 @@ static void cmd_screen_dumpbin(const char *args)
     uint32_t crc = 0;
     const uint8_t *bits = lcd_shadow_bits();
 
-    for (uint32_t row = 0; row < h; row++) {
-        uint32_t sy = y + row;
-        memset(out_row, 0, row_len);
-        for (uint32_t col = 0; col < w; col++) {
-            uint32_t sx = x + col;
-            uint8_t src = bits[sy * LCD_SHADOW_STRIDE + (sx >> 1)];
-            uint8_t idx = (sx & 1U) ? (src & 0x0FU) : (src >> 4);
-            if ((col & 1U) == 0) {
-                out_row[col >> 1] = (uint8_t)(idx << 4);
-            } else {
-                out_row[col >> 1] |= idx;
-            }
-        }
-        crc = crc32_update(crc, out_row, row_len);
+#if defined(DISPLAY_PIPELINE) && !defined(SDR_GUEST)
+    /* CAN already holds its own frame lock in the shell dispatcher. */
+#ifdef CAN_LISTEN
+    bool pin=!cl_active();
+#else
+    bool pin=true;
+#endif
+    if (pin && !display_snapshot_begin()) {
+        usb_send_str("Display busy\r\n");
+        return;
     }
-
-    usb_debug_printf("SCREENBIN x=%lu y=%lu w=%lu h=%lu format=indexed4 len=%lu crc32=%08lX\r\n",
-                     x, y, w, h, len, crc);
-
-    uint32_t crc_sent = 0;
-
-    for (uint32_t row = 0; row < h; row++) {
-        uint32_t sy = y + row;
-        memset(out_row, 0, row_len);
-        for (uint32_t col = 0; col < w; col++) {
-            uint32_t sx = x + col;
-            uint8_t src = bits[sy * LCD_SHADOW_STRIDE + (sx >> 1)];
-            uint8_t idx = (sx & 1U) ? (src & 0x0FU) : (src >> 4);
-            if ((col & 1U) == 0) {
-                out_row[col >> 1] = (uint8_t)(idx << 4);
-            } else {
-                out_row[col >> 1] |= idx;
+#endif
+    for (unsigned pass=0;pass<2;pass++) {
+        crc=0;
+        for (uint32_t row=0;row<h;row++) {
+            const uint8_t *src=bits+(y+row)*LCD_SHADOW_STRIDE+(x>>1);
+            if (!(x&1)) memcpy(out_row,src,row_len);
+            else for (unsigned i=0;i<row_len;i++) {
+                out_row[i]=src[i]<<4;
+                if (2*i+1<w) out_row[i]|=src[i+1]>>4;
             }
+            if (w&1) out_row[row_len-1]&=0xf0;
+            crc=crc32_update(crc,out_row,row_len);
+            if (pass) usb_send_bytes(out_row,(uint16_t)row_len);
         }
-        crc_sent = crc32_update(crc_sent, out_row, row_len);
-        usb_send_bytes(out_row, (uint16_t)row_len);
+        if (!pass)
+            usb_debug_printf("SCREENBIN x=%lu y=%lu w=%lu h=%lu format=indexed4 len=%lu crc32=%08lX\r\n",
+                             x,y,w,h,len,crc);
     }
-
-    /* The header CRC is of a first pass; on a live screen (moving trace) the
-     * shadow changes before the second pass sends it, so the two never match
-     * and a live capture is impossible. The trailer CRC is of exactly the
-     * bytes sent: a host can tell "transport intact, frame torn" (trailer ok,
-     * header differs) from "transport corrupt" (trailer wrong). Hosts that
-     * only read the header (scripts/screenshot.py) are unaffected. */
-    usb_debug_printf("\r\nSCREENBIN END crc32=%08lX\r\n", crc_sent);
+#if defined(DISPLAY_PIPELINE) && !defined(SDR_GUEST)
+    if (pin) display_snapshot_end();
+#endif
+    usb_debug_printf("\r\nSCREENBIN END crc32=%08lX\r\n", crc);
 }
 
 static void cmd_screen_shadow(const char *args)
@@ -8529,7 +8517,6 @@ static void cmd_genfsk(const char *args)
     usb_send_str(r == 0 ? "FSK END 0\r\n" : r == 1 ? "FSK END 1\r\n" : "FSK END 2\r\n");
 }
 #endif
-extern void rs_park(void);
 static bool rs_idle(void) {
     return !stream_active() && !meter_log_active() && !guard_active() &&
            !siggen_get_config()->output_enabled && !fw_loader_active();
@@ -9037,7 +9024,7 @@ static const shell_cmd_t shell_cmds[] = {
           "fpga scope edge [rising|falling] Trigger edge (display soft trigger + MCU edge filter)\r\n"),
 #if defined(CAN_LISTEN) && !defined(SDR_GUEST)
     CMD_A("can", cmd_can, 0,
-          "can status|live N|history N|bank|exit   Passive CAN diagnostics\r\n"),
+          "can status|live N|history N|bank|headers|reset|exit   Passive CAN diagnostics\r\n"),
 #endif
     CMD_A("btn", cmd_btn, SC_NEEDARGS,
           "btn stats                      Key scanner timing and queue losses\r\n"
@@ -9244,8 +9231,15 @@ static void dispatch_command(char *line)
     if (cl_active()) {
         if (best->fn_args==cmd_can) cmd_can(args);
         else if (best->fn_args==cmd_screen_dumpbin) {
+            /* The shell can preempt the display halfway through a row.
+             * Block new frames, yield until the current one finishes, then
+             * pin the shadow for both CRC passes. DMA keeps running. */
             cl_display_hold=true;
-            cmd_screen_dumpbin(args);
+            TickType_t start=xTaskGetTickCount();
+            while (cl_display_busy && xTaskGetTickCount()-start<pdMS_TO_TICKS(500))
+                vTaskDelay(1);
+            if (!cl_display_busy && cl_active()) cmd_screen_dumpbin(args);
+            else usb_send_str("CAN display busy\r\n");
             cl_display_hold=false;
         } else if (best->fn_args==cmd_btn) {
             route_btn(args,true);

@@ -1,10 +1,10 @@
 # Passive CAN monitor
 
-**Status** — bench-tested with Classical CAN on the FNIRSI 2C53T. The scope has no CAN transmit, ACK or termination path. CAN FD and sustained reception still need a reference-bus comparison.
+**Status** — bench-tested with Classical CAN on the FNIRSI 2C53T. The scope has no CAN transmit, ACK or termination path. Classical CAN has passed isolated 1 Mbit/s stress tests. Sustained reception on an acknowledged bus and physical CAN FD still need a reference receiver.
 
 ## Handheld controls
 
-Open **MENU → CAN Monitor**. A new session starts with differential input, automatic timing and a threshold estimated from the selected probe factors and zero references. The PC application and USB streaming are independent of this mode. History, filters and settings are kept in RAM until exit.
+Open **MENU → CAN Monitor**. Resident OpenScope restarts into a dedicated CAN FPGA design. Leaving CAN restarts back to the mode picker. USB briefly disconnects on both transitions. The switch reloads volatile FPGA memory without reinstalling firmware or changing the update caches. Normal settings saves still apply. Legacy guest builds keep using the instrument design. A new session starts with differential input, automatic timing and a threshold estimated from the selected probe factors and zero references. The PC application and USB streaming are independent of this mode. History, filters and settings are kept in RAM until exit.
 
 | Key | Action |
 |---|---|
@@ -36,13 +36,16 @@ isolated bench for USB testing. Both probe grounds share the USB return.
 | `can status` | Session state, fault, nominal lock in bit/s, totals, thresholds, errors, queue use and most recent bank tag. |
 | `can live 0` | First live ID, frame flags, DLC, length, occurrence count, segment, timestamp in hexadecimal 12.5 MHz ticks and payload in hex. |
 | `can history 0` | Most recent retained frame. Increase the zero-based age to walk backward. Pause before paging for a stable list. |
-| `can bank` | Most recently consumed FPGA packet as 520 hex-encoded bytes, including its 8-byte header with the corrected tag. Available only while running. |
+| `can bank` | Last consumed bank as 520 hex-encoded bytes. The console expands runs to MSB-first packed decisions and normalizes the header. Available only while running. |
 | `can headers` | First 32 raw 8-byte SPI headers since start or resume, concatenated in hex. Bytes 4 and 5 are the little-endian bank tag. |
 | `btn auto` | One handheld key press. The other button names also work. Repeated presses in a single command are blocked. |
-| `screen dumpbin` | LCD snapshot for scripts/screenshot.py. Display updates wait during the transfer. Reception continues. |
+| `screen dumpbin` | LCD snapshot for scripts/screenshot.py. The console waits for the current draw to finish and holds the display through the snapshot. Reception continues. |
+| `can reset` | Clear the session in RAM, including history, input, timing and filters. Restart in automatic differential mode without a reboot. |
 | `can exit` | Return to mode selection from any CAN page. |
 
-States 0 through 5 mean off, entering, running, stopped, fault and leaving.
+For an end-to-end screenshot check, run `python3 scripts/screenshot.py can.png --port PORT --verify-trailer`. The client checks the selected rectangle, byte count and CRC both before and after the pixel transfer. Omitting the flag retains compatibility with older devices that only send the first checksum.
+
+States 0 through 5 mean off, entering, running, stopped, fault and leaving. State 6 is a transient session clear.
 Faults 0 through 5 mean none, FPGA version, input setup, DMA or packet
 integrity, timeout and memory. Frame flag bits 0 through 5 identify
 extended ID, remote request, FD, BRS, ESI and ACK respectively. The
@@ -68,28 +71,64 @@ Invalid frames do not occupy history. Counters separate CRC, stuffing, format an
 
 ## Data path and budgets
 
-The FPGA compares unaveraged inputs at 12.5 MHz. Each decision is one bit, packed MSB first, with recessive equal to one. Each 520-byte read carries 4,096 decisions and an eight-byte header. That gives 327.68 µs per bank and 6.25 samples per 2 Mbit/s bit. The two FPGA banks share the existing capture RAM. The MCU reads over SPI3 with DMA1 channels 1 and 2. A 28-slot ring has 27 usable entries plus a separate discard destination. Tags expose skipped blocks without joining partial frames. The 16-bit tag wraps every 21.47 seconds. A rejected packet breaks the decoder epoch. Three consecutive rejections, a DMA fault or a 100 ms stall stop reception.
+The FPGA applies hysteresis to the selected inputs at 12.5 MHz. A one is recessive. Each SPI3 read contains an eight-byte header and 4,096 decisions spanning 327.68 µs. A 2 Mbit/s data bit spans 6.25 samples. DMA1 channels 1 and 2 move a fixed 520 bytes per transaction. Two FPGA banks feed a 28-slot MCU ring with 27 usable entries and a separate discard destination. The 16-bit sequence wraps every 21.47 seconds. A rejected packet breaks the decoder epoch. Three consecutive rejections, a DMA fault or a 100 ms stall stop reception.
 
-On the instrument image with CRC `C9AAA62C`, the first tags read `0 1 2 3 0 1 2 3 8 9 10 11` at the normal SPI speed. A 30 MHz check reproduced the first backward jump. The driver recognizes the initial five headers and checks the bank cadence before enabling the bit 2 workaround (`masked=1`). Only the expected next tag with that single bit missing gets repaired. A delay of two bank periods breaks continuity. A real set bit disables the workaround. Compare `repaired` with `rejected`, queue drops (`discard`) and decoder gaps (`gaps`) in `can status`. The sample payload and CAN CRC checks are unchanged.
+The [dedicated FPGA](../../fpga/rtl/can_top.v) stores both packed bits and runs. It sends runs when fewer than 512 suffice. Dense banks fall back to packed bits. The decoder validates the expanded length before consuming a run list. With a locked nominal rate, it advances directly across constant levels. This saves CPU time without changing sample timing, CRC checks or SPI transfer length. `encoded` and `packed` count accepted banks in each format. `prime=1` indicates one cold-start rearm after a shifted SPI preamble, allowed only before the first accepted or rejected bank. The dedicated design uses the entire tag and never repairs a gap.
 
-The acquisition task owns SPI, the parser and the shared memory lease. The display task renders changed 320 × 16 strips. The input task and USB console queue key events. A session uses 95,240 of 99,840 shared bytes on ARM, including history, live rows, DMA buffers and a strip. Stop releases the hardware while retaining the session. Exit also releases the pool and restores any previously active FFT or persistence owner. The CAN monitor makes no calibration or configuration flash writes.
+**Legacy guest only.** On the instrument image with CRC `C9AAA62C`, the first tags read `0 1 2 3 0 1 2 3 8 9 10 11` at the normal SPI speed. A 30 MHz check reproduced the first backward jump. The driver recognizes the initial five headers and checks the bank cadence before enabling the bit 2 workaround (`masked=1`). Only the expected next tag with that single bit missing gets repaired. A delay of two bank periods breaks continuity. A real set bit disables the workaround. Compare `repaired` with `rejected`, queue drops (`discard`) and decoder gaps (`gaps`) in `can status`. The sample payload and CAN CRC checks are unchanged.
+
+The acquisition task owns SPI, the parser and the shared memory lease. The display task renders changed 320 × 16 strips. The input task and USB console queue key events. A session uses 95,248 of 99,840 shared bytes on ARM, including history, live rows, DMA buffers and a strip. Stop releases the hardware while retaining the session. Legacy exit restores the previous FFT or persistence owner. Resident exit resets the MCU and discards the session. The CAN monitor makes no calibration or configuration flash writes.
 
 At 240 MHz the gross budget is about 78,643 MCU cycles per bank. The performance screen shows peak SPI and decode durations in cycles, queue high water, discarded reads and known missing banks. SPI and decode can overlap. Stack and heap minima are sampled at stop. Overflow requires investigation even if the decoder later resynchronizes.
+
+### Payload decoding
+
+Once the nominal rate is locked and there is a single active parser, the decoder keeps timing, de-stuffing and the selected CRC in local variables across payload runs. A valid run holds at most five consecutive equal bits and can cross at most one byte boundary. The general parser handles the last data bit, malformed runs, search and rate changes. The host tests compare all parser state after each bank in 4,800 additional clean and disturbed replays.
+
+The [ARM profiler](../../scripts/profile_can.py) counts instructions inside `cr_bank` on synthetic back-to-back traffic. The table shows medians over eleven banks after four warm-up banks, with standard identifiers. Both builds use the dedicated FPGA packet format.
+
+| Nominal / data (kbit/s) | Payload | Before payload loop | With payload loop |
+|---|---:|---:|---:|
+| 1,000 Classical | 8 | 25,540 | 24,250 |
+| 500 / 1,000 FD | 64 | 54,466 | 21,018 |
+| 500 / 2,000 FD | 64 | 94,904 | 42,375 |
+| 1,000 / 2,000 FD | 64 | 104,676 | 45,819 |
+| 1,000 / 2,000 FD | 0 | 59,707 | 61,120 |
+
+Empty FD frames skip the payload loop and cost slightly more in this build. The initial rate search can exceed 150,000 instructions per bank. Instruction counts exclude interrupts, display work and bus stalls. They cannot establish sustained CAN FD throughput on hardware.
+
+In an alternating 2 Mbit/s FD payload, four bits occupy exactly 25 samples. Dense banks use packed samples. The decoder recognizes the four possible placements of a seventh sample among three six-sample runs. It checks phase, edge count, stuffing and payload bounds before advancing four bits and their CRC together. Any other pattern follows the transition parser. Another 2,048 timing and corruption trials compare the entire state after each bank.
+
+For 64 bytes of `55` at 1 / 2 Mbit/s, median instructions per bank fell from 125,468 to 23,802. For `AA` they fell from 125,887 to 24,685. Acquisition still reached 241,579 instructions during warm-up. These two patterns exercise the optimized path heavily. Other packed traffic, including noise, can cost more.
 
 ## Text rendering
 
 The monitor uses DejaVu Sans Mono in 8 × 16 cells with four bits of coverage per pixel. Each changed row blends the normal and highlight inks against the active RGB565 background. The lookup tables require 64 bytes of temporary stack space. The 6,016-byte font stays in flash and is shared with the LCD fault screen.
 
-The scope, meter, generator and menus use six variable-width font sets. They retain the original layout metrics. The small, medium and large fonts store two coverages per byte for direct access to FFT columns. Numeric and unit fonts use runs of up to 16 pixels per byte. The meter compares the old and new RGB565 colors and sends contiguous runs of changed pixels. Transparent overlays use the closest color available in the existing 16-color LCD shadow. USB captures from the shadow have lower color precision than the physical panel.
+The scope, meter, generator and menus use six variable-width font sets. They retain the original layout metrics. The small, medium and large fonts store two coverages per byte for direct access to FFT columns. Resident OpenScope omits blank rows above and below each glyph and restores them as transparent pixels during drawing. Numeric and unit fonts use runs of up to 16 pixels per byte. The meter compares the old and new RGB565 colors and sends contiguous runs of changed pixels. Transparent overlays use the closest color available in the existing 16-color LCD shadow. USB captures from the shadow have lower color precision than the physical panel.
 
 The generated tables are checked in. Run `python3 scripts/generate_ui_fonts.py` to rebuild the six variable-width sets with Pillow and DejaVu Sans and Sans Mono. The generator reads character order, line height, widths and advances from `scripts/ui_font_metrics.json`. The fixed-cell font is generated separately. To regenerate the fixed-cell font, run `python3 scripts/generate_can_font.py` with Pillow and DejaVu Sans Mono installed, or supply the path to the regular TTF as the first argument. Keep the [font notice](../../firmware/src/fonts/LICENSE-DejaVu.txt) with distributions.
 
 ## Reproduce the offline checks
 
+The FPGA testbench drives both ADC inputs, crosses zero and exercises both hysteresis boundaries. It checks clipping on CAN-L alone, reads at 15, 30, 60 and 62.5 MHz in simulation, verifies the 511/512-run encoding boundary and replays traffic through SPI at 60 MHz. Hardware uses 60 MHz.
+
 Run in the configured Linux build environment from the repository root.
 
 ```sh
-make -C firmware test-can-listen
+make -C firmware test-can-listen test-fft-compact
+make -C firmware can-rtl-check
+bash fpga/build.sh --can
+# Only when replacing the routed CAN image. The checked-in header uses
+# zopfli 0.4.3. Omit --zopfli to regenerate using the Python standard library.
+python3 scripts/boot_asset.py fpga/out/can.fs firmware/src/drivers/can_payload.h --can --zopfli
+python3 firmware/tests/test_boot_assets.py fpga/out/can.fs
+make -C firmware guest-instrument RESIDENT=1 DISPLAY_PIPELINE=1 CAN_LISTEN=1
+# Linked Cortex-M4 replay with Python Unicorn and the preceding can-rtl-check outputs
+python3 scripts/compare_can_rtl.py firmware/build-resident/firmware.elf firmware/build
+# Optional decoder instruction counts for back-to-back frames
+python3 scripts/profile_can.py firmware/build-resident/firmware.elf
+# Legacy instrument and streaming guest
 bash fpga/build.sh
 make -C firmware guest-stream
 # Optional comparison without the monitor
@@ -98,10 +137,13 @@ make -C firmware guest-stream CAN_LISTEN=0 BUILD_DIR=build-nocan
 
 Set `CAN_SHOTS` to an existing absolute directory for PPM screens, or `CAN_LOG` to an absolute path for optional replay of a standard 11-bit Classical candump log. Replay reconstructs the physical bit stream at 500 kbit/s from IDs and payloads. Original edge timing and checksums are unavailable in that format.
 
+The four `tests/fixtures/can_bench.txt` rows contain ID in hex, extended flag, payload and one 4,096-decision bank from `can bank` in hex. Each was captured separately on the isolated 1 Mbit/s bench. The host checks both packed and run decoding on those same samples. It also compares 1,400 fragmented or damaged synthetic cases against the general parser, including the complete state after each bank.
+
 The 100 wire fixtures use output from [Pierre Molinaro's independent generators](https://github.com/pierremolinaro/canfd-plugin-for-saleae-logic-analyzer/tree/e74bb6b49885bb27f8741849553e73fefcefb11a). Each line uses 0/1 for nominal bits and 2/3 for data-phase bits. The C tests specify the expected identifiers, formats and payloads independently. The driver harness exercises the production state machine with simulated registers. It cannot verify peripheral wiring or service time.
 
 | Offline check | Result |
 |---|---|
+| ADC stimulus through simulated CAN FPGA, SPI and production decoder | The host and linked Cortex-M4 tests each matched all 102 frames and timestamps across 105 encoded banks and one packed noise bank. Includes ISO FD at 2 Mbit/s, loss of lock and reacquisition at 250 kbit/s with 1 Mbit/s data. |
 | All ten nominal rates, 16 sample offsets, Classical and ISO FD including both switched rates | 21,120 cases passed |
 | 500 kbit/s and switched 2 Mbit/s where applicable, ±1,000 ppm and alternating ±10 ns edge displacement | 3,200 cases passed. This is a tested envelope, not a maximum. |
 | Damaged frame followed by a good frame, and interrupted frame followed by a good frame | 100 of each recovered |
@@ -113,6 +155,39 @@ The 100 wire fixtures use output from [Pierre Molinaro's independent generators]
 ## Classical CAN bench results
 
 ![Handheld CAN Monitor showing both test payloads at 500 kbit/s](../screenshots/can-bench-500k.png)
+
+### Dedicated image
+
+OpenScope CRC `07671D1A` ran on a 2C53T with 1× probes on CAN-H and CAN-L and an isolated LS_CANable v2.1. With no ACK peer, each request produced repeated attempts. These tests measure decoder load and loss at the bank boundary. They cannot establish a frame delivery ratio against independent traffic.
+
+| Live extended frames at 1 Mbit/s | Standard frame in binary |
+|---|---|
+| ![Rolling history of extended ID 15555555](../screenshots/can-1m-history-extended.png) | ![ID 123 showing the eight payload bytes in binary with no ACK](../screenshots/can-1m-binary.png) |
+
+Automatic differential lock passed at all ten presets. Both single-channel inputs passed at 125, 500 and 1,000 kbit/s. Other checks covered standard and extended IDs, remote requests, lengths 0–8, rate changes, manual sample points, thresholds, pause, filters, 256 live rows and 512 history entries.
+
+For ID `555`, each eight-byte payload began with the indicated number of `55` bytes followed by zeros. The same 1 Mbit/s bench and approximately 1.05-second measurement window were used for each row. Block loss is discarded banks divided by the observed sequence advance.
+
+| Leading 55 bytes | Earlier build | Dedicated image | New peak queue / 27 |
+|---:|---:|---:|---:|
+| 0 | 0% | 0% | 2 |
+| 2 | 0% | 0% | 2 |
+| 3 | 3.98% | 0% | 3 |
+| 4 | 7.31% | 0% | 3 |
+| 6 | 14.34% | 0% | 3 |
+| 8 | 20.52% | 0% | 4 |
+
+The eight rate transitions returned a matching rate and fresh frames within 57.5 ms of local echo. This time includes USB polling.
+
+The extended ID `15555555` with eight `55` bytes stressed the identifier path too. An early dedicated build lost 4,822 banks by the last active poll. The locked parser now handles successive runs without going back through rate selection on each edge. In the 31-second repeat the scope counted 214,903 attempts with zero gaps or discarded banks. Peak queue occupancy was 3 of 27. All six rolling-history captures had matching header, payload and trailer CRCs.
+
+Two 30-second runs at 1 Mbit/s accepted 235,869 and 235,289 attempts on ID `123`. Both crossed a sequence wrap without a missing bank, discard or tag repair. All 512 retained payloads matched after each run. Ten captures during navigation passed screenshot CRC checks in the second run. Two further checks of rolling history at 500 kbit/s and 1 Mbit/s matched both CRCs. Eight cropped images matched the same pixels in a frozen full-screen capture. In a separate 64-burst test the scope counted 54 stuffing errors and one CRC error in stop intervals. Counters did not rise during startup or steady traffic. Stopping this adapter can truncate a frame. Keep these counters visible.
+
+The host regression ends each of 100 reference bit patterns at every bit boundary and follows idle bus time with a complete frame. Of 15,818 endings, 1,494 were already indistinguishable from complete transmissions with or without ACK. The remaining 14,324 produced exactly one parser error each (13,858 stuffing, 143 CRC, 323 form). Every following frame decoded correctly. This shows how an interrupted transmission can produce those errors. It cannot identify where a particular physical burst ended.
+
+Across the three final histories, each with 512 matching records, consecutive start bits were 1,595–1,597 samples apart for the standard ID and 1,807–1,809 for the extended ID. At the nominal 12.5 MHz decision rate that averages about 7,830 and 6,913 attempts per second respectively. These last 511 intervals per run show no doubled spacing. They cover only the retained windows.
+
+### Earlier shared image
 
 The resident OpenScope build with CRC `28C3DA9A` received short bursts from a USB-only LS_CANable v2.1 using two 1× probes in differential mode. Each fresh session started with automatic timing. ID `123` carried `11 22 33 44 AA 55 00 FF` and ID `456` carried `43 41 4E 00 55 AA FE 01`. The console returned both payloads at every speed. There was no ACK-capable peer. The counts include repeated transmissions of each test frame.
 
@@ -127,6 +202,6 @@ No CRC errors, format errors, discarded reads or capture gaps were reported. The
 
 ## Physical acceptance still open
 
-The six slower presets, single-channel inputs and sustained reception on an acknowledged bus still need testing. Use an independent receiver to compare frame order, identifiers, DLC, data and relative timestamps over a common interval. Include a run longer than 22 seconds for tag wrap. Repeat with the three input configurations, inspecting frames and stopping and resuming. Record gaps, queue depth, peak service times and memory margins.
+Sustained reception with an ACK-capable peer still needs testing. Use an independent receiver to compare frame order, identifiers, DLC, data and relative timestamps over a common interval. Include a run longer than 22 seconds for tag wrap. Repeat with the three input configurations, inspecting frames and stopping and resuming. Record gaps, queue depth, peak service times and memory margins.
 
 Validate FD separately using a verified FD-capable source, ACK-capable peer and independent receiver on a controlled bench. Include mixed frames, extended IDs, 64-byte payloads and sustained switched traffic. Require matching frames and no unexplained loss before claiming continuous 2 Mbit/s support.

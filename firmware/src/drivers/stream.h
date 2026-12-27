@@ -34,7 +34,7 @@ bool stream_usb_online(void);
 void stream_usb_stalled(void);
 bool stream_usb_push(uint8_t *p, uint16_t n);
 #ifdef STREAM_BITMAP
-enum { IMAGE_NORMAL, IMAGE_USB, IMAGE_RETURN };
+enum { IMAGE_NORMAL, IMAGE_USB, IMAGE_RETURN, IMAGE_CAN, IMAGE_CAN_RETURN };
 unsigned stream_boot_image(void);
 bool stream_check_boot(bool streaming);
 void stream_boot_failed(void);

@@ -115,6 +115,9 @@ BENCH_ARG_RULES = {
 NEVER_SHELL_WHAT = ("flash writes, boot changes, resets, writes to caller-chosen addresses "
                     "or pins, FPGA run-pin pulses, SPI3 pin takeover")
 NEVER_SHELL_ROWS = {
+    "rsmaint": "restarts the resident firmware for component service",
+    "rsradio confirm": "restarts the scope into the radio application",
+    "can exit": "resets the resident scope to leave the CAN image",
     "fwload": "stages a firmware image into the W25Q cache (erases and writes it)",
     "fwapply": "erases and reprograms the MCU application flash, then resets",
     "fwswap": "installs a cached image over the MCU application flash, then resets",

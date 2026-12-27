@@ -259,6 +259,11 @@ void lcd_set_orientation(uint8_t madctl);
 #define LCD_SHADOW_STRIDE  ((LCD_WIDTH + 1) / 2)
 #define LCD_SHADOW_HEIGHT  LCD_HEIGHT
 const uint8_t *lcd_shadow_bits(void);
+#if defined(DISPLAY_PIPELINE) && !defined(SDR_GUEST)
+#include <stdbool.h>
+bool display_snapshot_begin(void);
+void display_snapshot_end(void);
+#endif
 uint16_t lcd_shadow_pixel(uint16_t x, uint16_t y);
 void lcd_shadow_clear(void);
 void lcd_shadow_set_page(uint16_t y);

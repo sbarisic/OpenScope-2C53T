@@ -14,23 +14,25 @@ Press **OK** to enter the highlighted mode or **MENU** to cancel.
 
 | Left column | Right column |
 |---|---|
-| Oscilloscope | CAN Monitor |
+| Oscilloscope | [CAN Monitor](design/can_monitor.md#handheld-controls) |
 | Multimeter | USB Streaming |
 | Signal Generator | Settings |
+| | SDR (resident build) |
 
 Grey entries are unavailable in that build. In a submenu, tap **MENU** to
 go back one level or hold it for **500 ms** to open Select mode directly.
 The meter Function and View pickers follow the same rule.
 
-In CAN Monitor, back out to the list and press **MENU** to exit. In USB
-Streaming press **OK** to stop and exit. After either tool stops, choose
-the next destination with **OK**. MENU cannot restart a stopped tool.
+In **CAN Monitor**, use **MOVE** to switch between live IDs and history,
+**OK** to freeze or resume, and **SELECT** to inspect a frame. Press
+**AUTO** for statistics, then **LEFT** or **RIGHT** for receiver performance.
+Back out to either list and press **MENU** to exit. The resident build restarts
+and USB briefly disconnects on entry and exit. It loads a dedicated FPGA
+design each time. Leaving CAN clears the session, including history and filters.
+
+In **USB Streaming**, press **OK** to stop and exit. After either tool stops,
+choose the next destination with **OK**. MENU cannot restart a stopped tool.
 Settings also retains shortcuts to both tools.
-
--------------------------------------------------------+
-```
-
-If you're inside a Settings sub-menu, **MENU** goes back to the top-level Settings list first, then cycles to Oscilloscope on the next press.
 
 ---
 

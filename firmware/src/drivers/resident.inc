@@ -34,7 +34,7 @@ void rs_dispatch(uint32_t cause)
     uint32_t word=TOKEN[0],inverse=TOKEN[1];
     TOKEN[0]=TOKEN[1]=0;
     software=(cause & (POWER_RSTF_SW|POWER_RSTF_POR|POWER_RSTF_WDT|POWER_RSTF_WWDT|POWER_RSTF_LP))==POWER_RSTF_SW;
-    if(!software || word!=~inverse || word-COOKIE>RS_PASSED) return;
+    if(!software || word!=~inverse || word-COOKIE>RS_CAN_RETURN) return;
     boot=word-COOKIE;
     if(boot!=RS_RADIO_BOOT && boot!=RS_TRIAL) return;
     if(!rs_valid(RS_SCOPE) || !rs_valid(RS_RADIO) || !rs_valid(RS_SDR)) {

@@ -55,43 +55,10 @@ static inline void end_data(cr_parser *p)
     }
 }
 
-/* ISO 11898-1 frame formats. See CiA, Cyclic redundancy check in CAN
- * frames. Dynamic stuffing ends at the final FD data bit (DLC if empty).
- * The fixed bits before SBC and each group of four CRC bits are inverted
- * copies of their predecessor, excluded from the checksum. */
-static inline unsigned consume(cr_parser *p, unsigned bit, unsigned data_period)
+/* Keep the larger field transitions out of the per-bit loop. */
+static __attribute__((noinline)) unsigned finish_field(cr_parser *p,unsigned data_period)
 {
-    cr_frame *f = &p->frame;
-    if (p->fixed) {
-        p->fixed = 0;
-        if (bit == p->prev) return BAD_STUFF;
-        p->prev = bit;
-        return MORE;
-    }
-    if (p->field <= CHECK15 || (p->field == DELIMITER && p->repeated == 5)) {
-        /* Past FDF, Classical frames need only the CRC-15 path. */
-        if (p->field <= FDF || ((f->flags & CR_FD) && p->field < CHECK15))
-            fd_check(p,bit);
-        if (p->repeated == 5) {
-            if (bit == p->prev) return BAD_STUFF;
-            p->prev = bit;
-            p->repeated = 1;
-            p->stuff++;
-            return MORE;
-        }
-        p->repeated = bit == p->prev ? p->repeated+1 : 1;
-        if (p->field < CHECK15)
-            p->crc15 = step(p->crc15, bit, 15, 0x4599);
-    } else if (p->field == COUNT) {
-        fd_check(p,bit);
-        p->repeated = 0;
-    }
-    p->prev = bit;
-    p->value = p->value * 2u + bit;
-    if (--p->left) {
-        if (p->field == FD_CRC && (p->left & 3) == 1) p->fixed = 1;
-        return MORE;
-    }
+    cr_frame *f=&p->frame;
     unsigned x = p->value;
     switch (p->field) {
     case BASE:
@@ -170,16 +137,16 @@ static inline unsigned consume(cr_parser *p, unsigned bit, unsigned data_period)
         field(p,DELIMITER,1);
         break;
     case DELIMITER:
-        if (!bit) return BAD_FORM;
+        if (!x) return BAD_FORM;
         p->fast = 0;
         field(p,ACK,1);
         break;
     case ACK:
-        if (!bit) f->flags |= CR_ACK;
+        if (!x) f->flags |= CR_ACK;
         field(p,ACK_END,1);
         break;
     case ACK_END:
-        if (!bit) return BAD_FORM;
+        if (!x) return BAD_FORM;
         field(p,EOF_BITS,7);
         break;
     case EOF_BITS:
@@ -187,6 +154,51 @@ static inline unsigned consume(cr_parser *p, unsigned bit, unsigned data_period)
     default: return BAD_FORM;
     }
     return MORE;
+}
+
+/* ISO 11898-1 frame formats. See CiA, Cyclic redundancy check in CAN
+ * frames. Dynamic stuffing ends at the final FD data bit (DLC if empty).
+ * The fixed bits before SBC and each group of four CRC bits are inverted
+ * copies of their predecessor, excluded from the checksum. */
+static inline unsigned consume(cr_parser *p, unsigned bit, unsigned data_period, bool classic)
+{
+    cr_frame *f = &p->frame;
+    if (p->fixed) {
+        p->fixed = 0;
+        if (bit == p->prev) return BAD_STUFF;
+        p->prev = bit;
+        return MORE;
+    }
+    if (p->field <= CHECK15 || (p->field == DELIMITER && p->repeated == 5)) {
+        /* Past FDF, Classical frames need only CRC-15. Once the FD
+         * length is known, only its selected CRC covers payload and stuff. */
+        bool payload=!classic && p->field==DATA && (f->flags&CR_FD);
+        if (payload) {
+            if (f->len<=16) p->crc17=step(p->crc17,bit,17,0x1685b);
+            else p->crc21=step(p->crc21,bit,21,0x102899);
+        } else if (p->field <= FDF || ((f->flags & CR_FD) && p->field < CHECK15))
+            fd_check(p,bit);
+        if (p->repeated == 5) {
+            if (bit == p->prev) return BAD_STUFF;
+            p->prev = bit;
+            p->repeated = 1;
+            p->stuff++;
+            return MORE;
+        }
+        p->repeated = bit == p->prev ? p->repeated+1 : 1;
+        if (p->field < CHECK15 && !payload)
+            p->crc15 = step(p->crc15, bit, 15, 0x4599);
+    } else if (p->field == COUNT) {
+        fd_check(p,bit);
+        p->repeated = 0;
+    }
+    p->prev = bit;
+    p->value = p->value * 2u + bit;
+    if (--p->left) {
+        if (p->field == FD_CRC && (p->left & 3) == 1) p->fixed = 1;
+        return MORE;
+    }
+    return finish_field(p,data_period);
 }
 
 void cr_init(cr_rx *r, unsigned rate, unsigned data_rate, unsigned point,
@@ -243,17 +255,27 @@ static void search(cr_rx *r)
     for (unsigned j=0;j<CR_RATES;j++) r->parser[j].field = r->alt[j].field = WAIT;
 }
 
-/* Process a constant-level span without iterating over idle samples.
- * Keep phase relative to this span, so a bank split needs no special
- * alignment. Only a recessive-to-dominant edge can resynchronize a frame.
- * Limit correction to one fifth of a bit to reject large excursions. */
-static inline void span(cr_rx *r, unsigned level, unsigned n)
+static inline void advance(cr_rx *r, unsigned level, unsigned n)
 {
-    int32_t duration = (int32_t)n * 16;
-    bool falling = r->last && !level;
-    /* A faster bus can leave too little recessive time to even start a
-     * parser at the previous rate. Bound this search by activity, never
-     * by silence. 1024 falling edges exceed any legal stuffed frame. */
+    r->last=level;
+    r->ticks+=n;
+    if (!level) r->idle=0;
+    else if (r->idle<1000000) r->idle+=n*16;
+}
+
+static inline void reject(cr_rx *r,unsigned out)
+{
+    r->errors[out-BAD_CRC]++;
+    if (!r->manual && ++r->failures>=8) search(r);
+}
+
+/* Process a constant-level span without iterating over idle samples.
+ * Only a recessive-to-dominant edge can resynchronize a frame.
+ * Limit correction to one fifth of a bit to reject large excursions. */
+static void span(cr_rx *r, unsigned level, unsigned n)
+{
+    int32_t duration=(int32_t)n*16;
+    bool falling=r->last && !level;
     if (falling && r->rate && !r->manual && ++r->edges>=1024) search(r);
     unsigned first = r->rate ? r->rate : 1;
     unsigned end = r->rate ? first : CR_RATES;
@@ -283,7 +305,7 @@ static inline void span(cr_rx *r, unsigned level, unsigned n)
             }
             while (p->next < duration) {
                 bool brs = p->field==BRS && !data && !attempt;
-                unsigned out = consume(p,level,data==1 ? 200 : 100);
+                unsigned out = consume(p,level,data==1 ? 200 : 100,false);
                 if (brs && p->fast) {
                     *alt=*p;
                     alt->period=200;
@@ -301,10 +323,7 @@ static inline void span(cr_rx *r, unsigned level, unsigned n)
                          * data-rate hypotheses failed. Keep manual timing. */
                         if (!r->point && !r->confirmed_fd && (p->frame.flags & CR_BRS))
                             r->phase[rate-1]=(r->phase[rate-1]+1)%sizeof points;
-                        if (r->rate) {
-                            r->errors[out-BAD_CRC]++;
-                            if (!r->manual && ++r->failures >= 8) search(r);
-                        }
+                        if (r->rate) reject(r,out);
                     }
                     break;
                 }
@@ -315,18 +334,197 @@ static inline void span(cr_rx *r, unsigned level, unsigned n)
         }
     }
 done:
-    r->last = level;
-    r->ticks += n;
-    if (!level) r->idle = 0;
-    else if (r->idle < 1000000) r->idle += duration;
+    advance(r,level,n);
 }
+
+/* After DLC and rate selection the payload needs a single CRC.
+ * At most five consecutive bit samples can have the same level.
+ * A run can cross one byte boundary, never two. Hand the last payload bit
+ * to consume() so it can transition to COUNT or CHECK15 mid-run.
+ * Malformed stuffing and rate search stay on the general parser. */
+#ifndef CR_REFERENCE
+static __attribute__((noinline)) const uint8_t *payload_runs(
+    cr_rx *r,cr_parser *p,unsigned rate,const uint8_t *v,const uint8_t *end)
+{
+    unsigned point=r->point ? r->point : points[r->phase[rate-1]];
+    int period=p->period,aim=period*(int)point/100-8,limit=period/5;
+    int next=p->next;
+    bool fd=(p->frame.flags & CR_FD)!=0;
+    bool short_crc=p->frame.len<=16;
+    uint32_t crc=!fd ? p->crc15:short_crc ? p->crc17:p->crc21;
+    uint32_t poly=!fd ? 0x4599:short_crc ? 0x1685b : 0x102899;
+    unsigned width=!fd ? 15:short_crc ? 17 : 21;
+    unsigned left=p->left,x=p->value,prev=p->prev,repeat=p->repeated;
+    unsigned last=r->last,edges=r->edges,idle=r->idle;
+    unsigned index=p->index,ticks=0;
+    while (v<end && index<p->frame.len) {
+        unsigned level=*v>>7,n=(*v&127)+1;
+        int duration=n*16;
+        bool fall=last && !level;
+        int sample=next;
+        if (fall) {
+            if (!r->manual && edges>=1023) break;
+            int d=aim-next;
+            if (d>=-limit && d<=limit) sample=aim;
+        }
+        /* Leave an invalid run untouched for the normal error path. */
+        if (sample<duration) {
+            unsigned room=level!=prev ? 5 : 5-repeat;
+            if (sample+(int)room*period<duration) break;
+            if (index+1==p->frame.len && sample+((int)left-1)*period<duration) break;
+        }
+        if (fall && !r->manual) edges++;
+        next=sample;
+        while (next<duration) {
+            next+=period;
+            if (fd || repeat!=5) crc=step(crc,level,width,poly);
+            if (repeat==5) {
+                repeat=1;
+                prev=level;
+                p->stuff++;
+                continue;
+            }
+            repeat=prev==level ? repeat+1 : 1;
+            prev=level;
+            x=(x<<1)|level;
+            if (!--left) {
+                p->frame.data[index++]=x;
+                left=8;
+                x=0;
+            }
+        }
+        next-=duration;
+        last=level;
+        if (!level) idle=0;
+        else if (idle<1000000) idle+=duration;
+        ticks+=n;
+        ++v;
+    }
+    p->next=next;
+    if (!fd) p->crc15=crc; else if (short_crc) p->crc17=crc; else p->crc21=crc;
+    p->value=x; p->left=left; p->prev=prev; p->repeated=repeat; p->index=index;
+    r->last=last; r->idle=idle; r->edges=edges; r->ticks+=ticks;
+    return v;
+}
+#endif
+
+/* A locked Classical frame needs only one parser. Keep its sample phase,
+ * period and resync limits local across runs. Rejoin the general parser at
+ * the first idle, FD or rate-search boundary. The bit and field checks are
+ * shared. Only a recessive FDF can introduce FD and the following reserved
+ * bit must be dominant, so this run can never reach a valid BRS. */
+static void feed_runs(cr_rx *r,const uint8_t *v,unsigned count)
+{
+    const uint8_t *end=v+count;
+    while (v<end) {
+        unsigned x=*v++;
+        span(r,x>>7,(x&127)+1);
+#ifndef CR_REFERENCE
+        unsigned rate=r->rate;
+        if (!rate || r->alt[rate-1].field) continue;
+        cr_parser *p=&r->parser[rate-1];
+        if (p->field==DATA) {
+            v=payload_runs(r,p,rate,v,end);
+            continue;
+        }
+        unsigned point=r->point ? r->point : points[r->phase[rate-1]];
+        int32_t period=periods[rate],aim=period*(int)point/100-8,limit=period/5;
+        while (v<end && p->field && p->field!=DATA && !(p->frame.flags & CR_FD)) {
+            unsigned level=*v>>7,n=(*v&127)+1;
+            int32_t duration=n*16;
+            if (r->last && !level) {
+                if (!r->manual) {
+                    if (r->edges>=1023) break; /* span handles loss of lock */
+                    r->edges++;
+                }
+                int32_t d=aim-p->next;
+                if (d>=-limit && d<=limit) p->next=aim;
+            }
+            v++;
+            while (p->next<duration) {
+                unsigned out=consume(p,level,100,true);
+                if (out!=MORE) {
+                    p->field=WAIT;
+                    if (out==COMPLETE) accept(r,rate,0,&p->frame);
+                    else {
+                        reject(r,out);
+                        p->next-=duration;
+                    }
+                    break;
+                }
+                p->next+=period;
+            }
+            if (p->field) p->next-=duration;
+            advance(r,level,n);
+        }
+#endif
+    }
+}
+
+#ifndef CR_REFERENCE
+/* Process two bit pairs (25 samples at 2 Mbit/s) per step in a
+ * transition-dense FD payload. The leading falling edge must be
+ * within the phase correction window. Each following 12/13-tick
+ * pair lands in that same window at the next falling edge. */
+static __attribute__((noinline)) unsigned pair_runs(
+    cr_rx *r,cr_parser *p,unsigned rate,const uint8_t *src,unsigned pos)
+{
+    unsigned point=r->point ? r->point : points[r->phase[rate-1]];
+    int aim=(int)point-8; /* period is 100 sixteenths of a sample */
+    if (!p->prev || p->repeated==5 || p->next<aim-20 || p->next>aim+20) return pos;
+    unsigned x=p->value,left=p->left;
+    unsigned prev_pos=pos, index=p->index;
+    unsigned width=p->frame.len>16 ? 21:17;
+    uint32_t poly=width==21?0x102899:0x1685b;
+    uint32_t crc=width==21?p->crc21:p->crc17;
+    unsigned edges=r->edges;
+    while (pos<=8*CR_BANK-32 && index+1<p->frame.len && edges<=1021) {
+        uint32_t w;
+        memcpy(&w,src+(pos>>3),4);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        w=__builtin_bswap32(w);
+#endif
+        w=(w<<(pos&7))>>7;
+        /* Each 25-bit word is 0101 sampled at 6.25 samples/bit.
+         * From left to right, the extra tick falls in run 1, 2, 3 or 4.
+         * No dynamic stuff can occur here. Never consume the last byte. */
+        if (w!=0x3f03f && w!=0x7f03f && w!=0x7e03f && w!=0x7e07f) break;
+        for (unsigned j=0;j<2;j++)
+            crc=step(step(crc,0,width,poly),1,width,poly);
+        x=(x<<4)|5;
+        if (left<=4) {
+            unsigned extra=4-left;
+            p->frame.data[index++]=x>>extra;
+            left=8-extra;
+            x&=(1u<<extra)-1;
+        } else left-=4;
+        if (!r->manual) edges+=2;
+        /* The second falling edge resyncs. A 13-tick final pair
+         * advances the next sample by 8 sixteenths, a 12-tick one
+         * delays it by 8. This also handles a continuing high level. */
+        r->idle=(w==0x7e07f ? 7:6)*16;
+        p->next=aim+(w==0x7e03f || w==0x7e07f ? -8:8);
+        p->repeated=1;
+        pos+=25;
+    }
+    p->left=left;
+    p->value=x;
+    p->index=index;
+    r->edges=edges;
+    r->ticks+=pos-prev_pos;
+    if (width==21) p->crc21=crc;
+    else p->crc17=crc;
+    return pos;
+}
+#endif
 
 void cr_feed(cr_rx *r, const uint8_t *bytes, unsigned len)
 {
     /* MSB first. Scan transition masks; avoid splitting a bit at each
      * byte, particularly at the slow rates. */
     unsigned run = 0, current = r->last;
-    for (unsigned i=0;i<len;i++) {
+    unsigned skip=0;
+    for (unsigned i=0;i<len;) {
         /* One transition mask per 32 samples. memcpy permits the two-byte
          * alignment of the DMA ring and arbitrary fragments in replay. */
         uint32_t b;
@@ -337,22 +535,41 @@ void cr_feed(cr_rx *r, const uint8_t *bytes, unsigned len)
             b=__builtin_bswap32(b);
 #endif
             width=32;
-            i+=3;
         } else b=(uint32_t)bytes[i]<<24;
         uint32_t transitions=b ^ (b>>1) ^ ((uint32_t)current<<31);
         if (width==8) transitions&=0xff000000u;
-        unsigned prev = 0;
+        unsigned prev = skip;
+        transitions &= ~0u >> skip;
+        skip=0;
         while (transitions) {
             unsigned at = __builtin_clz(transitions);
             run += at-prev;
             if (run) span(r,current,run);
+#ifndef CR_REFERENCE
+            if (current && len==CR_BANK && r->rate && !r->alt[r->rate-1].field) {
+                unsigned pos=i*8+at;
+                cr_parser *p=&r->parser[r->rate-1];
+                if (p->field==DATA && p->period==100 && pos<=8*CR_BANK-32) {
+                    unsigned z=pair_runs(r,p,r->rate,bytes,pos);
+                    if (z!=pos) {
+                        /* The last sample was recessive. Keep current=1. */
+                        i=z/8;
+                        skip=z&7;
+                        run=0;
+                        break;
+                    }
+                }
+            }
+#endif
             current ^= 1;
             prev = at;
             run = 0;
             transitions ^= 0x80000000u>>at;
         }
+        if (transitions) continue; /* Reload at the first unconsumed sample. */
         run += width-prev;
         if (run >= 4096) { span(r,current,run); run = 0; }
+        i+=width/8;
     }
     if (run) span(r,current,run);
 }
@@ -361,7 +578,13 @@ bool cr_bank(cr_rx *r, const uint8_t packet[520])
 {
     /* Bank ownership changes only at clock 4160. Never splice pieces of
      * different transactions. The caller applies a sub-wrap watchdog. */
-    if (packet[1]!=0xc3 || packet[2]!=0x31 || packet[3]!=0xd3) {
+    unsigned runs=packet[7] | ((packet[6]&4u)<<6);
+    /* Validate the entire encoded bank before delivering even one
+     * frame. A bad count would otherwise shift every later timestamp. */
+    unsigned ticks=0;
+    for (unsigned i=0;i<runs;i++) ticks+=1+(packet[8+i]&127u);
+    if (packet[1]!=0xc3 || packet[2]!=0x31 || packet[3]!=0xd3 ||
+        (packet[6]&0xf8) || ((packet[6]&2) ? ticks!=4096 : runs!=0)) {
         cr_gap(r,0);
         r->tagged = 0;
         return false;
@@ -379,6 +602,7 @@ bool cr_bank(cr_rx *r, const uint8_t packet[520])
     r->previous_tag = tag;
     r->tagged = 1;
     r->clipped |= packet[6]&1;
-    cr_feed(r,packet+8,CR_BANK);
+    if (runs) feed_runs(r,packet+8,runs);
+    else cr_feed(r,packet+8,CR_BANK);
     return true;
 }

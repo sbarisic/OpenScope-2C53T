@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import zlib
 
 from fs2header import read_fs_bits
 
@@ -159,6 +160,43 @@ def check_payload(raw, base, data, label, symbols, addresses, copies=1, array="f
         raise ValueError("incorrect USB payload label")
 
 
+def check_boot_assets(raw, base, symbols, addresses):
+    """Verify the actual linked streams, independent of zlib encoder version."""
+    from boot_asset import payload as source
+    sizes = {}
+
+    def unpack(name, expected):
+        found = [s for s in symbols if s.name == name]
+        if len(found) != 1:
+            raise ValueError(f"expected exactly one {name}")
+        pos = found[0].addr - base
+        data = raw[pos:pos + found[0].size]
+        if not data or raw.count(data) != 1:
+            raise ValueError(f"missing or repeated asset {name}")
+        reader = zlib.decompressobj(-15)
+        decoded = reader.decompress(data, expected + 1)
+        if len(decoded) != expected or not reader.eof or reader.unused_data:
+            raise ValueError(f"invalid length or trailing data in {name}")
+        sizes[name] = len(data)
+        return decoded
+
+    if "splash_packed" in addresses:
+        original = source(ROOT / "firmware/src/ui/splash_image.h", False)
+        if original in raw or unpack("splash_packed", len(original)) != original:
+            raise ValueError("splash changed or retained in two formats")
+    if "can_image_0_packed" in addresses or "can_image_1_packed" in addresses:
+        can = unpack("can_image_0_packed", 65536) + unpack("can_image_1_packed", 115638 - 65536)
+        header = (HEADER / "can_payload.h").read_text(encoding="utf-8")
+        digest = re.search(r"Source SHA256\s+\* ([a-f0-9]{64})", header)
+        if not digest or can in raw or sha256(can).hexdigest() != digest[1]:
+            raise ValueError("CAN image changed or retained in two formats")
+    if sizes:
+        for name in ("twiddleCoef_2048", "armBitRevIndexTable2048", "twiddleCoef_rfft_4096"):
+            if name in addresses:
+                raise ValueError(f"compact resident build retained redundant {name}")
+    return sizes
+
+
 def audit(elf, kind=None):
     raw, base, sections, symbols, addresses = inspect(elf)
     report = dict(sha256=sha256(raw).hexdigest(), bytes=len(raw), base=base, sections=sections)
@@ -172,6 +210,8 @@ def audit(elf, kind=None):
                 struct.unpack_from("<II",raw)!=(SP,addresses["Reset_Handler"]|1)):
             raise ValueError("resident vector, header or memory boundary")
         seal(role,raw)
+        if role == 0:
+            report["boot_assets"] = check_boot_assets(raw, base, symbols, addresses)
         for stem in ("scope","streaming","sdr"):
             if read_fs_bits(ROOT/"fpga/out"/(stem+".fs"))[0] in raw:
                 raise ValueError("resident guest embeds FPGA data")

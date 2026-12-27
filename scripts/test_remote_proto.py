@@ -175,8 +175,13 @@ MUTATIONS: tuple[Mutation, ...] = (
     ),
     Mutation(
         name="waveform: payload length unchecked",
-        old="    if (pkt->payload_len != 1) {\n        esp_comm_send_nak(ESP_ERR_BAD_LENGTH);\n        return;\n    }\n    mask = pkt->payload[0];",
-        new="    mask = pkt->payload[0];",
+        old="    if (pkt->payload_len != (lanes ? 0 : 1)) {",
+        new="    if (lanes && pkt->payload_len != 0) {",
+    ),
+    Mutation(
+        name="waveform: lanes payload length unchecked",
+        old="    if (pkt->payload_len != (lanes ? 0 : 1)) {",
+        new="    if (!lanes && pkt->payload_len != 1) {",
     ),
     Mutation(
         name="waveform: sample count bound removed",
@@ -247,13 +252,13 @@ MUTATIONS: tuple[Mutation, ...] = (
 
 
 def compile_and_run(source_text: str, workdir: Path) -> subprocess.CompletedProcess:
-    (workdir / "esp_comm.c").write_text(source_text)
+    (workdir / "esp_comm.c").write_text(source_text, encoding="utf-8")
     shutil.copy(HDR, workdir / "esp_comm.h")
     shutil.copy(TEST_C, workdir / "test_remote_proto.c")
     binary = workdir / "t"
     build = subprocess.run(
         ["cc", *CFLAGS, "-o", str(binary), str(workdir / "test_remote_proto.c"),
-         str(workdir / "esp_comm.c"), "-I", str(workdir)],
+         str(workdir / "esp_comm.c"), "-I", str(workdir), "-I", str(SRC.parent)],
         capture_output=True, text=True,
     )
     if build.returncode != 0:
@@ -268,12 +273,12 @@ class TestRemoteProto(unittest.TestCase):
 
     def test_base_suite_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
-            proc = compile_and_run(SRC.read_text(), Path(tmp))   # BuildFailed = error
+            proc = compile_and_run(SRC.read_text(encoding="utf-8"), Path(tmp))   # BuildFailed = error
             self.assertEqual(proc.returncode, 0,
                              f"base suite failed:\n{proc.stdout}\n{proc.stderr}")
 
     def test_mutations_are_caught(self):
-        base = SRC.read_text()
+        base = SRC.read_text(encoding="utf-8")
         for m in MUTATIONS:
             with self.subTest(mutation=m.name):
                 self.assertIn(m.old, base, f"mutation string not found (refactor?): {m.name}")
