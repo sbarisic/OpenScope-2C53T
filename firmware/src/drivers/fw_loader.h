@@ -97,6 +97,13 @@ typedef enum {
 void fw_loader_attach_scratch(uint8_t *buf, uint32_t len);
 
 /* Shell entry points (usb_debug.c). */
+#ifdef GUARDED_GUEST
+bool fw_loader_busy(void);
+uint32_t fw_running_size(void);
+uint32_t fw_running_crc(void);
+unsigned fw_backup_mask(void);
+extern volatile bool fw_installing;
+#endif
 bool fw_loader_begin(uint32_t size, uint32_t crc32, uint8_t slot);
 void fw_loader_abort(void);
 bool fw_loader_apply(void);              /* install the just-staged slot  */

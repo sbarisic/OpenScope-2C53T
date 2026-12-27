@@ -12,6 +12,7 @@
 #include "font.h"
 #include "theme.h"
 #include "watchdog.h"
+#include "fw_loader.h"
 #include "scope_state.h"
 #include "scope_layout.h"
 #include "math_channel.h"
@@ -169,7 +170,11 @@ static void draw_settings_top(void)
         if (i == 6) value = ">";        /* Bode Plot */
         if (i == 7) value = startup_mode_name(startup_mode);
         if (i == 8) value = ">";        /* About: has detail screen */
-        if (i == 10) value = "DFU";     /* Firmware Update: reboot to bootloader */
+#ifdef GUEST_BUILD
+        if (i == 10) value = "USB";
+#else
+        if (i == 10) value = "DFU";
+#endif     /* Firmware Update: reboot to bootloader */
 
         draw_menu_item(i, scroll, selected, settings_items[i], value, th);
     }
@@ -277,12 +282,37 @@ static void draw_settings_about(void)
  * Public entry point — dispatches by depth
  * ═══════════════════════════════════════════════════════════════════ */
 
+#ifdef GUEST_BUILD
+void draw_settings_screen_update(void)
+{
+
+        const theme_t *t=theme_get();
+        const char *label[]={"USB ready","Receiving","Verified","Failed"};
+        char msg[42];
+        lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-16,t->background);
+        draw_page_title("USB Firmware Update",t);
+        snprintf(msg,sizeof msg,"%s  %lu / %lu",label[fw_loader_state()],
+                 (unsigned long)fw_loader_bytes(),(unsigned long)fw_loader_expected());
+#ifdef GUARDED_GUEST
+        if (fw_installing) snprintf(msg,sizeof msg,"Installing, then restart");
+#endif
+        if (fw_loader_state()==FW_LOADER_ERROR)
+            snprintf(msg,sizeof msg,"Failed  code %u",fw_loader_error());
+        font_draw_string(14,86,msg,t->highlight,t->background,&font_medium);
+        font_draw_string(14,124,"Run cdc_flash.py on PC",t->text_primary,t->background,&font_medium);
+        font_draw_string(14,154,"Keep USB connected",t->text_primary,t->background,&font_medium);
+}
+#endif
+
 void draw_settings_screen(void)
 {
 #ifdef DISPLAY_PIPELINE
     if (settings_depth) settings_invalidate();
 #endif
     switch (settings_depth) {
+#ifdef GUEST_BUILD
+    case 7: draw_settings_screen_update(); break;
+#endif
     case 1:  draw_settings_osc();              break;
     case 2:  draw_settings_about();            break;
     case 3:  draw_settings_math();             break;

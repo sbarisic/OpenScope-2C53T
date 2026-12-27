@@ -30,6 +30,7 @@ extern void system_clock_config(void);
 #include "scope_state.h"
 #include "scope_cal.h"
 #include "input_handler.h"
+#include "fw_loader.h"
 #include "theme.h"
 #include "math_channel.h"
 #include "component_test.h"
@@ -570,6 +571,20 @@ static void vDisplayTask(void *pvParameters)
 
     for (;;) {
 #ifdef CH1_STREAM
+#ifdef GUARDED_GUEST
+        static bool was_busy;
+        if (fw_loader_busy()) {
+            static uint32_t previous;
+            uint32_t state=(fw_installing?8u:fw_loader_state())*0x100000u+fw_loader_bytes();
+            if (!was_busy || state!=previous) draw_settings_screen_update();
+            previous=state;
+            was_busy=true;
+            health_checkin(health_slot_display);
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        if (was_busy) { was_busy=false; ui_request_redraw_all(); }
+#endif
         if (stream_pending()) {
             stream_screen();
             health_checkin(health_slot_display);
@@ -1030,9 +1045,19 @@ static void vInputTask(void *pvParameters)
         }
 #endif
 
+#ifdef GUARDED_GUEST
+        if (fw_loader_busy()) {
+            xQueueReceive(xInputQueue,&pressed,pdMS_TO_TICKS(100));
+            health_checkin(health_slot_input);
+            continue;
+        }
+#endif
         /* Block until TMR3 ISR confirms a debounced button press */
         if (xQueueReceive(xInputQueue, &pressed, pdMS_TO_TICKS(100)) == pdTRUE) {
 #ifdef CH1_STREAM
+#ifdef GUARDED_GUEST
+            if (fw_loader_busy()) continue;
+#endif
             if (pair_test_active()) {
                 pair_test_service(true);
                 if (pressed!=BTN_POWER) continue;

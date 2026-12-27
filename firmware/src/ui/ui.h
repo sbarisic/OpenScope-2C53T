@@ -289,6 +289,7 @@ void draw_siggen_screen(uint32_t frame);
 void draw_siggen_hints(void);      /* in the bottom bar */
 
 /* settings_ui.c */
+void draw_settings_screen_update(void);
 void draw_settings_screen(void);
 #ifdef DISPLAY_PIPELINE
 void settings_invalidate(void);

@@ -1653,7 +1653,7 @@ guest-backports:
 $(BUILD_DIR)/stream.o: CFLAGS += -O2
 ifeq ($(BACKPORTS),1)
 LDSCRIPT = ld/at32f403a_guest.ld
-CFLAGS += -I$(BUILD_DIR) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"backport_scope.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM -DSTREAM_BITMAP -DDISPLAY_PIPELINE
+CFLAGS += -DGUARDED_GUEST -I$(BUILD_DIR) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"backport_scope.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM -DSTREAM_BITMAP -DDISPLAY_PIPELINE
 ifeq ($(RAW_FPGA),1)
 $(BUILD_DIR)/fpga_payload.o: $(BUILD_DIR)/backport_scope.h $(BUILD_DIR)/fpga_bitstream_bitmap.h
 $(BUILD_DIR)/backport_scope.h: ../fpga/out/scope.fs ../scripts/fs2header.py | $(BUILD_DIR)
@@ -1689,3 +1689,9 @@ test-image-request: | $(BUILD_DIR)
 test-ch1-pair: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/dsp tests/test_ch1_pair.c -lm -o $(BUILD_DIR)/test_ch1_pair
 	$(BUILD_DIR)/test_ch1_pair
+
+.PHONY: test-guest-guard
+test-guest-guard: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Werror -DFW_LOADER_HOST_TEST -DGUARDED_GUEST -Isrc/drivers tests/test_guard.c -o $(BUILD_DIR)/test_guard
+	$(BUILD_DIR)/test_guard
+	python3 ../scripts/test_guest_guard.py

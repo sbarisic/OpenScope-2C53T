@@ -72,7 +72,7 @@ typedef struct {
     uint32_t reserved;
 } fwl_manifest_t;
 
-static fw_loader_state_t fwl_state;
+static volatile fw_loader_state_t fwl_state;
 static fw_loader_error_t fwl_error;
 static uint8_t  fwl_slot;         /* 0 = A, 1 = B */
 static uint32_t fwl_expected;
@@ -200,8 +200,68 @@ static void fwl_fail(fw_loader_error_t err)
     fwl_error = err;
 }
 
+#ifdef GUARDED_GUEST
+/* This layout has 97 vectors followed by a fixed compatibility tag. Neither
+ * FWC1 alone nor a valid SP distinguishes a resident dispatcher from a guest. */
+__attribute__((section(".guest_id"),used))
+static const char guest_id[] = "OSG2C53T:07000:B9000:1";
+volatile bool fw_installing;
+bool fw_loader_busy(void)
+{
+    return fw_installing || fw_loader_active() || fwl_state == FW_LOADER_STAGED;
+}
+static bool guest_header(const uint8_t *b, uint32_t size)
+{
+    uint32_t sp, pc;
+    memcpy(&sp,b,4);
+    memcpy(&pc,b+4,4);
+    return sp == 0x20037fe0 && (pc & 1) && pc >= FWL_APP_BASE+0x184+sizeof guest_id &&
+           pc < FWL_APP_BASE+size && !memcmp(b+0x184,guest_id,sizeof guest_id);
+}
+#ifdef FW_LOADER_HOST_TEST
+extern uint8_t fw_test_app[8192];
+#define RUNNING_APP fw_test_app
+uint32_t fw_running_size(void) { return 8192; }
+#else
+#define RUNNING_APP ((const uint8_t *)FWL_APP_BASE)
+extern uint8_t _sidata, _sdata, _edata;
+uint32_t fw_running_size(void)
+{
+    return (uintptr_t)&_sidata + ((uintptr_t)&_edata-(uintptr_t)&_sdata) - FWL_APP_BASE;
+}
+#endif
+uint32_t fw_running_crc(void)
+{
+    return ~fwl_crc32_update(~0u,RUNNING_APP,fw_running_size());
+}
+/* Compare every byte, including the copied RAM installer. The manifest is
+ * written last by the staging protocol but can outlive corrupt slot data. */
+unsigned fw_backup_mask(void)
+{
+    uint32_t n=fw_running_size(), mask=0;
+    const uint8_t *app=RUNNING_APP;
+    if (!fwl_buf || fw_loader_active() || n>FWL_DATA_MAX || !guest_header(app,n)) return 0;
+    uint32_t crc=fw_running_crc();
+    for (unsigned i=0;i<2;++i) {
+        if (fw_loader_slot_size(i)!=n || fw_loader_slot_crc(i)!=crc) continue;
+        uint32_t at=0;
+        while (at<n) {
+            uint32_t take=n-at>FWL_CHUNK ? FWL_CHUNK:n-at;
+            if (fwl_w25q_read(fwl_slot_base(i)+FWL_DATA_OFF+at,fwl_buf,take) ||
+                memcmp(app+at,fwl_buf,take)) break;
+            at+=take;
+        }
+        if (at==n) mask |= 1u<<i;
+    }
+    return mask;
+}
+#endif
+
 bool fw_loader_begin(uint32_t size, uint32_t crc32, uint8_t slot)
 {
+#ifdef GUARDED_GUEST
+    if (fw_loader_busy() || slot>1 || !(fw_backup_mask() & (1u<<(slot^1)))) return false;
+#endif
     fwl_state = FW_LOADER_IDLE;
     fwl_error = FW_LOADER_ERR_NONE;
     fwl_received = 0;
@@ -230,6 +290,9 @@ bool fw_loader_begin(uint32_t size, uint32_t crc32, uint8_t slot)
 
 void fw_loader_abort(void)
 {
+#ifdef GUARDED_GUEST
+    if (fwl_state == FW_LOADER_STAGED && !fw_installing) fwl_state = FW_LOADER_IDLE;
+#endif
     if (fwl_state == FW_LOADER_RECEIVING) {
         fwl_fail(FW_LOADER_ERR_TIMEOUT);
     }
@@ -271,7 +334,7 @@ static void fwl_finish(void)
             fwl_fail(FW_LOADER_ERR_FLASH);
             return;
         }
-        crc = fwl_crc32_update(crc, fwl_buf, n);
+        crc = fwl_crc32_update(crc,fwl_buf,n);
     }
     if ((crc ^ 0xFFFFFFFFu) != fwl_crc_announced) {
         fwl_fail(FW_LOADER_ERR_CRC);
@@ -334,6 +397,12 @@ void fw_loader_feed(const uint8_t *data, uint16_t len)
 
         if (fwl_buf_fill == FWL_CHUNK ||
             fwl_received == fwl_expected) {
+#ifdef GUARDED_GUEST
+            if (fwl_received == FWL_CHUNK && !guest_header(fwl_buf,fwl_expected)) {
+                fwl_fail(FW_LOADER_ERR_VECTOR);
+                return;
+            }
+#endif
             if (!fwl_commit_chunk()) {
                 fwl_fail(FW_LOADER_ERR_FLASH);
                 return;
@@ -710,6 +779,13 @@ bool fw_loader_install_slot(uint8_t slot)
         fwl_fail(FW_LOADER_ERR_NO_IMAGE);
         return false;
     }
+#ifdef GUARDED_GUEST
+    if (slot != fwl_slot || m.size != fwl_expected || m.crc != fwl_crc_announced ||
+        !(fw_backup_mask() & (1u<<(slot^1)))) {
+        fwl_fail(FW_LOADER_ERR_NO_IMAGE);
+        return false;
+    }
+#endif
     data = fwl_slot_base(slot) + FWL_DATA_OFF;
 
     for (uint32_t off = 0; off < m.size; off += FWL_CHUNK) {
@@ -721,6 +797,12 @@ bool fw_loader_install_slot(uint8_t slot)
             fwl_fail(FW_LOADER_ERR_FLASH);
             return false;
         }
+#ifdef GUARDED_GUEST
+        if (!off && !guest_header(fwl_buf,m.size)) {
+            fwl_fail(FW_LOADER_ERR_VECTOR);
+            return false;
+        }
+#endif
         crc = fwl_crc32_update(crc, fwl_buf, n);
     }
     if ((crc ^ 0xFFFFFFFFu) != m.crc) {

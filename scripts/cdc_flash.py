@@ -369,20 +369,120 @@ def stage(s, args, data: bytes, crc: int) -> int | None:
 
 # ── main ────────────────────────────────────────────────────────────────────
 
+GUEST_TAG = b"OSG2C53T:07000:B9000:1\0"
+
+
+def guest_slot(reply, running, requested=None):
+    """The recovery mask is a full readback comparison on the device."""
+    m = re.fullmatch(r"guest1 2C53T 08007000 080C0000 (\d+) ([0-9A-F]{8}) ([123])",
+                     reply.strip())
+    if not m or int(m[1]) != len(running) or int(m[2], 16) != zlib.crc32(running):
+        raise ValueError("Unknown guest layout, running binary mismatch or no verified backup")
+    slot = requested or ("b" if int(m[3]) & 1 else "a")
+    if slot not in ("a", "b") or not int(m[3]) & (1 if slot == "b" else 2):
+        raise ValueError("Would overwrite the only verified recovery slot")
+    return slot
+
+
+def checked_guest(data):
+    if (image_errors(data) or data[0x184:0x184+len(GUEST_TAG)] != GUEST_TAG
+            or int.from_bytes(data[:4],"little") != 0x20037fe0
+            or not APP_BASE+0x184+len(GUEST_TAG) <= int.from_bytes(data[4:8],"little") < APP_BASE+len(data)
+            or not image_build(data)):
+        raise ValueError("Expected a tagged backports guest with matching vectors and build stamp")
+
+
+def guarded(args, data):
+    import subprocess
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(root/"tools/openscope_host"))
+    from openscope.device import Device
+    from openscope.stream import select
+    running = Path(args.running).read_bytes()
+    checked_guest(running)
+    checked_guest(data)
+    subprocess.run([sys.executable, str(root/"scripts/test_ramfunc_isolated.py"),
+                    "--check-bin", args.running, args.image], check=True)
+    dev = Device.open(args.port)
+    try:
+        identity = dev.link.identity
+        if parse_build(dev.shell("version").encode()) != image_build(running):
+            raise ValueError("Running build mismatch")
+        args.slot = guest_slot(dev.shell("fwlayout", timeout=10), running, args.slot)
+        s = dev.link._ser
+        rc = stage(s, args, data, zlib.crc32(data))
+        if rc is not None:
+            return rc
+        # A transport failure here is ambiguous. Never retry this write.
+        try:
+            s.write(b"fwapply\r\n")
+            outcome = watch_apply(s, dev.link.port, True)
+            if outcome == "refused":
+                raise ValueError("Apply refused. Check fwstat and fwcancel")
+        except OSError:
+            pass
+    finally:
+        dev.close()
+    deadline = time.monotonic() + RETURN_TIMEOUT_S
+    while time.monotonic() < deadline:
+        time.sleep(.4)
+        from openscope.link import NoDevice
+        try:
+            port = select(identity=identity)
+            back = Device.open(port.device)
+        except (NoDevice, OSError):
+            continue
+        try:
+            if back.link.identity != identity:
+                break
+            if parse_build(back.shell("version").encode()) == image_build(data):
+                guest_slot(back.shell("fwlayout", timeout=10), data)
+                print("Verified guest on", identity)
+                return 0
+        finally:
+            back.close()
+        break
+    raise ValueError("Install unconfirmed. Do not retry automatically. " + RECOVERY)
+
+
 def run(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="Flash an image over the OpenScope CDC shell (fwload/fwapply).")
-    ap.add_argument("image")
+    ap.add_argument("image", nargs="?")
+    ap.add_argument("--running", help="exact local binary currently running on the guest")
+    ap.add_argument("--build-guest", action="store_true")
+    ap.add_argument("--install", action="store_true")
     ap.add_argument("--port", default=None,
                     help="CDC port (default: the one 2e3c:5740 device)")
-    ap.add_argument("--slot", choices=["a", "b"], default="b",
+    ap.add_argument("--slot", choices=["a", "b"], default=None,
                     help="W25Q cache slot to stage into (default b)")
     ap.add_argument("--stage-only", action="store_true",
                     help="stage and verify, but do not apply")
     args = ap.parse_args(argv)
 
+    if args.build_guest:
+        import subprocess
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        if args.image or not args.running or Path(args.running).resolve() == (root/"firmware/build-backports/firmware.bin").resolve():
+            ap.error("use --running with a separate archived binary and omit image")
+        subprocess.run(["make","-C","firmware","-B","guest-backports"],cwd=root,check=True)
+        subprocess.run([sys.executable,"scripts/check_backports.py"],cwd=root,check=True)
+        args.image = str(root/"firmware/build-backports/firmware.bin")
+    if not args.image:
+        ap.error("supply an image or --build-guest")
     with open(args.image, "rb") as f:
         data = f.read()
+    if args.running or args.install or GUEST_TAG in data:
+        if not args.running or args.install == args.stage_only:
+            ap.error("backports requires --running and exactly one of --install or --stage-only")
+        try:
+            return guarded(args,data)
+        except Exception as exc:
+            print("Guest update stopped:",exc,file=sys.stderr)
+            return 2
+    args.slot = args.slot or "b"  # legacy guest protocol
     if len(data) % 2:
         data += b"\xff"
     crc = zlib.crc32(data) & 0xFFFFFFFF

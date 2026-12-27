@@ -8228,6 +8228,18 @@ static void fwl_print_status(void)
         usb_send_str("last install: no record since power-up (none, or the board lost power)\r\n");
 }
 
+#ifdef GUARDED_GUEST
+static void cmd_fwlayout(void)
+{
+    char line[96];
+    unsigned mask=fw_backup_mask();
+    snprintf(line,sizeof line,"guest1 2C53T 08007000 080C0000 %lu %08lX %u\r\n",
+             (unsigned long)fw_running_size(),(unsigned long)fw_running_crc(),mask);
+    usb_send_str(line);
+}
+static void cmd_fwcancel(void) { fw_loader_abort(); fwl_print_status(); }
+#endif
+
 static void cmd_fwload(const char *args)
 {
     char *end = NULL;
@@ -8282,6 +8294,14 @@ static void cmd_fwload(const char *args)
                      "       then stream exactly that many raw bytes\r\n");
         return;
     }
+#ifdef GUARDED_GUEST
+    if (pair_test_active() || stream_pending() || stream_active()) {
+        usb_send_str("busy\r\n");
+        return;
+    }
+    (void)settings_store_flush(xTaskGetTickCount()*portTICK_PERIOD_MS);
+    if (settings_store_pending()) { usb_send_str("settings pending\r\n"); return; }
+#endif
     if (!fw_loader_begin((uint32_t)size, (uint32_t)crc, slot)) {
         fwl_print_status();
         return;
@@ -8339,7 +8359,17 @@ static void cmd_fwapply(void)
                  "the reset. recovery = hold MENU through a pinhole reset\r\n"
                  "(IAP), not MENU+Power.\r\n");
     vTaskDelay(pdMS_TO_TICKS(300));   /* let the goodbye reach the host */
+#ifdef GUARDED_GUEST
+    if (!fpga_acq_pause()) { usb_send_str("acquisition busy\r\n"); return; }
+    fw_installing=true;
+    vTaskDelay(pdMS_TO_TICKS(150));
+    lcd_dma_drain();
+#endif
     if (!fw_loader_apply()) {
+#ifdef GUARDED_GUEST
+        fw_installing=false;
+        fpga_acq_resume();
+#endif
         fwl_print_status();           /* only reached on a refused apply */
     }
 }
@@ -8590,6 +8620,10 @@ static const shell_cmd_t shell_cmds[] = {
           "usbstat                         USB CDC health + remote protocol counters (#39)\r\n"),
     CMD_A("usbstat heal", cmd_usbstat_heal, SC_NEEDARGS,
           "usbstat heal on|off             Self-heal a wedged CDC IN endpoint (soft reconnect)\r\n"),
+#ifdef GUARDED_GUEST
+    CMD_V("fwlayout", cmd_fwlayout, SC_EXACT, "fwlayout  Running image and verified recovery slots\r\n"),
+    CMD_V("fwcancel", cmd_fwcancel, SC_EXACT, "fwcancel  Release staged transfer\r\n"),
+#endif
     CMD_A("fwload", cmd_fwload, SC_NEEDARGS,
           "fwload <size> <crc32hex> [a|b]  Stage an image into W25Q cache slot a/b\r\n"
           "  then stream exactly <size> raw bytes (scripts/cdc_flash.py does both)\r\n"),
@@ -8908,6 +8942,14 @@ static void dispatch_command(char *line)
 
     if (len == 0) return;
 
+#ifdef GUARDED_GUEST
+    if (!strncmp(line,"fwswap",6) || (fw_loader_busy() && strcmp(line,"fwstat") &&
+        strcmp(line,"fwapply") && strcmp(line,"fwcancel") && strcmp(line,"fwlayout") &&
+        strcmp(line,"version"))) {
+        usb_send_str("use guarded USB installer or fwcancel\r\n");
+        return;
+    }
+#endif
     /* Longest whole-word-prefix match over the table (see table comment). */
     const shell_cmd_t *best = NULL;
     size_t best_len = 0;
@@ -9328,6 +9370,9 @@ static void vUsbDebugTask(void *pvParameters)
                 usb_send_str(shell_banner);
                 rtt_banner_sent = true;
             }
+#ifdef GUARDED_GUEST
+            if (!fw_loader_active())
+#endif
             shell_feed(rtt_buf, (uint16_t)rtt_len, false);
             did_work = true;
         }

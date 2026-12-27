@@ -38,6 +38,7 @@ SECTIONS
   {
     . = ALIGN(4);
     KEEP(*(.isr_vector))
+    KEEP(*(.guest_id))
     . = ALIGN(4);
   } >FLASH
 

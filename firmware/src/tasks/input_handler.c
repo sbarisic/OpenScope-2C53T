@@ -167,7 +167,10 @@ void input_handle_settings_ok(void)
                 fpga_scanner_run();
             }
             break;
-        case 10: /* Firmware Update -- reboot into DFU bootloader */
+        case 10:
+#ifdef GUEST_BUILD
+            settings_depth = 7;
+#else
             {
                 extern void dfu_request_reboot(void);
                 /* Deliberate boundary: we are about to reboot, so anything
@@ -175,6 +178,7 @@ void input_handle_settings_ok(void)
                 (void)settings_store_flush(settings_now_ms());
                 dfu_request_reboot();
             }
+#endif
             break;
         default:
             break;
