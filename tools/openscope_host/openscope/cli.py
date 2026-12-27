@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import subprocess
 from typing import List, Optional
 
 from . import proto
@@ -251,6 +252,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--port", help="serial port (default: auto-detect by USB VID:PID)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("ports", help="list candidate ports")
+    from . import stream
+    stream.parser(sub.add_parser("stream", help="CH1 streaming and restart control"))
     sub.add_parser("info", help="firmware version, mode, battery, USB health")
     p = sub.add_parser("press", help="inject button presses, e.g. `press MENU OK`")
     p.add_argument("buttons", nargs="+", metavar="BUTTON",
@@ -288,6 +291,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "screenshot": _screenshot, "scope": _scope}
     dev = None
     try:
+        if a.cmd == "stream":
+            from .stream import run
+            return run(a)
         dev = Device.open(a.port)           # also checks the protocol major (§3.7)
         return handlers[a.cmd](dev, a)
     except NoDevice as e:                   # none found, busy, or did not come back
@@ -296,7 +302,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Nak as e:
         print(str(e), file=sys.stderr)
         return EXIT_DEVICE_ERROR
-    except (DeviceError, proto.ProtocolError, ValueError, OSError) as e:
+    except (DeviceError, proto.ProtocolError, ValueError, OSError, subprocess.CalledProcessError) as e:
         print(f"error: {e}", file=sys.stderr)
         return EXIT_DEVICE_ERROR
     finally:
