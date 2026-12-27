@@ -1,0 +1,3 @@
+time_local,tick,raw,n,spread_mV,mV,pct,usb,PC7,PC14,state,low,ref,supply_mV,sample_mV,full_mV,profile,duty,parked,faults
+2026-12-27T23:13:31+01:00,22318,2185,64,94,3497,17,1,0,1,2,0,1511,3254,3471,4016,0,100,0,0
+2026-12-27T23:13:46+01:00,22333,2205,64,26,3498,17,1,0,1,2,0,1510,3256,3506,4016,2,10,2,0

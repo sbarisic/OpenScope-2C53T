@@ -45,18 +45,37 @@ cc -std=c11 -O2 -Ifirmware/src/drivers docs/validation/battery/gauge_replay.c -l
 /tmp/gauge-replay < docs/validation/battery/discharge-10runs.csv > /tmp/gauge-replay.csv
 ```
 
-## Charging on USB in Normal mode
+## Charging on USB under load
 
-![Voltage in the first ten minutes on USB](usb-normal.svg)
+After run 10 the scope stayed in Normal for 2 h 01 min 04 s. The [483 readings](logs/usb-normal.csv) rose from **3.306 to 3.481 V**. The first ten minutes alone suggested +141 mV/h after three minutes of settling. That early rate did not persist.
 
-The [first 41 readings](logs/usb-normal.csv) cover 10 min 05 s immediately after run 10, with Normal selected, full backlight and acquisition unparked. The logger queried `battery` about every 15 seconds. The [first response](logs/run10/battery.txt) and [40 subsequent replies](logs/usb-normal.jsonl) match the CSV. All showed PC7 low, PC14 high and charger state 2. Percentages in this log came from the original marked gauge.
+![Normal mode voltage after USB reconnection](usb-normal.svg)
 
-Voltage rose from **3.306 to 3.354 V**. Excluding the first three minutes to reduce the influence of the initial rebound, the least-squares slopes were **+141 mV/h** filtered and **+138 mV/h** for the one-second samples. This is consistent with charging under load. The early slope can still include voltage recovery. Extrapolating it to a full charge or translating it directly to milliamps would require more evidence.
+The logger missed [one poll](logs/usb-events.log.txt) at 23:13:16 local time on 27 December 2026. We excluded [both transition readings](logs/usb-transition.csv), including the brief 10% backlight state. The [next 43 readings](logs/usb-deep.csv) cover 10 min 33 s of uninterrupted Deep Charge with the backlight off. Voltage rose from 3.518 to 3.536 V. The step between profiles is excluded from all fits.
 
-Recreate the chart from the repository root with Python 3.10 or later. The script checks for gaps, resets, invalid windows and changes in load profile. It reads a saved CSV without opening the serial port.
+![First uninterrupted Deep Charge interval](usb-deep.svg)
+
+### Estimated net current into the cell
+
+For each time window, fit filtered voltage against elapsed hours. Fit the discharge means against cumulative battery hours over the same voltage interval. Multiply the ratio of the two absolute slopes by the [estimated 530 mA Normal load](#average-consumption).
+
+| USB window | Discharge band | USB slope | Discharge slope | Estimated net current |
+|---|---:|---:|---:|---:|
+| Normal after 10 min | 3.354–3.481 V | +64.5 mV/h | −239.7 mV/h | 143 mA |
+| Normal after 60 min | 3.423–3.481 V | +55.4 mV/h | −248.3 mV/h | 118 mA |
+| Deep Charge after 3 min | 3.490–3.550 V | +54.0 mV/h | −237.6 mV/h | 121 mA |
+
+The Normal estimates use overlapping data. Their difference shows sensitivity to the chosen window. Deep Charge had only two discharge matches in its narrow settled range, so we used 16 nearby discharge means instead. The brief Deep Charge segment cannot establish whether the profile charges faster.
+
+These figures describe possible net current reaching the cell while the instrument runs. USB input current and charger output current remain unknown. The calculation assumes similar local voltage changes per unit of charge in both directions. Load changes, voltage recovery and the uncertain usable capacity can bias it. All 528 replies indicated charging with PC7 low and PC14 high. The pin state alone cannot establish net current. Percentages used the original marked gauge.
+
+The [verification script](check_charge.py) compares the CSV fields with the [first reply](logs/run10/battery.txt) and the raw [Normal](logs/usb-normal.jsonl), [transition](logs/usb-transition.jsonl) and [Deep Charge](logs/usb-deep.jsonl) replies. Reproduce the estimates and plots offline with Python 3.10 or later.
 
 ```sh
-python3 docs/validation/battery/charge_plot.py docs/validation/battery/logs/usb-normal.csv /tmp/usb-normal.svg
+cd docs/validation/battery
+python3 check_charge.py
+python3 charge_plot.py logs/usb-normal.csv usb-normal.svg
+python3 charge_plot.py --deep logs/usb-deep.csv usb-deep.svg
 ```
 
 ## Run 4 and the earlier forecast

@@ -1,4 +1,4 @@
-"""Plot a contiguous Normal USB log. No serial access or third-party packages."""
+"""Plot a contiguous fixed-profile USB log. No serial access or third-party packages."""
 import argparse
 import csv
 from datetime import datetime
@@ -8,7 +8,8 @@ from statistics import linear_regression
 import time
 
 
-def read_trace(path):
+def read_trace(path, deep=False):
+    profile, duty = (2, 0) if deep else (0, 100)
     with path.open(newline="") as src:
         rows = list(csv.DictReader(src))
     stamps = [datetime.fromisoformat(r["time_local"]) for r in rows]
@@ -16,7 +17,7 @@ def read_trace(path):
     # Do not silently fit across pauses, profile changes or a board reboot.
     for i, row in enumerate(rows):
         if any(int(row[k]) != v for k, v in
-               dict(usb=1, profile=0, duty=100, parked=0, faults=0).items()):
+               dict(usb=1, profile=profile, duty=duty, parked=profile, faults=0).items()):
             raise ValueError(f"Unexpected USB or profile state at row {i+1}")
         if int(row["n"]) < 48 or not 2500 <= int(row["mV"]) <= 6000:
             raise ValueError(f"Invalid ADC window at row {i+1}")
@@ -26,8 +27,9 @@ def read_trace(path):
     return elapsed, [int(r["mV"]) for r in rows], [int(r["sample_mV"]) for r in rows], stamps
 
 
-def plot(path):
-    t, filtered, samples, stamps = read_trace(path)
+def plot(path, deep=False):
+    mode = "Deep Charge" if deep else "Normal mode"
+    t, filtered, samples, stamps = read_trace(path, deep)
     first = next(i for i, x in enumerate(t) if x >= 3)
     fit = linear_regression(t[first:], filtered[first:])
     direct = linear_regression(t[first:], samples[first:])
@@ -35,7 +37,7 @@ def plot(path):
           f"after 3 min {fit.slope*60:+.1f} mV/h filtered, {direct.slope*60:+.1f} mV/h sampled")
     navy, gray, teal, orange, grid = "#112f48", "#506779", "#007779", "#ae4913", "#dae6ee"
     out = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 560" width="1100" height="560">',
-           '<title>Normal mode battery voltage with USB connected</title>',
+           f'<title>{mode} battery voltage with USB connected</title>',
            '<rect width="100%" height="100%" fill="white"/>',
            '<g font-family="Segoe UI,DejaVu Sans,sans-serif">']
 
@@ -47,8 +49,8 @@ def plot(path):
         out.append(f'<line x1="{x1:.1f}" x2="{x2:.1f}" y1="{y1:.1f}" y2="{y2:.1f}" '
                    f'stroke="{color}" stroke-width="{width}" stroke-dasharray="{dash}"/>')
 
-    label(42, 37, "FNIRSI  2C53T     /     NORMAL MODE     /     USB", 15, teal, bold=700)
-    label(42, 82, "Battery voltage after reconnection", 30, bold=700)
+    label(42, 37, f"FNIRSI  2C53T     /     {mode.upper()}     /     USB", 15, teal, bold=700)
+    label(42, 82, "Battery voltage in Deep Charge" if deep else "Battery voltage after reconnection", 30, bold=700)
     label(1050, 76, f"{filtered[-1]/1000:.3f} V", 35, teal, "end", 700)
     label(42, 119, f"{stamps[0]:%d %b %Y   %H:%M:%S} – {stamps[-1]:%H:%M:%S %z}     ·     "
           f"{len(t)} readings     ·     {filtered[-1]-filtered[0]:+d} mV overall", 16, gray)
@@ -81,8 +83,8 @@ def plot(path):
         out.append(f'<polyline points="{points}" stroke="{color}" stroke-width="{width}" fill="none"/>')
     line(x(t[first]), y(fit.intercept+fit.slope*t[first]), right, y(fit.intercept+fit.slope*t[-1]),
          orange, 2.5, "8 5")
-    label(550, 511, "Minutes since first USB reading", 17, navy, "middle", 600)
-    label(550, 542, "The shaded interval includes the initial voltage rebound. Voltage alone cannot establish net current.",
+    label(550, 511, "Minutes in this segment", 17, navy, "middle", 600)
+    label(550, 542, "The first three minutes are excluded from the fit. Voltage alone cannot establish net current.",
           15, gray, "middle")
     return "\n".join(out+["</g></svg>", ""])
 
@@ -91,12 +93,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--deep", action="store_true", help="Require Deep Charge with backlight off")
     parser.add_argument("--watch", action="store_true", help="Refresh local HTML until a stop file appears beside the CSV")
     args = parser.parse_args()
     if args.csv.resolve() == args.output.resolve():
         parser.error("Choose a separate output file")
     while True:
-        svg = plot(args.csv)
+        svg = plot(args.csv, args.deep)
         if not args.watch:
             args.output.write_text(svg, encoding="utf-8")
             break
