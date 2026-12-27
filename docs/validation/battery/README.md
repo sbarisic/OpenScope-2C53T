@@ -1,8 +1,10 @@
 # Battery discharge on one FNIRSI 2C53T
 
-Four runs in **Normal** produced [149 averages](discharge-4runs.csv) over **1 h 40 min 30 s** of battery operation. The first three runs used 30-second windows. The fourth used the new one-minute logger. The plot excludes USB time and marks each reconnection.
+Ten runs in **Normal** produced [337 averages](discharge-10runs.csv) over **4 h 48 min 30 s**. The first three runs used 30-second averages. Later runs used one-minute averages. Recorded time excludes USB intervals and incomplete windows. The first mean was 4.020 V and the saved full mark was 4.016 V.
 
-![Four discharge runs. The first voltage average was 4.020 V and the last was 3.837 V.](discharge-4runs.png)
+![Discharge over ten runs with the last 23 minutes highlighted](discharge-10runs.png)
+
+The [last log](logs/run10/battery.txt) recorded 3.301 V on battery 39 seconds after the last complete minute. Its reference count of 1,511 puts the raw threshold near 3.255 V. At the final run's fitted rate, another 46 mV would take about 11 minutes. This puts the projected total near **5 hours**. Charging during breaks, changes in load, discarded partial windows and a steeper final decline can all change that figure. No shutdown was observed.
 
 | Run | Battery time | First → last mean | Fitted slope | Model current | Projected time left |
 |---|---:|---:|---:|---:|---:|
@@ -10,8 +12,20 @@ Four runs in **Normal** produced [149 averages](discharge-4runs.csv) over **1 h 
 | 2 | 19 min | 3.952 → 3.922 V | −83.7 mV/h | 320 mA | 7 h 00 min |
 | 3 | 18 min 30 s | 3.925 → 3.895 V | −86.5 mV/h | 333 mA | 6 h 30 min |
 | 4 | 52 min | 3.909 → 3.837 V | −68.3 mV/h | 243 mA | 7 h 55 min |
+| [5](logs/run5) | 50 min | 3.836 → 3.727 V | −136.7 mV/h | 791 mA | 1 h 40 min |
+| [6](logs/run6) | 52 min | 3.733 → 3.639 V | −100.7 mV/h | 474 mA | 1 h 45 min |
+| [7](logs/run7) | 40 min | 3.638 → 3.493 V | −223.1 mV/h | 794 mA | 25 min |
+| [8](logs/run8) | 8 min | 3.502 → 3.462 V | −325.7 mV/h | — | — |
+| [9](logs/run9) | 15 min | 3.461 → 3.403 V | −230.8 mV/h | 443 mA | 25 min |
+| [10](logs/run10) | 23 min | 3.400 → 3.304 V | −253.9 mV/h | 351 mA | 5 min |
 
-The voltage slope is a least-squares fit over each entire run. The last two columns use the [capacity model](../../design/battery.md#capacity-and-consumption). Runs 1–3 use offline replay. Run 4 uses the handheld's last estimate before USB reconnection, based on its rolling 30-minute window. No current sensor or independent cell voltage reference was used.
+The voltage slope is a least-squares fit over each entire run. The last two columns use the [capacity model](../../design/battery.md#capacity-and-consumption). Runs 1–3 use offline replay. Runs 4–10 use the handheld's last estimate before reconnection. Run 8 returned no estimate. No current sensor or independent cell voltage reference was used.
+
+## Average consumption
+
+The scope has no battery current sensor. The previous cell model puts 4.016 V at 89.4% and 3.301 V at about 4.55%. Using the nominal 3,000 mAh capacity gives **about 530 mA** averaged over 4.808 hours. The mean reported voltage weighted by sample duration was 3.715 V, giving roughly **2 W** at the battery. This is the product of two averages.
+
+The uncertain quantity is the actual usable charge. For example, 2,400, 2,700 or 3,000 mAh usable across a five-hour cycle would imply 480, 540 or 600 mA respectively. Those are scenarios, not measured bounds. Temperature, aging, brief USB top-ups and the uncalibrated voltage proxy all matter. The current printed at the end of one run reflects a short model fit and can differ greatly from the whole-session estimate. Neither USB input current nor net charge current can be recovered uniquely from these logs.
 
 ## Run 4 and the earlier forecast
 
@@ -45,7 +59,9 @@ At 3.70 V, the graphs indicate about 25% and 57% remaining. Applying each refere
 
 The previous firmware retained 30-second averages in RAM. We read that buffer after each USB reconnection and checked all published rows against the saved dumps. Approximately nine minutes on USB separated the first two runs, then about 18 seconds separated the next two. The CSV time column concatenates only complete sample intervals. A stale 3.922 V value from run 2 remained after the 37 new entries in run 3. The last battery and host ticks were 1,122 seconds apart, consistent with 37 full intervals. The CSV excludes the stale value.
 
-The [combined CSV](discharge-4runs.csv) timestamps each interval at its midpoint, starting at 0.25 min. To check all four slopes and durations, run this from the repository root with Python 3.10 or later.
+Run `python3 docs/validation/battery/check_runs.py` from the repository root to verify the durations, slopes and overlap in the [ten-run dataset](discharge-10runs.csv). The [logs](logs) include the complete normalized history and battery and uptime replies for each new read. Two matching reads were required before saving. For runs 5–10 the first 10, 8, 20, 52, 45 and 37 entries respectively came from the previous buffer. The checker verifies each overlap and each new-run marker. The history rolled over on the device across reconnections.
+
+The [original four-run CSV](discharge-4runs.csv) timestamps each interval at its midpoint, starting at 0.25 min. To check all four slopes and durations, run this from the repository root with Python 3.10 or later.
 
 ```python
 import csv
@@ -76,4 +92,4 @@ The replay uses the last available battery-only ADC reference from each run to c
 
 The resident installer verified the updated OpenScope application and the four unchanged components. The settings page matched its pre-update copy byte for byte. On USB, the instrument reported 3.744 V, 59%, charging and an empty log. The difference from the battery-only endpoint illustrates why USB readings are excluded from the fit.
 
-The [research log](../../design/battery.md#temporary-research-history) stores up to 60 one-minute averages. Reconnect USB without restarting and issue `battery history`. Run 4 verified retention through reconnection for 52 minutes. Host tests covered gaps and rollover. Rollover after a full hour remains unverified on hardware.
+The [research log](../../design/battery.md#temporary-research-history) stores up to 60 one-minute averages. Reconnect USB without restarting and issue `battery history`. Run 4 verified retention through reconnection for 52 minutes. Host tests covered gaps and rollover. A single uninterrupted run longer than an hour remains unverified.

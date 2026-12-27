@@ -1,0 +1,8 @@
+battery
+tick=15022 raw=2087 n=64 spread_mV=29 mV=3306 pct=5 usb=1 PC7=0 PC14=1 state=2 low=0
+ref=1511 supply_mV=3254 sample_mV=3315 full_mV=4016
+runtime_min=0 last_runtime_min=5 trend_samples=0
+last_estimated_mA=351 last_usable_mAh=29
+profile=0 duty=100 parked=0 faults=0 sleeps=0 gen=3922384 busy=0
+last_host0 tick=15017 raw=2078 ref=1511 supply_mV=3253 sample_mV=3301 spread_mV=34
+last_host1 tick=15022 raw=2087 ref=1511 supply_mV=3254 sample_mV=3315 spread_mV=29

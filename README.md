@@ -129,11 +129,11 @@ Tap **SELECT** once to wake the dark display in Deep charge. The charger status 
 - **Research log** — Reconnect USB without restarting and send `battery history` to read up to **60 one-minute averages** from RAM. The log survives USB reconnection. Restarting or switching applications clears it.
 
 <details>
-<summary>Battery discharge over four runs in Normal mode</summary>
+<summary>Battery discharge over ten runs in Normal mode</summary>
 
-The [149 averages](docs/validation/battery/discharge-4runs.csv) cover **1 h 40 min 30 s** on battery, excluding three USB breaks. During the latest [52-minute run](docs/validation/battery/run4-minutes.csv), the estimated voltage fell from **3.909 V to 3.837 V**. The scope has yet to reach shutdown in these tests, so total runtime remains a projection.
+The [337 averages](docs/validation/battery/discharge-10runs.csv) cover **4 h 48 min 30 s** of battery operation. The final complete minute averaged **3.304 V**. The last battery-only reading was **3.301 V**. Extrapolating the last run gives roughly five hours to the firmware threshold. The test stopped before shutdown and excluded USB time.
 
-![Four discharge runs with USB breaks marked. The fourth run adds 52 minutes of one-minute averages.](docs/validation/battery/discharge-4runs.png)
+![Ten discharge runs in Normal mode, with USB breaks marked and run 10 highlighted.](docs/validation/battery/discharge-10runs.png)
 
 See the [bench results and limitations](docs/validation/battery/README.md) and [how the gauge estimates capacity and consumption](docs/design/battery.md#capacity-and-consumption).
 

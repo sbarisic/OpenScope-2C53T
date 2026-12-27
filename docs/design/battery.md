@@ -18,7 +18,7 @@ A USB host connection and charger activity are independent indicators. USB means
 
 ## Estimated runtime
 
-[Four discharge runs, 149 averages and replay instructions](../validation/battery/README.md) show how the estimates vary with the load history and cell model.
+[Ten discharge runs, 337 averages and replay instructions](../validation/battery/README.md) show how the estimates vary with the load history and cell model.
 
 The streaming instrument tracks battery discharge in the background.
 The meter, generator and settings headers show the percentage and estimated
