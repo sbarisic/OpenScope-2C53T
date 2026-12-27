@@ -49,19 +49,29 @@ class SerialLink:
     def __init__(self, port: Optional[str] = None, reopen_wait: float = 6.0,
                  drain_timeout: float = 2.0):
         self.requested = port
+        self.identity = None
         self.drain_timeout = drain_timeout
         self.port: Optional[str] = None
         self.reopen_wait = reopen_wait
         self._ser = None
         self.reopens = 0
 
+    def open_instrument(self):
+        from .handoff import instrument
+        instrument(self)
+
     def open(self) -> None:
         import serial  # imported late so `openscope --help` works without pyserial
         port = self.requested
-        if port is None:
+        if self.identity:
+            from .stream import select
+            port = select(identity=self.identity).device
+        elif port is None:
             ports = candidate_ports()
             if not ports:
                 raise NoDevice(f"no OpenScope found on {looked_where()}")
+            if len(ports) != 1:
+                raise NoDevice("Multiple devices, specify --port")
             port = ports[0]
         try:
             # exclusive: the protocol has no request ids, so a second process on

@@ -252,7 +252,7 @@ class Device:
     @classmethod
     def open(cls, port: Optional[str] = None, check_version: bool = True, **kw) -> "Device":
         link = SerialLink(port)
-        link.open()
+        link.open_instrument()
         dev = cls(link, **kw)
         dev._settle()
         if check_version:

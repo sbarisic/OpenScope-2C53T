@@ -137,6 +137,7 @@ class FakeLink:
     def open(self):
         self.opened = True
 
+    open_instrument = open
     closed = False
 
     def close(self):

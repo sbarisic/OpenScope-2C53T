@@ -61,6 +61,10 @@ class Frames:
             del b[:n+5]
 
 
+class Refused(ValueError):
+    pass
+
+
 def request(s, cmd, payload, expected):
     s.write(packet(cmd, payload))
     fr = Frames()
@@ -68,7 +72,7 @@ def request(s, cmd, payload, expected):
     while time.monotonic() < until:
         for code, data in fr.feed(s.read(1024)):
             if code == 0x82:
-                raise ValueError(f"Device refused command {cmd:02x} ({data.hex()})")
+                raise Refused(f"Device refused command {cmd:02x} ({data.hex()})")
             if code == expected:
                 return data
     raise TimeoutError(f"No reply to {cmd:02x}")
@@ -82,6 +86,8 @@ def ports():
 def select(port=None, identity=None):
     matches = [p for p in ports() if (not port or port == p.device) and
                (not identity or identity == p.serial_number)]
+    if not matches:
+        raise NoDevice("no OpenScope found with the selected USB identity")
     if len(matches) != 1 or not matches[0].serial_number:
         raise NoDevice("Expected one identifiable OpenScope. Specify --port if necessary.")
     return matches[0]
@@ -112,7 +118,7 @@ def decode(dll, wire, raw, index, session, group, source, divisor):
     return json.loads(p.stdout)
 
 
-def collect(s, a, info, identity):
+def collect(s, a, info, identity, requested=lambda: False):
     d = a.divisor or 50
     if a.rate is not None:
         if a.rate <= 0 or CLOCK % a.rate:
@@ -153,10 +159,15 @@ def collect(s, a, info, identity):
             deadline = time.monotonic()+2
             stop_at = heartbeat = float("inf")
             stopping = False
+            poll_at = 0
             while not stopped:
                 now = time.monotonic()
                 if now > deadline:
                     raise TimeoutError("Lost session acknowledgment")
+                if running and not stopping and now >= poll_at:
+                    poll_at = now + .1
+                    if requested():
+                        stop_at = now
                 if not stopping and now >= stop_at:
                     stopping = True
                     s.write(packet(0x32, sid))
@@ -208,23 +219,33 @@ def collect(s, a, info, identity):
 
 def run(a):
     import serial
+    from .handoff import owner
+    if a.action == "exit":
+        from .device import Device
+        dev = Device.open(a.port)
+        try:
+            print(dev.link.port, "Instrument")
+        finally:
+            dev.close()
+        return 0
     port = select(a.port)
-    with serial.Serial(port.device,115200,timeout=.025,write_timeout=1) as s:
+    with serial.Serial(port.device,115200,timeout=.025,write_timeout=1,exclusive=True) as s:
         info = capabilities(s)
         if a.action == "info":
             print(json.dumps(info))
             return 0
         if a.action == "capture":
-            return collect(s,a,info,port.serial_number)
+            with owner(port.serial_number) as requested:
+                try:
+                    return collect(s,a,info,port.serial_number,requested)
+                finally:
+                    s.close()
         enter = a.action == "enter"
         if enter and info["mode"] == 0:
             current = request(s,0x2e,b"",0x98)
             if len(current)!=3 or current[2] or request(s,0x2e,current[:2]+b"\x04",0x98)!=current[:2]+b"\x01":
                 raise ValueError("Mode change pending or refused")
             time.sleep(.65)  # keep DTR raised through the reset boundary
-        elif not enter and info["mode"] in (1,3,6):
-            s.write(packet(0x34,b"FWC1"))
-            time.sleep(.2)
         else:
             raise ValueError("Check mode and stop any live session before switching")
     until = time.monotonic()+20
@@ -232,7 +253,7 @@ def run(a):
         time.sleep(.35)
         try:
             p = select(identity=port.serial_number)
-            with serial.Serial(p.device,115200,timeout=.025,write_timeout=1) as s:
+            with serial.Serial(p.device,115200,timeout=.025,write_timeout=1,exclusive=True) as s:
                 if capabilities(s)["mode"] == int(enter):
                     print(p.device, "Streaming" if enter else "Instrument")
                     return 0
