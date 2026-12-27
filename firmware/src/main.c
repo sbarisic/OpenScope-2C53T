@@ -35,6 +35,10 @@ extern void system_clock_config(void);
 #include "component_test.h"
 #include "persistence.h"
 #include "button_scan.h"
+#ifdef CH1_STREAM
+#include "stream.h"
+#include "presenter.h"
+#endif
 #include "continuity_buzzer.h"
 #include "dfu_boot.h"
 #include "battery.h"
@@ -474,6 +478,9 @@ static void scope_render(uint32_t frame, redraw_action_t action)
     if (action == REDRAW_INCREMENTAL)            k = DS_TIME_LIVE;
     drawstat_mark_t m;
     drawstat_begin(&m);
+#ifdef DISPLAY_PIPELINE
+    display_scope_source(fpga_acq_frame_generation());
+#endif
     scope_render_inner(frame, action);
 #ifndef EMULATOR_BUILD
     if (fpga_wrong_design()) draw_fpga_design_notice();
@@ -534,6 +541,16 @@ static void vDisplayTask(void *pvParameters)
      * builds where init is fast (emulator, warm boots), then move on. */
     vTaskDelay(pdMS_TO_TICKS(750));
 
+#ifdef CH1_STREAM
+    /* At maximum throughput the producer can stay ready continuously.
+     * Share its priority only in the dedicated streaming image. */
+    if (stream_active()) vTaskPrioritySet(NULL, 3);
+    while (stream_active()) {
+        stream_screen();
+        health_checkin(health_slot_display);
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+#endif
     /* Initial draw */
     (void)scope_layout_service();
     lcd_clear(COLOR_BLACK);
@@ -546,6 +563,24 @@ static void vDisplayTask(void *pvParameters)
     }
 
     for (;;) {
+#ifdef CH1_STREAM
+        if (stream_pending()) {
+            stream_screen();
+            health_checkin(health_slot_display);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            if (!stream_pending()) ui_request_redraw_all();
+            continue;
+        }
+#endif
+#ifdef DISPLAY_PIPELINE
+        uint32_t wait=display_wait();
+        if (wait) vTaskDelay(pdMS_TO_TICKS(wait));
+        health_checkin(health_slot_display);
+        if (!display_due()) {
+            display_tick_end();
+            continue;
+        }
+#endif
         /* Track mode transitions: for SPI3 acquisition warmup, and to
          * invalidate both redraw gates. Entering a screen must always
          * repaint it, even when that screen's own state is unchanged
@@ -584,7 +619,11 @@ static void vDisplayTask(void *pvParameters)
          * which is exactly the countdown flicker this flag exists to stop.
          * The overlay owner ends with DCMD_REDRAW_ALL, which repaints
          * everything a dropped command would have. */
+#ifdef DISPLAY_PIPELINE
+        const bool got_cmd=xQueueReceive(xDisplayQueue,&cmd,0)==pdTRUE;
+#else
         const bool got_cmd = xQueueReceive(xDisplayQueue, &cmd, pdMS_TO_TICKS(50)) == pdTRUE;
+#endif
         const bool layout_changed = scope_layout_service();
         if (got_cmd) {
             if (ui_modal_active)
@@ -715,6 +754,9 @@ static void vDisplayTask(void *pvParameters)
          * three seconds of paused re-arm is harmless and resumes on the
          * DCMD_REDRAW_ALL that ends every modal. */
         if (ui_modal_active) {
+#ifdef DISPLAY_PIPELINE
+            display_tick_end();
+#endif
             frame++;
             continue;
         }
@@ -888,7 +930,11 @@ static void vDisplayTask(void *pvParameters)
             uint32_t uc = meter_reading.display_update_count;
             bool auto_select_running = meter_autoselect_is_running();
             bool submode_changed = (meter_submode != last_meter_submode);
-            bool enough_time = (frame - last_meter_frame) >= 5;  /* 20Hz loop -> max 4Hz redraw */
+#ifdef DISPLAY_PIPELINE
+            bool enough_time = true; /* accepted updates only, at most once per slot */
+#else
+            bool enough_time = (frame - last_meter_frame) >= 5;
+#endif
             bool periodic_due = meter_screen_needs_periodic_redraw() &&
                                 ((frame - last_meter_frame) >= 20);
             if (!auto_select_running &&
@@ -922,7 +968,9 @@ static void vDisplayTask(void *pvParameters)
             }
         }
         g_screen_painted = false;
-
+#ifdef DISPLAY_PIPELINE
+        display_tick_end();
+#endif
         frame++;
     }
 }
@@ -965,6 +1013,14 @@ static void vInputTask(void *pvParameters)
 
         /* Block until TMR3 ISR confirms a debounced button press */
         if (xQueueReceive(xInputQueue, &pressed, pdMS_TO_TICKS(100)) == pdTRUE) {
+#ifdef CH1_STREAM
+            if (stream_active() || stream_pending()) {
+                if (pressed==BTN_OK && stream_active()) stream_exit();
+                else if (pressed==BTN_POWER) input_handle_button(pressed,xDisplayQueue);
+                health_checkin(health_slot_input);
+                continue;
+            }
+#endif
             /* Every press is activity for the auto power-off. A key that
              * cancels its countdown does only that. */
             if (!input_auto_off_activity(xDisplayQueue))
@@ -972,6 +1028,9 @@ static void vInputTask(void *pvParameters)
         }
 
         /* Auto power-off: countdown for the last 30 s, then off. */
+#ifdef CH1_STREAM
+        if (!stream_active() && !stream_pending())
+#endif
         input_auto_off_service(xDisplayQueue);
 
         /* Check in with health monitor */
@@ -1294,7 +1353,13 @@ int main(void)
     usb_debug_init();
 
     wdt_counter_reload();
+#ifdef CH1_STREAM
+    unsigned image=stream_boot_image();
+#endif
     fpga_init();
+#ifdef CH1_STREAM
+    bool image_ok=stream_check_boot(image==IMAGE_USB);
+#endif
     wdt_counter_reload();
 #endif
 
@@ -1343,13 +1408,22 @@ int main(void)
     fpga_reconcile_trigger_after_arm();
 #endif
 
+#ifdef CH1_STREAM
+    if (!image_ok || image==IMAGE_USB || image==IMAGE_RETURN) {
+        current_mode=MODE_SETTINGS;
+        settings_selected=12;
+        settings_depth=0;
+        if (!image_ok) stream_boot_failed();
+        else if (image==IMAGE_USB) stream_enter();
+    }
+#endif
     /* Create queues */
     xDisplayQueue = xQueueCreate(20, sizeof(uint8_t));
     xInputQueue   = xQueueCreate(15, sizeof(button_id_t));
 
     continuity_buzzer_init();
 
-    /* Initialize button matrix scan driver (TMR3 ISR at 500Hz).
+    /* Initialize button matrix scan driver (TMR3 ISR at nominal 1 kHz).
      * This replaces the old passive GPIO reads that didn't work on hardware.
      * The driver handles all GPIO config for the 4x3 matrix + 3 passive pins. */
     button_scan_init(xInputQueue);
@@ -1371,6 +1445,9 @@ int main(void)
     /* Create USB debug shell task (CDC virtual serial port).
      * Priority 2 — above display (1) but below input (4) and FPGA tasks. */
     usb_debug_create_task();
+#ifdef CH1_STREAM
+    if (!stream_active()) {
+#endif
     continuity_buzzer_create_task();
     meter_autoselect_create_task();
 
@@ -1389,6 +1466,9 @@ int main(void)
     } else {
         fpga_enter_scope_mode();
     }
+#ifdef CH1_STREAM
+    }
+#endif
 #endif
 
     /* Create 1-second timer for uptime/status updates */

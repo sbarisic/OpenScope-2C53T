@@ -6,6 +6,9 @@
  */
 
 #include "esp_comm.h"
+#ifdef CH1_STREAM
+#include "stream.h"
+#endif
 #include <string.h>
 
 #ifndef ESP_COMM_TRANSFER_STUBS
@@ -481,7 +484,7 @@ static bool wave_channel_ok(const esp_wave_channel_t *ch)
     return ch->samples != 0 && ch->count != 0 && ch->count <= ESP_WAVE_MAX_SAMPLES;
 }
 
-static void send_wave_channel(const esp_wave_snapshot_t *w, uint8_t c)
+static void send_wave_channel(const esp_wave_snapshot_t *w, uint8_t c, uint8_t reply)
 {
     const esp_wave_channel_t *ch = &w->ch[c];
     uint8_t hdr[ESP_WAVE_HDR_LEN];
@@ -509,7 +512,7 @@ static void send_wave_channel(const esp_wave_snapshot_t *w, uint8_t c)
     put_u32(&hdr[16], vd ? ch->uv_per_div : 0);
     put_u16(&hdr[20], w->counts_per_div);
     put_u16(&hdr[22], w->head_skip);
-    send_frame2(ESP_RSP_WAVEFORM_FRAME, hdr, ESP_WAVE_HDR_LEN, ch->samples, ch->count);
+    send_frame2(reply, hdr, ESP_WAVE_HDR_LEN, ch->samples, ch->count);
 }
 
 /* WAVEFORM_FRAME v1 — layout in esp_comm.h (ESP_WAVE_HDR_LEN). */
@@ -518,11 +521,12 @@ static void handle_get_waveform(const esp_packet_t *pkt)
     esp_wave_snapshot_t w;
     uint8_t mask, c;
 
-    if (pkt->payload_len != 1) {
+    const bool lanes = pkt->cmd == ESP_CMD_CH1_LANES;
+    if (pkt->payload_len != (lanes ? 0 : 1)) {
         esp_comm_send_nak(ESP_ERR_BAD_LENGTH);
         return;
     }
-    mask = pkt->payload[0];
+    mask = lanes ? ESP_WAVE_MASK_ALL : pkt->payload[0];
     if (mask == 0 || (mask & (uint8_t)~ESP_WAVE_MASK_ALL) != 0) {
         esp_comm_send_nak(ESP_ERR_BAD_ARG);
         return;
@@ -552,6 +556,21 @@ static void handle_get_waveform(const esp_packet_t *pkt)
         esp_comm_send_nak(ESP_ERR_NO_CAPTURE_DATA);       /* refused whole: not a real record */
         return;
     }
+    /* Channel enables in the UI can change while a held record is
+     * being read. Only allow reconstruction from the captured route. */
+    if (lanes && (!w.paired_ch1 || !w.time_ordered || w.timebase_disagrees ||
+                  w.timebase_idx > 4 || w.timebase_tier != ESP_TIER_MEASURED ||
+                  w.sample_rate_hz != 125000000u || w.head_skip != 1 ||
+                  w.ch[0].count != 1024 || w.ch[1].count != 1024)) {
+        esp_comm_send_nak(ESP_ERR_NOT_READY);
+        return;
+    }
+    if (lanes) {
+        /* Lane B is sampling the CH1 input at the CH1 range. */
+        w.ch[1].vdiv_idx = w.ch[0].vdiv_idx;
+        w.ch[1].vdiv_tier = w.ch[0].vdiv_tier;
+        w.ch[1].uv_per_div = w.ch[0].uv_per_div;
+    }
     /* All or nothing: check every requested channel before the first byte
      * goes out, so a host never receives CH1 followed by a refusal. */
     for (c = 0; c < 2; c++) {
@@ -562,7 +581,7 @@ static void handle_get_waveform(const esp_packet_t *pkt)
     }
     for (c = 0; c < 2; c++) {
         if (mask & (1u << c))
-            send_wave_channel(&w, c);
+            send_wave_channel(&w, c, lanes ? ESP_RSP_CH1_LANE : ESP_RSP_WAVEFORM_FRAME);
     }
 }
 
@@ -756,11 +775,40 @@ void esp_comm_process(const esp_packet_t *pkt)
         return;
     }
 
+#ifdef CH1_STREAM
+    if (stream_active()) {
+        if (pkt->cmd==STR_SHELL && pkt->payload_len==4 && !memcmp(pkt->payload,"FWC1",4)) {
+            unsigned m=stream_view().mode;
+            if (m==STR_WAIT || m==STR_ERROR || m==STR_IMAGE_ERROR) stream_exit();
+            return;
+        }
+        stream_request(pkt->cmd,pkt->payload,pkt->payload_len);
+        return;
+    }
+    if (pkt->cmd==0x2e) {
+        uint8_t state[3];
+        if (stream_route(pkt->payload,pkt->payload_len,state))
+            esp_comm_send_response(0x98,state,sizeof state);
+        else esp_comm_send_nak(ESP_ERR_NOT_READY);
+        return;
+    }
+    if (stream_pending()) return;
+    if (pkt->cmd==STR_CAPS) {
+        uint8_t idle[STREAM_MAX_CAPS];
+        unsigned ext=pkt->payload_len==2 && pkt->payload[0]==2 && pkt->payload[1]<=7 ? pkt->payload[1] : 0;
+        unsigned n=stream_caps(idle,pkt->payload_len==1 || ext ? pkt->payload[0] : 1,STR_OFF,ext);
+        esp_comm_send_response(STR_CAPS_R,idle,n);
+        return;
+    }
+#endif
     switch (pkt->cmd) {
     case ESP_CMD_PING:              handle_ping(pkt); break;
     case ESP_CMD_STATUS:            handle_status(pkt); break;
     case ESP_CMD_BUTTON:            handle_button(pkt); break;
     case ESP_CMD_GET_METER:         handle_get_meter(pkt); break;
+#ifdef CH1_STREAM
+    case ESP_CMD_CH1_LANES:
+#endif
     case ESP_CMD_GET_WAVEFORM:      handle_get_waveform(pkt); break;
 #if ESP_COMM_TRANSFER_STUBS
     /* ESP32 co-processor staging. The flash writes are still TODO, so these

@@ -27,6 +27,12 @@
 #include "../dsp/trig_pos.h"
 #include "../dsp/trig_level.h"
 #include "signal_gen.h"
+#ifdef DISPLAY_PIPELINE
+#include "presenter.h"
+#define TAKE_SCREEN() display_takeover()
+#else
+#define TAKE_SCREEN() (ui_modal_active = true)
+#endif
 #include "theme.h"
 #include "math_channel.h"
 #include "component_test.h"
@@ -39,6 +45,9 @@
 #include "meter_autoselect.h"
 #include "at32f403a_407.h"
 #include "button_scan.h"
+#ifdef CH1_STREAM
+#include "stream.h"
+#endif
 #include "settings_store.h"
 #include "power.h"
 #include "auto_off.h"
@@ -117,6 +126,14 @@ void input_handle_settings_ok(void)
 
     if (settings_depth == 0) {
         switch (settings_selected) {
+#ifdef CH1_STREAM
+        case 12: {
+            uint8_t state[3];
+            if (!stream_route(NULL,3,state))
+                scope_show_popup("Stop GEN / busy");
+            break;
+        }
+#endif
         case 0: /* Oscilloscope Settings -- enter sub-menu */
             settings_depth = 1;
             settings_sub_selected = 0;
@@ -672,7 +689,7 @@ static void input_power_off(void)
     const theme_t *th = theme_get();
     const uint16_t bg = 0x0010;     /* the POWER countdown's background */
 
-    ui_modal_active = true;
+    TAKE_SCREEN();
     lcd_fill_rect(60, 80, 200, 80, bg);
     font_draw_string_center(160, 110, "Goodbye!",
                             th->success, bg, &font_large);
@@ -745,7 +762,7 @@ void input_auto_off_service(QueueHandle_t dq)
         const uint32_t secs = (left_ms + 999u) / 1000u;
         if (!s_auto_off_shown) {
             /* Claim the screen; let a frame already in flight finish. */
-            ui_modal_active = true;
+            TAKE_SCREEN();
             vTaskDelay(pdMS_TO_TICKS(120));
             s_auto_off_shown = true;
             s_auto_off_secs = 0u;
@@ -1425,7 +1442,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
              * 2026-08-20). ui_modal_active makes the display task drop all
              * rendering; the short delay lets a frame already in flight
              * finish before we paint over it. */
-            ui_modal_active = true;
+            TAKE_SCREEN();
             vTaskDelay(pdMS_TO_TICKS(120));
 
             /* Countdown 3..2..1 while POWER button held. The full overlay is

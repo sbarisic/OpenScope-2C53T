@@ -91,6 +91,7 @@ void settings_store_apply(const device_config_t *cfg);
  * as-is), then stamp magic/version/checksum. */
 void settings_store_capture(device_config_t *cfg);
 
+bool settings_store_pending(void);
 const settings_store_status_t *settings_store_get_status(void);
 
 #endif /* SETTINGS_STORE_H */

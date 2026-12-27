@@ -112,6 +112,11 @@ power_boot_t power_boot_decide(void)
     bool held = lows >= 2;
 
     uint32_t ctrlsts = CRM->ctrlsts;
+#ifdef STREAM_BITMAP
+    extern bool stream_sw_reset;
+    stream_sw_reset = (ctrlsts & (POWER_RSTF_SW | POWER_RSTF_POR | POWER_RSTF_WDT |
+                     POWER_RSTF_WWDT | POWER_RSTF_LP)) == POWER_RSTF_SW;
+#endif
     CRM->ctrlsts_bit.rstfc = 1;            /* clear for the next boot */
 
     bool req = (g_power_req[0] == POWER_REQ_CHARGE) &&

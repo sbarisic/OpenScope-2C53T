@@ -34,6 +34,9 @@ static const char *settings_items[SETTINGS_ITEM_COUNT] = {
     "FPGA SPI Scanner",
     "Firmware Update",
     "Factory Reset",
+#ifdef CH1_STREAM
+    "USB Streaming",
+#endif
 };
 
 /* Math / Persistence sub-menu items */

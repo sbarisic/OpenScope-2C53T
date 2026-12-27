@@ -68,6 +68,9 @@ C_SOURCES += src/drivers/dfu_boot.c
 C_SOURCES += src/drivers/battery.c
 C_SOURCES += src/drivers/fpga.c
 C_SOURCES += src/drivers/fpga_payload.c
+ifeq ($(BACKPORTS),1)
+C_SOURCES += src/drivers/stream.c src/ui/stream_screen.c src/ui/presenter.c src/ui/display_runtime.c
+endif
 C_SOURCES += src/drivers/fpga_meter_plan.c
 C_SOURCES += src/drivers/fpga_scanner.c
 C_SOURCES += src/drivers/dac_output.c
@@ -1633,3 +1636,46 @@ guest-faulttest: clean all
 test-keys: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/tasks -Isrc/ui tests/test_keys.c src/tasks/keys.c -o $(BUILD_DIR)/test_keys
 	$(BUILD_DIR)/test_keys
+.PHONY: test-stream
+test-stream: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/drivers tests/stream_vectors.c -o $(BUILD_DIR)/stream_vectors
+	$(BUILD_DIR)/stream_vectors > $(BUILD_DIR)/stream_compact.hex
+	diff --strip-trailing-cr tests/fixtures/stream_compact.hex $(BUILD_DIR)/stream_compact.hex
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCH1_STREAM -DSTREAM_TEST -Isrc/drivers -Itests tests/test_stream.c src/drivers/stream.c -o $(BUILD_DIR)/test_stream
+	$(BUILD_DIR)/test_stream tests/fixtures/stream.hex
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -DCH1_STREAM -DSTREAM_TEST -DSTREAM_BITMAP -Isrc/drivers -Isrc/dsp -Itests tests/test_stream.c src/drivers/stream.c src/dsp/shared_mem.c -o $(BUILD_DIR)/test_stream_bitmap
+	$(BUILD_DIR)/test_stream_bitmap tests/fixtures/stream.hex
+
+# Separate objects protect the ordinary builds from inherited target flags.
+.PHONY: guest-backports
+guest-backports:
+	$(MAKE) all BACKPORTS=1 BUILD_DIR=build-backports$(if $(filter 1,$(RAW_FPGA)),-raw)
+$(BUILD_DIR)/stream.o: CFLAGS += -O2
+ifeq ($(BACKPORTS),1)
+LDSCRIPT = ld/at32f403a_guest.ld
+CFLAGS += -I$(BUILD_DIR) -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"backport_scope.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5 -DFPGA_METER_SUBMODES=1 -DCH1_STREAM -DSTREAM_BITMAP -DDISPLAY_PIPELINE
+ifeq ($(RAW_FPGA),1)
+$(BUILD_DIR)/fpga_payload.o: $(BUILD_DIR)/backport_scope.h $(BUILD_DIR)/fpga_bitstream_bitmap.h
+$(BUILD_DIR)/backport_scope.h: ../fpga/out/scope.fs ../scripts/fs2header.py | $(BUILD_DIR)
+	python3 ../scripts/fs2header.py $< $@ --name openscope-instrument
+$(BUILD_DIR)/fpga_bitstream_bitmap.h: ../fpga/out/streaming.fs ../scripts/fs2header.py | $(BUILD_DIR)
+	python3 ../scripts/fs2header.py $< $@ --name openscope-stream --symbol fpga_bitmap_bytes --size-macro FPGA_BITMAP_SIZE
+else
+CFLAGS += -DPACKED_FPGA
+$(BUILD_DIR)/fpga_payload.o: $(BUILD_DIR)/packed_fpga.h
+$(BUILD_DIR)/packed_fpga.h: ../fpga/out/scope.fs ../fpga/out/streaming.fs ../scripts/compare_fpga_storage.py ../scripts/fs2header.py | $(BUILD_DIR)
+	python3 ../scripts/compare_fpga_storage.py $(word 1,$^) $(word 2,$^) --header $@
+endif
+endif
+.PHONY: test-presenter
+test-presenter: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/ui tests/test_presenter.c src/ui/presenter.c -o $(BUILD_DIR)/test_presenter
+	$(BUILD_DIR)/test_presenter
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -DDISPLAY_PIPELINE -Isrc/ui -Isrc/drivers tests/test_lcd_shadow.c -o $(BUILD_DIR)/test_lcd_dma
+	$(BUILD_DIR)/test_lcd_dma
+.PHONY: test-edge-counter
+test-edge-counter: $(BUILD_DIR)/test_edge_counter
+	$<
+
+$(BUILD_DIR)/test_edge_counter: tests/test_edge_counter.c src/dsp/edge_counter.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp $< -o $@

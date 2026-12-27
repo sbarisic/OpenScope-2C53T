@@ -67,6 +67,9 @@
 #include "../ui/meter_voltage_wave.h"
 
 #include "fpga_payload.h"
+#ifdef CH1_STREAM
+#include "stream.h"
+#endif
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -117,6 +120,9 @@ void usb_delay_us(uint32_t us)
 void USBFS_L_CAN1_RX0_IRQHandler(void)
 {
     usbd_irq_handler(&usb_core_dev);
+#ifdef CH1_STREAM
+    stream_usb_irq();
+#endif
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -318,8 +324,33 @@ bool usb_debug_raw_write(const uint8_t *data, uint32_t len)
 #endif
 
 /* USB CDC half of the console output (also the remote protocol's writer). */
+#ifdef CH1_STREAM
+bool stream_usb_online(void)
+{
+    return usb_debug_connected() && s_usb.dtr && usb_core_dev.class_handler->pdata;
+}
+void stream_usb_stalled(void)
+{
+    /* In task context only. The existing recovery distinguishes a slow host
+     * (VALID) from a lost transfer completion (NAK). */
+    if (stream_usb_online()) usb_tx_stalled(usb_core_dev.class_handler->pdata);
+}
+bool stream_usb_push(uint8_t *p,uint16_t n)
+{
+    if (!stream_usb_online()) return false;
+    cdc_struct_type *cdc=usb_core_dev.class_handler->pdata;
+    if (!cdc->g_tx_completed || usb_vcp_send_data(&usb_core_dev,p,n)!=SUCCESS)
+        return false;
+    s_usb.consecutive=0;
+    return true;
+}
+#endif
+
 static void cdc_send_bytes(const uint8_t *data, uint16_t len)
 {
+#ifdef CH1_STREAM
+    if (stream_active()) return;
+#endif
 #if DEBUG_SHELL_RTT_ONLY || defined(EMULATOR_BUILD)
     (void)data; (void)len;
     return;
@@ -814,6 +845,12 @@ static void cmd_version(void)
 /* usbstat — CDC transport health (issue #39) and remote protocol RX stats. */
 static void cmd_usbstat(void)
 {
+#ifdef CH1_STREAM
+    edge_reading_t edge=fpga_edge_reading();
+    usb_debug_printf("edge_valid=%u gates=%u edges=%lu Hz=%lu\r\n",
+        edge.valid,edge.gates,(unsigned long)edge.edges,
+        edge.valid ? (unsigned long)edge_average_hz(&edge) : 0ul);
+#endif
     esp_rx_stats_t rx;
     esp_comm_get_rx_stats(&rx);
     usb_debug_printf(
@@ -6661,6 +6698,7 @@ static void cmd_spi3_acqtest(void)
  * ═══════════════════════════════════════════════════════════════════ */
 static void cmd_spi3_h2txdiag(void)
 {
+    if (!fpga_validate(&fpga_payload)) return;
     usb_send_str("=== H2 TX Replay Diagnostic ===\r\n");
     usb_send_str("Samples MISO only; no recovered ACK/apply proof.\r\n\r\n");
 
@@ -6690,8 +6728,14 @@ static void cmd_spi3_h2txdiag(void)
     resp_start[1] = spi3_raw_xfer(0x00);
 
     /* Stream entire table, sampling at key points */
+    unsigned base=0,n=0;
+    const uint8_t *page=NULL;
     for (uint32_t i = 0; i < fpga_payload.size; i++) {
-        uint8_t rx = spi3_raw_xfer(fpga_payload.bytes[i]);
+        if (i==base+n) {
+            base=i;
+            page=fpga_page(&fpga_payload,base,&n);
+        }
+        uint8_t rx = spi3_raw_xfer(page[i-base]);
 
         if (rx != 0xFF && rx != 0xEE) total_nonff++;
 
@@ -9026,6 +9070,9 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
             for (uint32_t i = 0; i < FPGA_ADC_BUF_SIZE; i++) s1[i] = c1[i];
         if (mask & ESP_WAVE_MASK_CH2)
             for (uint32_t i = 0; i < FPGA_ADC_BUF_SIZE; i++) s2[i] = c2[i];
+#ifdef CH1_STREAM
+        w->paired_ch1=fpga_acq_paired();
+#endif
         ordered = fpga_acq_record_time_ordered();   /* published inside the same seqlock */
         g1 = fpga_acq_frame_generation();
         if (g1 == g0)
@@ -9070,6 +9117,9 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
 static void remote_to_shell(const uint8_t *data, uint16_t len, void *ctx)
 {
     (void)ctx;
+#ifdef CH1_STREAM
+    if (stream_active() || stream_pending()) return;
+#endif
     shell_feed(data, len, true);
 }
 
@@ -9364,6 +9414,11 @@ static void vUsbDebugTask(void *pvParameters)
 void usb_debug_create_task(void)
 {
 #ifndef EMULATOR_BUILD
+#ifdef CH1_STREAM
+    /* Live data can keep the producer runnable. Keep STOP serviceable. */
+    xTaskCreate(vUsbDebugTask, "usb_dbg", 768, NULL, stream_active()?4:2, NULL);
+#else
     xTaskCreate(vUsbDebugTask, "usb_dbg", 768, NULL, 2, NULL);
+#endif
 #endif
 }

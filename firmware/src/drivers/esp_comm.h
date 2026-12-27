@@ -41,6 +41,8 @@
 #define ESP_CMD_MODULE_LIST     0x0C    /* List installed modules */
 #define ESP_CMD_MODULE_DELETE   0x0D    /* Delete a module by slot */
 #define ESP_CMD_GET_METER       0x21    /* remote_protocol.md §3.4: one meter reading */
+#define ESP_CMD_CH1_LANES       0x2A    /* empty -> two aligned ADC records of CH1 */
+#define ESP_RSP_CH1_LANE        0x94    /* WAVEFORM_FRAME layout with lane index in byte 4 */
 #define ESP_CMD_GET_WAVEFORM    0x22    /* §3.4: u8 channel_mask -> one WAVEFORM_FRAME per channel */
 
 /* Responses: GD32 → ESP32 */
@@ -240,6 +242,7 @@ typedef struct {
     uint32_t    frame_id;       /* generation of the copy; 0 = none (refused) */
     uint8_t     timebase_idx;   /* code in force */
     uint8_t     timebase_tier;  /* ESP_TIER_* of sample_rate_hz */
+    bool paired_ch1;
     bool        timebase_disagrees;
     bool        time_ordered;
     bool        synthetic;      /* anything but a real capture: the encoder refuses */

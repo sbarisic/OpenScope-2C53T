@@ -802,6 +802,11 @@ const volatile uint8_t *fpga_get_ch2_buf(void);
  * always suffices; bound the loop anyway. Stuck at 0 = staging alloc
  * failed and writes are in-place (pre-fix behavior). */
 uint32_t fpga_acq_frame_generation(void);
+#ifdef CH1_STREAM
+#include "edge_counter.h"
+edge_reading_t fpga_edge_reading(void);
+bool fpga_acq_paired(void);
+#endif
 
 extern volatile bool     fpga_meter_adc_sampler_enabled;
 extern volatile bool     fpga_meter_adc_use_preacq;

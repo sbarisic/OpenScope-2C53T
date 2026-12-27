@@ -27,6 +27,10 @@
 #include "acq_seek.h"
 #include "avg_sample.h"
 #include "fpga_payload.h"
+#ifdef CH1_STREAM
+#include "stream.h"
+#include "spi3_body.h"
+#endif
 #include "fpga_meter_plan.h"
 #include "meter_data.h"
 #include "scope_trigger.h"
@@ -3095,11 +3099,28 @@ const volatile int8_t *fpga_acq_frac(const volatile uint8_t *p)
 static volatile int32_t acq_stage_trig_idx = 512;
 static volatile int32_t acq_pub_trig_idx = 512;
 
+#ifdef CH1_STREAM
+static volatile uint8_t committed_mask, committed_rate, committed_range;
+bool fpga_acq_paired(void)
+{
+    return committed_mask==1 && fpga.channel_mask==1 && committed_rate<=4 &&
+           committed_rate==fpga_acq_rate_idx_get() &&
+           committed_range==scope_state_get()->ch1.vdiv_idx &&
+           acq_pub_ordered && !acq_pub_peak && !acq_pub_avg &&
+           fpga_acq_mode_active()==FPGA_ACQ_PLAIN;
+}
+#endif
 static void fpga_acq_frames_commit(void)
 {
     if (acq_stage_ch1 == NULL || acq_stage_ch2 == NULL)
         return;   /* in-place fallback: nothing to copy */
     acq_frame_gen++;                                   /* odd: committing */
+    __DMB();
+#ifdef CH1_STREAM
+    committed_mask=fpga.channel_mask;
+    committed_rate=fpga_acq_rate_idx_get();
+    committed_range=scope_state_get()->ch1.vdiv_idx;
+#endif
     memcpy((void *)fpga.ch1_buf, acq_stage_ch1, FPGA_ADC_BUF_SIZE);
     memcpy((void *)fpga.ch2_buf, acq_stage_ch2, FPGA_ADC_BUF_SIZE);
     acq_pub_ordered = acq_stage_ordered;
@@ -3109,6 +3130,7 @@ static void fpga_acq_frames_commit(void)
     acq_pub_avg = acq_stage_avg;
 #endif
     acq_pub_trig_idx = acq_stage_trig_idx;
+    __DMB();
     acq_frame_gen++;                                   /* even: stable */
 }
 
@@ -4099,6 +4121,15 @@ void EXINT0_IRQHandler(void)
 {
     exint_flag_clear(EXINT_LINE_0);
     fpga.pc0_edges++;
+#ifdef CH1_STREAM
+    /* EXINT0 runs at priority 6, below the FreeRTOS syscall ceiling. */
+    if (stream_active() && acq_task_handle) {
+        BaseType_t higher=pdFALSE;
+        vTaskNotifyGiveFromISR(acq_task_handle,&higher);
+        portYIELD_FROM_ISR(higher);
+    }
+#endif
+
     fpga.pc0_last_tick = xTaskGetTickCountFromISR();
     fpga.pc0_last_cyc  = DWT->CYCCNT;
 }
@@ -4143,6 +4174,79 @@ void EXINT0_IRQHandler(void)
  * byte out is stale. The window is now 1027 bytes: opcode, dummy, stale, then
  * 1024 samples. Longer windows (1043, 2063 bytes) caused no fault in EXP-58.
  */
+#ifdef CH1_STREAM
+/* cap3_top.v, slow ADC clock and SPI mode 3. Read the design marker
+ * before touching mode registers: the old trigger-only image cannot stream.
+ * Dual-image builds enter and leave through separate MCU boots. */
+bool stream_hw_start(uint8_t range, uint8_t ac, uint8_t source, uint8_t divisor, uint8_t codecs)
+{
+    bool codec=(codecs&2)!=0;
+    uint8_t marker[20];
+    SPI3_CS_ASSERT();
+    for (unsigned i=0;i<sizeof marker;i++) marker[i]=spi3_xfer(i?0xff:0x0e);
+    SPI3_CS_DEASSERT();
+    if (marker[14]!=0x53 || marker[15]!=1) return false;
+    if ((divisor!=50 || codec) && (marker[18]!=0xd2 || !(marker[19]&1) ||
+            (codec && !(marker[19]&2)))) return false;
+    fpga_scope_write_reg(0x30,0);
+    fpga_scope_write_reg(0x0d,0);
+    fpga_scope_write_reg(0x01,0x0c);
+    fpga_set_channel_mask(1);
+    if (!fpga_apply_vdiv(1,range) || !fpga_apply_coupling(0,ac)) {
+        stream_hw_stop();
+        return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));  /* verify relay settling on the bench */
+    /* cap3 register 35 is sampled only while stopped. 30 commits
+     * the stable divisor to the oscillator domain. STOP restores 50. */
+    if (divisor!=50) fpga_scope_write_reg(0x35,divisor);
+    /* Keep the transport stress source incompressible. Only real input
+     * and the triangle exercise adaptive prediction. */
+    bool predict=(codecs&8) && (source==0 || source==5);
+    fpga_scope_write_reg(0x30,(source==5 ? 0x43 : source==4 ? 0x13 : source ? 3 : 1)
+                              | (codec?8:0) | (predict?0x20:0));
+    return true;
+}
+uint16_t stream_hw_zero_q8(void) { return 0 /* no factory correction advertised */; }
+bool stream_hw_ready(void) { return !(GPIOC->idt & 1u); }
+
+bool stream_hw_read(uint16_t *tag,uint8_t *samples,uint16_t *stored, bool codec, uint8_t *prediction)
+{
+    /* See tb_stream.v. 8-byte preamble, 512 samples. An early CS
+     * release leaves this same bank pending. Clock the preamble before
+     * starting the bounded DMA body transfer into the unpublished slot. */
+    uint8_t h[8];
+    uint32_t errors=fpga.spi3_hw_timeouts;
+    SPI3_CS_ASSERT();
+    for (unsigned i=0;i<8;i++) h[i]=spi3_xfer(i?0xff:0x31);
+    bool ok=h[1]==0xc3 && h[2]==0x31 && h[3]==0xd3;
+    if (ok) {
+        *tag=h[4] | ((uint16_t)h[5]<<8);
+        *prediction=codec ? h[7]>>6 : 0;
+        *stored=codec ? (uint16_t)(h[6]|((h[7]&0x3f)<<8)) : STREAM_N;
+        ok=*stored>=((*prediction==1 || *prediction==2) ? 129 : 65) &&
+            *stored<=(STREAM_N-(*prediction!=0)) && errors==fpga.spi3_hw_timeouts;
+        if (ok) ok=spi3_receive_body(samples,*stored);
+    }
+    SPI3_CS_DEASSERT();
+    return ok;
+}
+void stream_hw_stop(void)
+{
+    /* A DMA stop can end mid-packet. Consume any trailing received
+     * byte before spi3_xfer waits for the response to the next opcode.
+     * A stale RDBF can otherwise end CS before 30 00 is fully clocked. */
+    if (FPGA_SPI->sts & SPI_I2S_RDBF_FLAG) {
+        (void)FPGA_SPI->dt;
+        (void)FPGA_SPI->sts;
+    }
+    fpga_scope_write_reg(0x30,0);
+    fpga_reconcile_frontend_after_arm();
+    fpga_scope_write_reg(0x01,acq_rate_idx);
+    acq_reprime_req=true;
+}
+#endif
+
 static uint8_t fpga_warmtest_read_channel(uint8_t opcode, volatile uint8_t *buf)
 {
     SPI3_CS_ASSERT();
@@ -4159,8 +4263,19 @@ static uint8_t fpga_warmtest_read_channel(uint8_t opcode, volatile uint8_t *buf)
     if (opcode == 0x04)
         fpga.spi3_first_byte = s0;         /* debug overlay "1:" field */
 
+#ifdef CH1_STREAM
+    if (!spi3_receive_body(buf,FPGA_ADC_BUF_SIZE)) {
+        fpga.spi3_hw_timeouts++;
+        SPI3_CS_DEASSERT();
+        return s0;
+    }
+#endif
     for (int i = 0; i < 1024; i++) {
-        uint8_t raw = spi3_xfer(0xFF);
+#ifdef CH1_STREAM
+        uint8_t raw=buf[i];
+#else
+        uint8_t raw=spi3_xfer(0xFF);
+#endif
         if (i < 4) {
             if (opcode == 0x04) fpga.diag_ch1_raw[i] = raw;
             else                fpga.diag_ch2_raw[i] = raw;
@@ -4193,6 +4308,52 @@ static void fpga_acq_user_level_write(void)
 {
     fpga_scope_write_reg(0x06, acq_trig_src);
     fpga_scope_write_reg(0x08, (uint8_t)(acq_trig_q4 >> 4));
+}
+#endif
+
+#ifdef CH1_STREAM
+static edge_counter_t counter;
+static uint32_t counter_poll_tick;
+
+edge_reading_t fpga_edge_reading(void)
+{
+    taskENTER_CRITICAL();
+    edge_reading_t r=counter.reading;
+    taskEXIT_CRITICAL();
+    if (xTaskGetTickCount()-r.tick>90 || !scope_state_get()->running ||
+        !(fpga.channel_mask&1) || stream_active() || r.level!=fpga_acq_trig_code_get())
+        r.valid=false;
+    return r;
+}
+
+/* This runs between handovers on the sole SPI3 producer. Do not poll
+ * from the shell or UI: those tasks can interrupt a record read. */
+static void poll_edge_counter(const scope_state_t *ss, bool reset)
+{
+    bool eligible=ss && (fpga.channel_mask&1) &&
+                  (acq_rate_idx<=6 || acq_rate_idx==8);
+    if (reset || !eligible) {
+        if (counter.seen) {
+            taskENTER_CRITICAL();
+            counter=(edge_counter_t){0};
+            taskEXIT_CRITICAL();
+        }
+        if (!eligible) return;
+    }
+    uint32_t now=xTaskGetTickCount();
+    if (now-counter_poll_tick<12u) return;
+    counter_poll_tick=now;
+    uint8_t d[32];
+    uint32_t before=fpga.spi3_hw_timeouts;
+    SPI3_CS_ASSERT();
+    for (unsigned i=0;i<sizeof d;i++) d[i]=spi3_xfer(i?0xff:0x0e);
+    SPI3_CS_DEASSERT();
+    if (before!=fpga.spi3_hw_timeouts) return;
+    uint32_t key=acq_rate_idx | (fpga.channel_mask<<8) |
+                 (ss->ch1.vdiv_idx<<16) | (ss->ch1.coupling<<24);
+    taskENTER_CRITICAL();
+    edge_counter_push(&counter,d,key,now);
+    taskEXIT_CRITICAL();
 }
 #endif
 
@@ -4241,6 +4402,14 @@ static void fpga_warmtest_acq_task(void *pv)
     uint32_t stale_until = 0;
 #endif
     for (;;) {
+#ifdef CH1_STREAM
+        /* The error screen and explicit exit still need a USB consumer
+         * when boot diagnostics have left acquisition parked. */
+        if (stream_active()) {
+            stream_poll();
+            continue;
+        }
+#endif
         if (!fpga.initialized || fpga.bus_released) {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
@@ -4254,6 +4423,12 @@ static void fpga_warmtest_acq_task(void *pv)
             continue;
         }
 
+#ifdef CH1_STREAM
+        if (stream_transition_due()) {
+            stream_hw_image(true);
+            continue;
+        }
+#endif
         /* Mask pass/fail (docs/specs/scope/mask-pass-fail.md): apply posted
          * requests here, in the one task that mutates the mask; and while a
          * failed record is held (stop-on-fail) read nothing, so the failing
@@ -4357,6 +4532,9 @@ static void fpga_warmtest_acq_task(void *pv)
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
+#ifdef CH1_STREAM
+        poll_edge_counter(ss_acq,held || acq_reprime_req);
+#endif
         /* EXP-53/54 (2026-09-20..22) — PC0 is a HANDOVER strobe, not a
          * completion flag: it pulses 6–9 µs after an opcode-0x04 read that
          * finds a completed record (50 cycles at 0x10/0x12, never more). The
@@ -5187,8 +5365,9 @@ static void bb_cmd16(uint8_t hi, uint8_t lo)
     GPIOB->scr = BB_CS;
 }
 
-uint8_t fpga_bitbang_config_sequence(void)
+static uint8_t upload_image(const fpga_payload_t *image)
 {
+    if (!fpga_validate(image)) return 0;
     gpio_init_type gpio_cfg;
     gpio_default_para_init(&gpio_cfg);
 
@@ -5245,10 +5424,12 @@ uint8_t fpga_bitbang_config_sequence(void)
     (void)bb_xfer(0);
     GPIOB->clr = BB_CS;
     (void)bb_xfer(0x3B);
-    for (uint32_t i = 0; i < fpga_payload.size; ++i)
-        (void)bb_xfer(fpga_payload.bytes[i]);
+    for (unsigned pos=0,n; pos<image->size; pos+=n) {
+        const uint8_t *page=fpga_page(image,pos,&n);
+        for (unsigned i=0;i<n;i++) (void)bb_xfer(page[i]);
+    }
     GPIOB->scr = BB_CS;
-    fpga.h2_bytes_sent  = fpga_payload.size;
+    fpga.h2_bytes_sent  = image->size;
     fpga.h2_upload_done = 1;
 
 #if FPGA_CONFIG_B_FAITHFUL
@@ -5342,6 +5523,108 @@ uint8_t fpga_bitbang_config_sequence(void)
     if (sched_running && acq_task_handle) vTaskResume(acq_task_handle);
     return fpga.cfg_status_reg[3];
 }
+#ifdef STREAM_BITMAP
+/* The configured user SPI port consumes SSPI commands as ordinary data.
+ * Re-enter configuration through the same MCU reset as the boot loader.
+ * A one-shot, complementary pair never requests another reset at boot. */
+static volatile uint32_t image_request[2] __attribute__((section(".noinit")));
+static unsigned boot_image;
+#define IMAGE_TAG 0x53504c40u
+unsigned stream_boot_image(void)
+{
+    uint32_t tag=image_request[0], inverse=image_request[1];
+    image_request[0]=image_request[1]=0;
+    boot_image=(stream_sw_reset && tag==~inverse && (tag==IMAGE_TAG+IMAGE_USB ||
+                tag==IMAGE_TAG+IMAGE_RETURN)) ? tag-IMAGE_TAG : IMAGE_NORMAL;
+    return boot_image;
+}
+#endif
+
+uint8_t fpga_bitbang_config_sequence(void)
+{
+#ifdef STREAM_BITMAP
+    if (boot_image==IMAGE_USB) return upload_image(&fpga_stream_payload);
+#endif
+    return upload_image(&fpga_payload);
+}
+
+#ifdef STREAM_BITMAP
+/* Called before tasks start or between acquisitions with exclusive SPI3
+ * ownership. Verify the user logic twice before START or normal capture. */
+static bool stream_image_matches(bool streaming)
+{
+    for (unsigned attempt=0;attempt<2;attempt++) {
+        uint8_t m[20];
+        uint32_t errors=fpga.spi3_hw_timeouts;
+        SPI3_CS_ASSERT();
+        for (unsigned i=0;i<sizeof m;i++) m[i]=spi3_xfer(i?0xff:0x0e);
+        SPI3_CS_DEASSERT();
+        if (errors!=fpga.spi3_hw_timeouts || m[3]!=0xa5 ||
+            m[14]!=0x53 || m[15]!=1 ||
+            m[18]!=0xd2 || m[19]!=(streaming?63:1)) return false;
+    }
+    return true;
+}
+
+/* An intact SPI marker alone does not establish that the slow CH1 RAM
+ * works. Exercise both halves (eight banks on the streaming build) before
+ * the scheduler starts. No frontend or persistent settings are touched.
+ * A failed check stays parked until OK explicitly requests a fresh boot. */
+static bool image_fault;
+bool stream_check_boot(bool streaming)
+{
+    image_fault=true;
+    if (!stream_image_matches(streaming)) return false;
+    uint32_t errors=fpga.spi3_hw_timeouts;
+    unsigned banks=streaming ? 8u : 2u;
+    fpga_scope_write_reg(0x30,0);
+    fpga_scope_write_reg(0x35,12);
+    fpga_scope_write_reg(0x30,3);
+    systick_delay_ms(streaming ? 5 : 2);  /* 491.52 us per bank */
+    bool ok=true;
+    for (unsigned bank=0;ok && bank<banks;bank++) {
+        const uint8_t expected[7]={0xc3,0x31,0xd3,(uint8_t)bank,0,0,0};
+        SPI3_CS_ASSERT();
+        spi3_xfer(0x31);
+        for (unsigned i=0;ok && i<sizeof expected;i++)
+            ok=spi3_xfer(0xff)==expected[i];
+        for (unsigned i=0;ok && i<STREAM_N;i++)
+            ok=spi3_xfer(0xff)==(uint8_t)(i ^ (i>>8) ^ bank);
+        SPI3_CS_DEASSERT();
+    }
+    fpga_scope_write_reg(0x30,0);
+    if (!streaming && ok) {
+        /* Never expose the diagnostic ramp to a first rolling scope read.
+         * Refill the same 1024 addresses from CH1, then rearm normal capture. */
+        fpga_scope_write_reg(0x35,12);
+        fpga_scope_write_reg(0x30,1);
+        systick_delay_ms(2);
+        fpga_scope_write_reg(0x30,0);
+    }
+    image_fault=!ok || errors!=fpga.spi3_hw_timeouts;
+    return !image_fault;
+}
+
+bool stream_hw_image(bool streaming)
+{
+    if (streaming && boot_image==IMAGE_USB)
+        return !image_fault && stream_image_matches(true);
+    if (streaming && !image_fault) {
+        /* On V1.4 a reset directly from 125 MHz capture repeatedly
+         * failed the USB image check on both single and dual inputs.
+         * Park the converters on the slow engine before the reset.
+         * Only the producer is here. Leave the user's timebase intact. */
+        fpga_scope_write_reg(0x01,0x0c);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    uint32_t tag=IMAGE_TAG+(streaming ? IMAGE_USB : IMAGE_RETURN);
+    image_request[1]=~tag;
+    image_request[0]=tag;
+    __DSB();
+    NVIC_SystemReset();
+    return false;
+}
+#endif
 #endif /* FPGA_CONFIG_B */
 
 /*
@@ -5483,6 +5766,7 @@ bool fpga_apply_coupling(uint8_t ch, uint8_t coupling)
 
 uint8_t fpga_spi3_config_sequence(const fpga_cfg_seq_opts_t *opt)
 {
+    if (!fpga_validate(&fpga_payload)) return 0;
     gpio_init_type gpio_cfg;
     gpio_default_para_init(&gpio_cfg);
 
@@ -5798,7 +6082,10 @@ uint8_t fpga_spi3_config_sequence(const fpga_cfg_seq_opts_t *opt)
     fpga.h2_rx_other_count = 0;
     fpga.h2_close_rx_len = 0;
     memset((void *)fpga.h2_close_rx, 0, sizeof(fpga.h2_close_rx));
-    spi3_pump_h2_record(fpga_payload.bytes, fpga_payload.size);
+    for (unsigned pos=0,n;pos<fpga_payload.size;pos+=n) {
+        const uint8_t *page=fpga_page(&fpga_payload,pos,&n);
+        spi3_pump_h2_record(page,n);
+    }
     if (!opt->single_br) spi3_set_br(opt->cmd_br);  /* EXP-34: keep SPE untouched */
     /* Trailing clocks: Gowin runs the CRC-check / DONE / wakeup on CCLK cycles
      * AFTER the last config byte. Our sequence sent none; rosenrot00's working
@@ -6832,7 +7119,12 @@ QueueHandle_t fpga_create_tasks(void)
      * dvom_TX/dvom_RX/meter_poll: USART2 is dark (FPGA_USART_SILENT_SCOPE is
      * paired by the Makefile target) and nothing may re-posture the FPGA out
      * of the scope mode stock left it in. */
+#ifdef CH1_STREAM
+    xTaskCreate(fpga_warmtest_acq_task, "fpga", 512, NULL, 3, &acq_task_handle);
+    if (stream_active()) return spi3_acq_queue;
+#else
     xTaskCreate(fpga_warmtest_acq_task, "fpga", 256, NULL, 3, &acq_task_handle);
+#endif
     /* The meter tasks ARE created here now (2026-08-17). The comment above used
      * to say USART2 is dark in these builds and nothing may re-posture the FPGA
      * — the first half is no longer true by choice (PC11 + UEN now follow the UI
