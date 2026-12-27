@@ -29,6 +29,22 @@ static void check_height(int h)
     trace_map_t c = trace_map_make(GRATICULE_TRUE, mid + 1, top + h, h, 0, 0, NULL);
     assert(trace_y(&c, 128) == (mid + 1 + top + h) / 2);
     assert(trace_y(&c, 128) - trace_y(&c, 160) == div);
+    for (int band = 0; band < 2; ++band) {
+        int t = band ? mid + 1 : top, end = band ? top + h : mid - 1;
+        for (int dir = -1; dir <= 1; dir += 2) {
+            trace_map_t m = trace_map_make(GRATICULE_TRUE, t, end, h, 0, 0, NULL);
+            trace_map_zero(&m, 128 * 256, -28);
+            trace_map_place_zero(&m, 70 * 256, 130 * 256);
+            assert(m.origin_y == (t + end) / 2);
+            int peak = 100 + dir * 87;
+            trace_map_place_zero(&m, (dir < 0 ? peak : 100) * 256,
+                                     (dir > 0 ? peak : 100) * 256);
+            assert(trace_y(&m, peak) >= t + 3 && trace_y(&m, peak) <= end - 4);
+            assert(trace_y(&m, 100) == m.origin_y);
+            assert(trace_y(&m, 100) - trace_y(&m, 100 + 32 * dir) == dir * div);
+            assert(trace_counts_per_pixel(&m) == 256.0f / h);
+        }
+    }
     trace_map_t d = trace_map_make(GRATICULE_AUTO, top, top + h, h,
                                    40 * 256, 44 * 256, NULL);
     assert(trace_y(&d, 40) - trace_y(&d, 44) == (h - 3) / 2);

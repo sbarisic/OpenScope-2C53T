@@ -92,6 +92,23 @@ static int channel_row(uint8_t ch)
     return -1;
 }
 
+#ifdef SCOPE_MATCH_PROFILE
+#include SCOPE_MATCH_PROFILE
+static bool matched_unit;
+_Static_assert(sizeof match_bp / sizeof match_bp[0] == SCOPE_CAL_RANGE_COUNT, "one trim per range");
+#endif
+
+void scope_cal_bind_unit(const volatile uint32_t *uid)
+{
+#ifdef SCOPE_MATCH_PROFILE
+    matched_unit = uid && uid[0] == match_uid[0] && uid[1] == match_uid[1] &&
+                   uid[2] == match_uid[2] && (uid[0] | uid[1] | uid[2]) != 0 &&
+                   (uid[0] & uid[1] & uid[2]) != UINT32_MAX;
+#else
+    (void)uid;
+#endif
+}
+
 float scope_cal_mv_per_count(uint8_t ch, uint8_t range_idx)
 {
     const int row = channel_row(ch);
@@ -99,7 +116,14 @@ float scope_cal_mv_per_count(uint8_t ch, uint8_t range_idx)
     if (row < 0 || range_idx >= SCOPE_CAL_RANGE_COUNT)
         return 0.0f;
 
-    return mv_per_count[row][range_idx] * SCOPE_CAL_SOURCE_SCALE;
+    float mv = mv_per_count[row][range_idx] * SCOPE_CAL_SOURCE_SCALE;
+#ifdef SCOPE_MATCH_PROFILE
+    if (ch == 2 && matched_unit) {
+        int bp = match_bp[range_idx];
+        if (bp >= -500 && bp <= 500) mv *= 1.0f + bp * 0.0001f;
+    }
+#endif
+    return mv;
 }
 
 static scope_cal_probe_fn probe_src;

@@ -1,6 +1,6 @@
 /* Display-only projection. Values use 1/256 ADC counts (avg_sample.h).
  * scope_geom.h and scope_cal.h set eight divisions of 32 counts each.
- * The split view clips to a smaller band at the same volts/div. */
+ * The split view can move the zero line while preserving volts/div. */
 #ifndef SCOPE_VERTICAL_H
 #define SCOPE_VERTICAL_H
 
@@ -55,6 +55,32 @@ static inline void trace_map_zero(trace_map_t *a, uint16_t raw_q8, int offset)
 static inline int pan_limit(int n, int lo, int hi)
 {
     return n < lo ? lo : n > hi ? hi : n;
+}
+
+/* In a split band the midpoint only leaves two divisions either side
+ * of ground. Move ground in half divisions when a unipolar trace would
+ * hit an edge. Keep ground visible and the gain unchanged. A signal
+ * spanning too many divisions still needs a coarser range. Apply user
+ * pan separately, so it remains possible to move a trace off screen. */
+static inline void trace_map_place_zero(trace_map_t *a, int lo, int hi)
+{
+    const int top = a->y_top + 3, bot = a->y_bot - 4;
+    const int up = ((hi - a->origin_q8) * a->h + 32768) >> 16;
+    const int down = ((lo - a->origin_q8) * a->h + 32768) >> 16;
+    const int ymin = top + (up > 0 ? up : 0);
+    const int ymax = bot + (down < 0 ? down : 0);
+    const int step = (a->h + 8) / 16;
+    int y = a->origin_y;
+    if (ymin > ymax) {
+        y = (ymin + ymax) / 2;
+    } else if (y < ymin) {
+        y += ((ymin - y + step - 1) / step) * step;
+        if (y > ymax) y = ymax;
+    } else if (y > ymax) {
+        y -= ((y - ymax + step - 1) / step) * step;
+        if (y < ymin) y = ymin;
+    }
+    a->origin_y = pan_limit(y, top, bot);
 }
 
 static inline int pan_start(int aligned, int offset, int record, int width)

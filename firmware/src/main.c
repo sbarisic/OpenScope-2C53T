@@ -1579,6 +1579,9 @@ int main(void)
     /* Probe 1X/10X scales every volts readout through scope_cal (one
      * application point); scope_state stays its one home. */
     scope_cal_set_probe_source(probe_factor_from_state);
+#if defined(CH1_STREAM) && !defined(EMULATOR_BUILD)
+    scope_cal_bind_unit((const volatile uint32_t *)0x1FFFF7E8u);
+#endif
 
     lcd_init();
 

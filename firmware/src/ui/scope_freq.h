@@ -24,8 +24,8 @@
  *
  * WHAT THIS MODULE DOES
  * ---------------------
- *   1. Spectral peak with parabolic interpolation, on a Hanning-windowed
- *      record — the same method that measured the sample rate to 0.1%.
+ *   1. Spectral peak with a three-bin magnitude ratio matched to the Hann
+ *      window. The same fractional bin places the harmonic windows.
  *   2. A **sharpness** figure: the fraction of spectral power sitting in the
  *      peak bin and its two neighbours. Clean records score 0.83-1.00, torn
  *      ones 0.54-0.75. The separation is clean and it is what makes a

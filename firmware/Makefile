@@ -292,6 +292,10 @@ LDFLAGS += -T$(LDSCRIPT)
 # Expand after the resident build directory override. At 12.5 MS/s the
 # packed CAN receiver has 327.68 us per 4096-sample bank.
 $(BUILD_DIR)/can_rx.o $(BUILD_DIR)/can_monitor.o: CFLAGS += -O2
+ifneq ($(strip $(SCOPE_MATCH_PROFILE)),)
+$(BUILD_DIR)/scope_cal.o: CFLAGS += -DSCOPE_MATCH_PROFILE='"$(abspath $(SCOPE_MATCH_PROFILE))"'
+$(BUILD_DIR)/scope_cal.o: $(SCOPE_MATCH_PROFILE)
+endif
 LDFLAGS += -Wl,--gc-sections
 LDFLAGS += -Wl,-Map=$(BUILD_DIR)/firmware.map,--cref
 LDFLAGS += -lc -lm -lnosys
@@ -690,6 +694,8 @@ $(BUILD_DIR)/test_scope_cal_scaled: tests/test_scope_cal.c src/ui/scope_cal.c sr
 test-scope-cal: $(BUILD_DIR)/test_scope_cal $(BUILD_DIR)/test_scope_cal_scaled
 	$(BUILD_DIR)/test_scope_cal
 	$(BUILD_DIR)/test_scope_cal_scaled
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Itests -DSCOPE_MATCH_PROFILE='"scope_match_fixture.h"' tests/test_scope_match.c src/ui/scope_cal.c -lm -o $(BUILD_DIR)/test_scope_match
+	$(BUILD_DIR)/test_scope_match
 
 $(BUILD_DIR)/test_fw_loader: tests/test_fw_loader.c src/drivers/fw_loader.c src/drivers/fw_loader.h src/drivers/fw_slots.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -DFW_LOADER_HOST_TEST -Isrc/drivers $< src/drivers/fw_loader.c -o $@

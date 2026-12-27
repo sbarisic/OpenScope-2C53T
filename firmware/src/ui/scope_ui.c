@@ -416,11 +416,14 @@ static bool display_source_ch2(const scope_state_t *ss)
     return ss->trigger.source == TRIG_SRC_CH2;
 }
 
+static int16_t ground_shift[2];
+
 static int ground_row(int ch, bool dual)
 {
     int top = dual && ch ? SCOPE_MID_Y + 1 : SCOPE_TOP;
     int bot = dual && !ch ? SCOPE_MID_Y - 1 : SCOPE_BOT;
-    return pan_limit((top + bot) / 2 + pan_y[ch], top + 2, bot - 3);
+    return pan_limit((top + bot) / 2 + pan_y[ch] + (dual ? ground_shift[ch] : 0),
+                     top + 2, bot - 3);
 }
 
 static void draw_ground_markers(const scope_state_t *ss, const theme_t *th)
@@ -924,11 +927,27 @@ static void trace_map_prep(trace_map_t *a, const volatile uint8_t *buf,
     if (mode != GRATICULE_AUTO && !scope_cal_true_scale_ok(mask_ch + 1, range))
         mode = GRATICULE_AUTO;
     *a = trace_map_make(mode, y_top, y_bot, SCOPE_H, mn, mx, fr);
-    if (mask_ch >= 0 && mask_ch < 2) a->origin_y += pan_y[mask_ch];
 #ifdef CH1_STREAM
-    if (mode == GRATICULE_TRUE && mask_ch >= 0)
+    if (mode == GRATICULE_TRUE && mask_ch >= 0) {
         trace_map_zero(a, fpga_factory_zero_q8((uint8_t)mask_ch), (int)FPGA_ADC_OFFSET);
+        if (y_bot - y_top < SCOPE_H) {
+            /* Include peaks outside the on-screen window. A change in
+             * trigger alignment must not move ground on a steady tone. */
+            const volatile uint8_t *record = mask_ch ? view_ch2() : view_ch1();
+            const volatile int8_t *frac = view_frac(record);
+            for (unsigned i = 1; i < FPGA_ADC_BUF_SIZE; ++i) {
+                int v = avg_fine(record, frac, i);
+                if (v < mn) mn = v;
+                if (v > mx) mx = v;
+            }
+            trace_map_place_zero(a, mn, mx);
+        }
+    }
 #endif
+    if (mask_ch >= 0 && mask_ch < 2) {
+        ground_shift[mask_ch] = mode == GRATICULE_TRUE ? a->origin_y - (y_top + y_bot) / 2 : 0;
+        a->origin_y += pan_y[mask_ch];
+    }
 }
 
 /* Cursors use the scale of the band that was actually drawn. */
@@ -2377,14 +2396,12 @@ void draw_scope_screen(uint32_t frame)
     /* Layer 2: Grid */
     draw_scope_grid();
 
-    /* Layer 3: Ground reference markers */
-    draw_ground_markers(ss, th);
-
-    /* Layer 4: Trigger level indicator */
+    /* Layer 3: Trigger level indicator */
     draw_trigger_indicator(ss, th, trigger_marker_y_full(ss));
 
-    /* Layer 5: Waveform */
+    /* Draw the ground arrows after both projections have been prepared. */
     draw_demo_waveform(frame);
+    draw_ground_markers(ss, th);
 #ifdef DISPLAY_PIPELINE
     if (screen.id) display_scope_source(screen.id);
     if (display_trace && screen.id && scope_view==SCOPE_VIEW_TIME)
@@ -2711,6 +2728,11 @@ void draw_scope_live_frame(void)
     if (!screen.id) { display_invalidate(); return; }
     display_scope_source(screen.id);
     trace_present(ss,&a1,&a2);
+    /* Persistence can restore its original projection. */
+    if (en1 && en2 && ss->graticule == GRATICULE_TRUE) {
+        ground_shift[0] = a1.origin_y - (SCOPE_TOP + SCOPE_MID_Y - 1) / 2 - pan_y[0];
+        ground_shift[1] = a2.origin_y - (SCOPE_MID_Y + 1 + SCOPE_BOT) / 2 - pan_y[1];
+    }
 #endif
 
     /* Trigger dotted line, placed exactly as the full path places it: on the
@@ -2730,13 +2752,14 @@ void draw_scope_live_frame(void)
     if (hole_top < SCOPE_TOP) hole_top = SCOPE_TOP;
     if (hole_bot > band_bot)  hole_bot = band_bot;
     if (hole_top >= hole_bot) hole = false;
+    const int16_t g1 = ground_row(0, en2), g2 = ground_row(1, en1);
 #ifdef DISPLAY_PIPELINE
     const uint8_t style=(en1?1:0)|(en2?2:0)|(trig_step<<2)|(g_mask_ov_on?16:0)|(display_quality?32:0);
     const int16_t anchor=g_trig_x_actual+g_trig_side*512;
     static int16_t old_ground[2];
-    bool same_ground = old_ground[0] == pan_y[0] && old_ground[1] == pan_y[1];
-    old_ground[0] = pan_y[0];
-    old_ground[1] = pan_y[1];
+    bool same_ground = old_ground[0] == g1 && old_ground[1] == g2;
+    old_ground[0] = g1;
+    old_ground[1] = g2;
     const bool patch=same_ground && previous_valid && !g_mask_ov_on && !g_mask_bounds_on &&
         prev_style==style && prev_hole==hole && prev_bottom==band_bot &&
         prev_trigger==trig_y && prev_anchor==anchor;
@@ -2891,9 +2914,9 @@ void draw_scope_live_frame(void)
             /* Z-order matches the full path: CH2 painted after CH1 there,
              * so CH2 wins here; trace over trigger line over grid. */
             const int mr = (int)y - (int)SCOPE_TOP;
-            if (x < 4 && en1 && abs((int)y - ground_row(0, en2)) <= 3-(int)x)
+            if (x < 4 && en1 && abs((int)y - g1) <= 3-(int)x)
                 c = th->ch1;
-            else if (x < 4 && en2 && abs((int)y - ground_row(1, en1)) <= 3-(int)x)
+            else if (x < 4 && en2 && abs((int)y - g2) <= 3-(int)x)
                 c = th->ch2;
             else if (mr >= mk_lo && mr < mk_hi)
                 c = th->trigger;

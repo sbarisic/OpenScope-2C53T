@@ -6,6 +6,25 @@ more than one unit by the rule below. To add a unit, add its columns here and
 re-derive; `firmware/tests/test_scope_cal.c` holds the same per-unit numbers
 and fails if a table row stops following the rule.
 
+## Optional channel matching on an individual instrument
+
+For a clean `guest-instrument` build, pass `SCOPE_MATCH_PROFILE=/absolute/path/match.h`
+to make. Keep this local header outside the repository. The format is shown
+in [the synthetic fixture](../../firmware/tests/scope_match_fixture.h).
+Use the three 32-bit words in address order from `mem read 0x1FFFF7E8 3`
+for `match_uid` and ten signed basis-point adjustments for `match_bp`.
+Unmeasured ranges should be zero. The firmware ignores corrections outside
+±500 basis points and ignores the profile on a different MCU.
+
+Feed both channels from the same source with matching probe settings and
+coupling. Check for clipping and compare fitted sine amplitudes at several
+levels and frequencies. For each range, round
+`10000 * (CH1 amplitude / CH2 amplitude - 1)` to the nearest basis point.
+For example, −100 applies a 0.99 multiplier to CH2 on that range. Verify the
+result with fresh captures. This matches CH2 to CH1 and cannot establish
+absolute accuracy. The adjustment affects voltage readouts and the USB
+waveform scale. Raw samples, factory flash and the shared table stay unchanged.
+
 ## The units
 
 | | s00500's unit | sparsematrix's unit ([#95]) | bench unit #1 (withdrawn) |

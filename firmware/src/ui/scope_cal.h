@@ -152,6 +152,9 @@ typedef enum {
  */
 float scope_cal_mv_per_count(uint8_t ch, uint8_t range_idx);
 
+/* Optional per-instrument CH2 matching, bound once at startup. */
+void scope_cal_bind_unit(const volatile uint32_t *uid);
+
 /* Volts per ADC count AT THE PROBE TIP — the form the badges, cursor and
  * volts/div labels want. = mV/count x the channel's probe factor / 1000.
  * 0.0f as above. scope_cal_mv_per_count() above stays BNC-referred: it is the
