@@ -1684,3 +1684,8 @@ $(BUILD_DIR)/test_edge_counter: tests/test_edge_counter.c src/dsp/edge_counter.h
 test-image-request: | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/drivers tests/test_image_request.c -o $(BUILD_DIR)/test_image_request
 	$(BUILD_DIR)/test_image_request
+
+.PHONY: test-ch1-pair
+test-ch1-pair: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/dsp tests/test_ch1_pair.c -lm -o $(BUILD_DIR)/test_ch1_pair
+	$(BUILD_DIR)/test_ch1_pair
