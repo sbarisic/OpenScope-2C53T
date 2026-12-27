@@ -49,6 +49,9 @@
 #include "stream.h"
 #endif
 #include "settings_store.h"
+#ifdef GUARDED_GUEST
+#include "audio_service.h"
+#endif
 #include "power.h"
 #include "auto_off.h"
 #include "usb_debug.h"
@@ -139,6 +142,12 @@ void input_handle_settings_ok(void)
                 scope_show_popup("Stop GEN / busy");
             break;
         }
+#endif
+#ifdef GUARDED_GUEST
+        case 1:
+            settings_sub_selected = 0;
+            settings_depth = 8;
+            break;
 #endif
         case 0: /* Oscilloscope Settings -- enter sub-menu */
             settings_depth = 1;
@@ -702,6 +711,9 @@ static void input_power_off(void)
     const theme_t *th = theme_get();
     const uint16_t bg = 0x0010;     /* the POWER countdown's background */
 
+#ifdef GUARDED_GUEST
+    audio_close();
+#endif
     TAKE_SCREEN();
     lcd_fill_rect(60, 80, 200, 80, bg);
     font_draw_string_center(160, 110, "Goodbye!",
@@ -803,6 +815,29 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     uint8_t cmd = DCMD_REDRAW_ALL;
     char pb[24];
 
+#ifdef GUARDED_GUEST
+    if (current_mode == MODE_SETTINGS && settings_depth == 8) {
+        unsigned row = settings_sub_selected;
+        audio_cancel();
+        if (button == BTN_MENU) {
+            settings_depth = 0;
+            settings_sub_selected = 0;
+        } else if (button == BTN_UP && row) settings_sub_selected--;
+        else if (button == BTN_DOWN && row < FX_COUNT) settings_sub_selected++;
+        else if (button == BTN_OK) audio_cue(row ? row-1 : FX_ACCEPT, true);
+        else if (button == BTN_LEFT || button == BTN_RIGHT) {
+            if (!row) {
+                int v = instrument_options.volume + (button == BTN_RIGHT ? 1 : -1);
+                if (v >= 0 && v <= 5) instrument_options.volume = v;
+                audio_cue(FX_ACCEPT, true);
+            } else instrument_options.effects ^= 1u << (row-1);
+        }
+        settings_store_note_change(settings_now_ms());
+        if (!settings_depth) (void)settings_store_flush(settings_now_ms());
+        send_cmd(dq, cmd);
+        return cmd;
+    }
+#endif
     /* Softkeys (docs/specs/platform/softkey-ui.md): in the meter, the four
      * buttons under the screen do what the bar above them says. Caught here,
      * before the per-button cases, so the meter never falls into another

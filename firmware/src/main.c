@@ -1043,6 +1043,9 @@ static void vDisplayTask(void *pvParameters)
 volatile uint8_t g_emu_key __attribute__((used)) = 0;
 #endif
 
+#ifdef GUARDED_GUEST
+#include "audio_service.h"
+#endif
 static void vInputTask(void *pvParameters)
 {
     (void)pvParameters;
@@ -1072,6 +1075,8 @@ static void vInputTask(void *pvParameters)
         if (xQueueReceive(xInputQueue, &pressed, pdMS_TO_TICKS(100)) == pdTRUE) {
 #ifdef CH1_STREAM
 #ifdef GUARDED_GUEST
+            bool repeated = (pressed & 0x40u) != 0;
+            pressed = (button_id_t)(pressed & ~0x40u);
             if (fw_loader_busy()) continue;
 #endif
             if (pair_test_active()) {
@@ -1087,8 +1092,22 @@ static void vInputTask(void *pvParameters)
 #endif
             /* Every press is activity for the auto power-off. A key that
              * cancels its countdown does only that. */
-            if (!input_auto_off_activity(xDisplayQueue))
+            if (!input_auto_off_activity(xDisplayQueue)) {
+#ifdef GUARDED_GUEST
+                if (!repeated && pressed != BTN_POWER &&
+                    !(current_mode == MODE_SETTINGS && settings_depth == 8)) {
+                    unsigned cue = pressed == BTN_MENU ? FX_CANCEL :
+                                   pressed == BTN_OK ? FX_ACCEPT : FX_KEY;
+                    if (current_mode == MODE_MULTIMETER && pressed == BTN_OK) cue = FX_HOLD;
+                    if (current_mode == MODE_OSCILLOSCOPE && pressed == BTN_OK)
+                        cue = scope_state_get()->running ? FX_STOP : FX_START;
+                    if (current_mode == MODE_SIGNAL_GEN && pressed == BTN_OK)
+                        cue = siggen_get_config()->output_enabled ? FX_STOP : FX_START;
+                    audio_cue(cue, false);
+                }
+#endif
                 input_handle_button(pressed, xDisplayQueue);
+            }
         }
 
         /* Auto power-off: countdown for the last 30 s, then off. */

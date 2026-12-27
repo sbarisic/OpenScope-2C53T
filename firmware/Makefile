@@ -69,6 +69,7 @@ C_SOURCES += src/drivers/battery.c
 C_SOURCES += src/drivers/fpga.c
 C_SOURCES += src/drivers/fpga_payload.c
 ifeq ($(BACKPORTS),1)
+C_SOURCES += src/drivers/audio_service.c
 C_SOURCES += src/drivers/stream.c src/ui/stream_screen.c src/ui/presenter.c src/ui/display_runtime.c
 endif
 C_SOURCES += src/drivers/fpga_meter_plan.c
@@ -1775,3 +1776,9 @@ test-meter-paint: | $(BUILD_DIR)
 		src/fonts/font.c src/fonts/font_small.c src/fonts/font_medium.c src/fonts/font_large.c \
 		src/fonts/font_xlarge.c src/fonts/font_huge.c src/fonts/font_unit.c -o $(BUILD_DIR)/test_meter_paint
 	$(BUILD_DIR)/test_meter_paint
+
+.PHONY: test-audio-service
+test-audio-service: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -DAUDIO_HOST -Isrc/drivers -Isrc/util \
+		tests/test_audio_service.c src/drivers/audio_service.c -o $(BUILD_DIR)/test_audio_service
+	$(BUILD_DIR)/test_audio_service

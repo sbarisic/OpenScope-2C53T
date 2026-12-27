@@ -1781,14 +1781,24 @@ static bool beep_parse(const char **pp, uint32_t *out)
     return true;
 }
 
+#ifdef GUARDED_GUEST
+#include "audio_service.h"
+#endif
 static void beep_play(uint32_t hz, uint32_t ms, uint32_t duty)
 {
     uint32_t got_hz = 0, got_duty = 0;
+#ifdef GUARDED_GUEST
+    audio_usb(hz, duty, ms);
+    vTaskDelay(pdMS_TO_TICKS(6));
+#else
     buzzer_pwm_set(hz, duty);
+#endif
     buzzer_pwm_get(&got_hz, &got_duty);
     usb_debug_printf("beep %lu Hz %lu ms duty %lu%%\r\n", got_hz, ms, got_duty);
     vTaskDelay(pdMS_TO_TICKS(ms));
+#ifndef GUARDED_GUEST
     buzzer_pwm_off();
+#endif
 }
 
 static void cmd_beep(const char *args)

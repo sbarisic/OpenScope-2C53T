@@ -226,6 +226,10 @@ void continuity_buzzer_init(void)
 #endif
 }
 
+#ifdef GUARDED_GUEST
+#include "audio_service.h"
+#include "stream.h"
+#endif
 static void buzzer_task(void *arg)
 {
     (void)arg;
@@ -240,6 +244,13 @@ static void buzzer_task(void *arg)
         }
         buzzer_active_now = force_active || continuity_short_active(now);
 
+#ifdef GUARDED_GUEST
+        if (!sounding && buzzer_active_now) buzzer_start_count++;
+        sounding = buzzer_active_now;
+        audio_service(now, sounding, cont_tone_hz, cont_tone_duty,
+                      stream_active() || stream_pending());
+        vTaskDelay(pdMS_TO_TICKS(sounding ? BUZZER_TASK_MS : BUZZER_IDLE_MS));
+#else
         /* The timer makes the tone; this only starts and stops it, so a
          * `beep` from the shell is left alone while no short is present.
          * The 1 ms / 5 ms cadence is the short detector's sampling rate. */
@@ -257,6 +268,7 @@ static void buzzer_task(void *arg)
             }
             vTaskDelay(pdMS_TO_TICKS(BUZZER_IDLE_MS));
         }
+#endif
     }
 }
 
@@ -287,8 +299,10 @@ void continuity_buzzer_force_ms(uint32_t duration_ms)
 #else
     if (duration_ms == 0) {
         buzzer_force_until_tick = 0;
+#ifndef GUARDED_GUEST
         buzzer_active_now = false;
         buzzer_pwm_off();
+#endif
         return;
     }
     if (duration_ms > 5000U) {

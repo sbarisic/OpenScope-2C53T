@@ -102,6 +102,9 @@ void TMR3_GLOBAL_IRQHandler(void)
         h=scope_hpos_focus ? PAN : TIMEBASE;
         v=scope_trig_level_focus ? TRIG : RANGE;
     } else if (current_mode==MODE_MULTIMETER) h=ONCE;
+#ifdef GUARDED_GUEST
+    uint16_t held = keys.filter.held;
+#endif
     uint16_t emit=keys_update(&keys,raw,ghost,h,v);
     uint16_t legacy=0;
     for (unsigned i=0;i<15;i++)
@@ -111,6 +114,10 @@ void TMR3_GLOBAL_IRQHandler(void)
     if (s_button_queue) {
         for (unsigned i=1;i<=BTN_POWER;i++) {
             button_id_t b=(button_id_t)i;
+#ifdef GUARDED_GUEST
+            /* The private queue tags repeat events, not fresh presses. */
+            if (held & KEY(i)) b = (button_id_t)(i | 0x40u);
+#endif
             if ((emit & KEY(i)) && xQueueSendFromISR(s_button_queue,&b,&wake)!=pdTRUE)
                 ++key_losses;
         }

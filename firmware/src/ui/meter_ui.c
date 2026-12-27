@@ -20,6 +20,9 @@
 
 #include "ui.h"
 #include "fmt_float.h"
+#ifdef GUARDED_GUEST
+#include "audio_service.h"
+#endif
 #include <math.h>
 #include "lcd.h"
 #include "font.h"
@@ -979,6 +982,9 @@ void meter_hold_toggle_now(void)
 
 static void meter_function_set(uint8_t m)
 {
+#ifdef GUARDED_GUEST
+    audio_cue(FX_FUNCTION, false);
+#endif
     meter_submode = m;
     meter_reset_minmaxavg();
     meter_hold_release();
@@ -1688,6 +1694,13 @@ void draw_meter_screen(void)
     meter_screen_last_reading_display_update = reading.display_update_count;
 
     bool has_live_reading = live_reading_for_mode(&reading, mode);
+#ifdef GUARDED_GUEST
+    static bool overload;
+    bool warning = reading.valid && reading.submode == mode && mode < 6 &&
+                   reading.result_class == METER_RESULT_OVERLOAD;
+    if (warning && !overload) audio_cue(FX_WARNING, false);
+    overload = warning;
+#endif
     meter_screen_last_live = has_live_reading ? 1U : 0U;
     if (has_live_reading) {
         current_val = reading.value;

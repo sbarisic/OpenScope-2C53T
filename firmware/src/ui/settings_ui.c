@@ -162,6 +162,9 @@ static void draw_settings_top(void)
         const char *value = NULL;
 
         /* Dynamic values for certain items */
+#ifdef GUARDED_GUEST
+        if (i == 1) value = ">";
+#endif
         if (i == 0) value = ">";        /* Has sub-menu */
         if (i == 2) value = auto_off_label();  /* Auto Shutdown */
         if (i == 3) value = th->name;   /* Display Mode: theme name */
@@ -308,6 +311,27 @@ void draw_settings_screen_update(void)
 }
 #endif
 
+#ifdef GUARDED_GUEST
+#include "audio_service.h"
+#include "settings_store.h"
+static void draw_sound(void)
+{
+    const theme_t *th = theme_get();
+    int row = settings_sub_selected;
+    int scroll = row >= MENU_VISIBLE ? row - MENU_VISIBLE + 1 : 0;
+    lcd_fill_rect(0, 16, LCD_WIDTH, LCD_HEIGHT - 16, th->background);
+    draw_page_title("Sound and Light", th);
+    char vol[] = "0 / 5";
+    vol[0] += instrument_options.volume;
+    draw_menu_item(0, scroll, row, "Volume", vol, th);
+    for (unsigned i=0; i<FX_COUNT; i++)
+        draw_menu_item(i+1, scroll, row, cue_names[i],
+            instrument_options.effects & (1u<<i) ? "On" : "Off", th);
+    font_draw_string(6,222,"L/R Change   OK Preview   MENU Back",
+                     th->text_secondary,th->background,&font_small);
+}
+#endif
+
 void draw_settings_screen(void)
 {
 #ifdef DISPLAY_PIPELINE
@@ -316,6 +340,9 @@ void draw_settings_screen(void)
     switch (settings_depth) {
 #ifdef GUEST_BUILD
     case 7: draw_settings_screen_update(); break;
+#endif
+#ifdef GUARDED_GUEST
+    case 8: draw_sound(); break;
 #endif
     case 1:  draw_settings_osc();              break;
     case 2:  draw_settings_about();            break;
