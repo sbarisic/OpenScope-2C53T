@@ -47,7 +47,10 @@ class TestBoundedDrain(unittest.TestCase):
             link(FakeSer(drains_after=None)).write(b"abc")
 
     def test_termios_style_error_becomes_possibly_delivered(self):
-        import termios
+        try:
+            import termios
+        except ImportError:
+            self.skipTest("POSIX termios is unavailable")
         with self.assertRaises(FlushFailed) as cm:
             link(FakeSer(raise_on_poll=termios.error(6, "Device not configured"))).write(b"x")
         self.assertIsInstance(cm.exception, OSError)

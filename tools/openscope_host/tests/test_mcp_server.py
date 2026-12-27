@@ -445,7 +445,7 @@ class TestDenyListAgainstFirmwareTable(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        with open(os.path.join(DRIVERS, "usb_debug.c")) as f:
+        with open(os.path.join(DRIVERS, "usb_debug.c"), encoding="utf-8") as f:
             cls.text = f.read()
         cls.rows = [m.group(1) for m in re.finditer(r'CMD_[AV]\(\s*"([^"]+)",\s*(\w+),', cls.text)
                     if m.group(2) != "fn"]
