@@ -111,6 +111,13 @@ typedef struct {
 
 static meter_stock_fsm_t meter_stock_fsm;
 
+#ifdef GUARDED_GUEST
+#include "../ui/meter_filter.h"
+#include "FreeRTOS.h"
+#include "task.h"
+static meter_series_t series;
+#endif
+
 static void meter_record_history(void)
 {
     meter_frame_history_t *h = &meter_frame_history[meter_frame_history_head];
@@ -138,6 +145,20 @@ static void meter_record_history(void)
     memcpy(h->frame, r->dbg_frame, sizeof(h->frame));
     memcpy(h->raw_digits, r->dbg_raw_digits, sizeof(h->raw_digits));
 
+#ifdef GUARDED_GUEST
+    /* One observation inside the existing publication lock. Preserve raw
+     * r->value and the original frame for Fuse, PC3 and bench diagnostics. */
+    h->tick = xTaskGetTickCount() * portTICK_PERIOD_MS;
+    h->band = r->range_indicator;
+    const char *dot = strchr(h->display_str, '.');
+    h->precision = dot ? strspn(dot + 1, "0123456789") : 0;
+    h->shown = meter_observe(&series, h->update_count, h->tick, h->submode,
+        h->unit_suffix, h->unit_variant, h->band, h->precision,
+        r->valid && r->result_class == METER_RESULT_NORMAL && r->submode != 7,
+        r->value);
+    if (h->shown != meter_reading.shown) meter_reading.display_update_count++;
+    meter_reading.shown = h->shown;
+#endif
     meter_frame_history_head++;
     if (meter_frame_history_head >= METER_FRAME_HISTORY_LEN) {
         meter_frame_history_head = 0;
@@ -1241,6 +1262,9 @@ void meter_data_init(void)
     meter_writer_lock = 0;
     memset(&meter_reading, 0, sizeof(meter_reading));
     memset(&meter_stock_fsm, 0, sizeof(meter_stock_fsm));
+#ifdef GUARDED_GUEST
+    series = (meter_series_t){0};
+#endif
     memset(meter_frame_history, 0, sizeof(meter_frame_history));
     memset(meter_f6_history, 0, sizeof(meter_f6_history));
     strcpy(meter_reading.display_str, "---");
@@ -1255,27 +1279,39 @@ void meter_data_init(void)
 /* Read the same small history as Fuse. Walk back to a mode boundary
  * before consuming. A rejected packet advances the cursor without
  * inserting a spurious zero into the chart or auto-hold detector. */
-unsigned meter_numeric_since(uint32_t *cursor, uint8_t mode,
-                             float values[METER_FRAME_HISTORY_LEN])
+unsigned meter_series_since(uint32_t *cursor, uint8_t mode,
+                            float values[METER_FRAME_HISTORY_LEN],
+                            const char **unit, unsigned *digits)
 {
     for (int attempt=0; attempt<8; ++attempt) {
         uint32_t start = meter_reading_seq;
         meter_data_barrier();
         if (start & 1u) continue;
         uint32_t end = meter_reading.update_count;
-        unsigned n = 0;
+        unsigned n = 0, dec = 0;
+        const char *suffix = NULL;
         for (unsigned i=0; i<meter_frame_history_count; ++i) {
             unsigned k = (meter_frame_history_head + METER_FRAME_HISTORY_LEN - i - 1)
                          % METER_FRAME_HISTORY_LEN;
             const meter_frame_history_t *h = &meter_frame_history[k];
             if (h->submode != mode || (int32_t)(h->update_count - *cursor) <= 0) break;
             if (h->result_class == METER_RESULT_NORMAL ||
-                h->result_class == METER_RESULT_CONTINUITY)
+                h->result_class == METER_RESULT_CONTINUITY) {
+                if (unit && suffix && strcmp(suffix, h->unit_suffix)) break;
+                suffix = h->unit_suffix;
+#ifdef GUARDED_GUEST
+                if (!n) dec = h->precision;
+                values[n++] = h->shown;
+#else
                 values[n++] = h->value;
+#endif
+            }
         }
         meter_data_barrier();
         if (meter_reading_seq != start) continue;
         *cursor = end;
+        if (unit && n) *unit = suffix;
+        if (digits && n) *digits = dec;
         for (unsigned i=0; i<n/2; ++i) {
             float t=values[i];
             values[i]=values[n-1-i];

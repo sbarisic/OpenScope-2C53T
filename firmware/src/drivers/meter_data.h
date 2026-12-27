@@ -113,6 +113,9 @@ typedef struct {
     uint8_t  dbg_nibbles[4];    /* Pre-lookup nibble pair values */
     uint8_t  dbg_raw_digits[4]; /* Post-lookup digit codes (before masking) */
 
+#ifdef GUARDED_GUEST
+    float shown;
+#endif
 } meter_reading_t;
 
 typedef struct {
@@ -136,6 +139,11 @@ typedef struct {
     const char *unit_suffix;
     uint8_t  frame[12];
     uint8_t  raw_digits[4];
+#ifdef GUARDED_GUEST
+    float shown;
+    uint32_t tick;
+    uint8_t band, precision;
+#endif
 } meter_frame_history_t;
 
 /* Global meter reading (defined in meter_data.c) */
@@ -183,8 +191,13 @@ extern uint8_t meter_f6_history_count;
 
 #define METER_FRAME_HISTORY_LEN 8
 /* Read new numeric reports in order. Caller owns the cursor. */
-unsigned meter_numeric_since(uint32_t *cursor, uint8_t mode,
-                             float values[METER_FRAME_HISTORY_LEN]);
+unsigned meter_series_since(uint32_t *cursor, uint8_t mode,
+                            float values[METER_FRAME_HISTORY_LEN],
+                            const char **unit, unsigned *digits);
+static inline unsigned meter_numeric_since(uint32_t *cursor, uint8_t mode, float *values)
+{
+    return meter_series_since(cursor, mode, values, 0, 0);
+}
 extern meter_frame_history_t meter_frame_history[METER_FRAME_HISTORY_LEN];
 extern uint8_t meter_frame_history_count;
 extern uint8_t meter_frame_history_head;

@@ -20,6 +20,7 @@
 
 #include "ui.h"
 #include "fmt_float.h"
+#include <math.h>
 #include "lcd.h"
 #include "font.h"
 #include "theme.h"
@@ -202,6 +203,10 @@ static uint8_t hold_stable_count;
 
 #ifdef DISPLAY_PIPELINE
 static uint32_t report_cursor;
+#ifdef GUARDED_GUEST
+static const char *history_unit;
+static unsigned history_decimals = 3;
+#endif
 #endif
 
 void meter_reset_minmaxavg(void)
@@ -530,7 +535,21 @@ bool meter_consume_reports(void)
 {
     if (meter_reading.update_count == report_cursor) return false;
     float values[METER_FRAME_HISTORY_LEN];
+#ifdef GUARDED_GUEST
+    const char *unit = history_unit;
+    unsigned n = meter_series_since(&report_cursor, meter_submode, values, &unit, &history_decimals);
+    if (n && history_unit && strcmp(unit, history_unit)) {
+        uint32_t cursor = report_cursor;
+        bool locked = meter_hold_locked;
+        meter_reset_minmaxavg();
+        meter_hold_locked = locked;
+        meter_rel_enabled = false;
+        report_cursor = cursor;
+    }
+    history_unit = unit;
+#else
     unsigned n = meter_numeric_since(&report_cursor, meter_submode, values);
+#endif
     for (unsigned i=0; i<n; ++i) meter_update_stats(values[i]);
     return n && (meter_layout == METER_LAYOUT_CHART || meter_layout == METER_LAYOUT_STATS ||
                  meter_layout == METER_LAYOUT_FUSE || meter_hold_enabled);
@@ -892,6 +911,22 @@ static bool unit_to_glyphs(const char *u, char *out, size_t n)
     return font_has_glyphs(out, &font_unit);
 }
 
+static bool meter_visible_snapshot(meter_reading_t *r)
+{
+    if (!meter_data_snapshot(r)) return false;
+#ifdef GUARDED_GUEST
+    if (meter_layout != METER_LAYOUT_FUSE && r->valid &&
+        r->result_class == METER_RESULT_NORMAL && str_is_number(r->display_str) &&
+        r->value != r->shown) {
+        int dec = str_decimals(r->display_str);
+        if (r->value != 0) r->bar_fraction = fminf(1, fabsf(r->shown / r->value) * r->bar_fraction);
+        r->value = r->shown;
+        fmt_float(r->display_str, sizeof r->display_str, r->shown, dec);
+    }
+#endif
+    return true;
+}
+
 /* ── Hold (OK) and function stepping ──────────────────────────────── */
 
 void meter_hold_release(void)
@@ -922,7 +957,7 @@ void meter_hold_toggle_now(void)
     meter_ext_t *e = meter_ext();
     meter_reading_t r;
     if (!e) { scope_show_popup("HOLD: no memory"); return; }
-    if (!meter_data_snapshot(&r) || !live_reading_for_mode(&r, mode)) {
+    if (!meter_visible_snapshot(&r) || !live_reading_for_mode(&r, mode)) {
         scope_show_popup("HOLD: no reading");
         return;
     }
@@ -958,7 +993,7 @@ static bool limits_init_from_reading(meter_ext_t *e)
 {
     uint8_t mode = meter_submode < METER_SUBMODE_COUNT ? meter_submode : 0;
     meter_reading_t r;
-    if (!meter_data_snapshot(&r) || !live_reading_for_mode(&r, mode) ||
+    if (!meter_visible_snapshot(&r) || !live_reading_for_mode(&r, mode) ||
         !str_is_number(r.display_str))
         return false;
     int dec = str_decimals(r.display_str);
@@ -1024,7 +1059,7 @@ static void limit_press(uint8_t which)
     /* Second press on the active limit: snap it to the reading. */
     uint8_t mode = meter_submode < METER_SUBMODE_COUNT ? meter_submode : 0;
     meter_reading_t r;
-    if (!meter_data_snapshot(&r) || !live_reading_for_mode(&r, mode) ||
+    if (!meter_visible_snapshot(&r) || !live_reading_for_mode(&r, mode) ||
         !str_is_number(r.display_str)) {
         scope_show_popup("Limits: no reading");
         return;
@@ -1498,7 +1533,7 @@ void meter_toggle_relative(void)
         uint8_t mode = meter_submode;
         meter_reading_t reading;
         if (mode >= METER_SUBMODE_COUNT) mode = 0;
-        if (meter_data_snapshot(&reading) &&
+        if (meter_visible_snapshot(&reading) &&
             live_reading_for_mode(&reading, mode)) {
             meter_rel_reference = reading.value;
         } else {
@@ -1552,7 +1587,7 @@ void draw_meter_screen(void)
 
     meter_screen_draw_count++;
 
-    if (!meter_data_snapshot(&reading)) {
+    if (!meter_visible_snapshot(&reading)) {
         memset(&reading, 0, sizeof(reading));
         reading.display_str[0] = '-';
         reading.display_str[1] = '-';

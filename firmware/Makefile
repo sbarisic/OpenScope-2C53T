@@ -1763,3 +1763,8 @@ test-scope-zero: | $(BUILD_DIR)
 test-scope-vertical: | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/drivers -Isrc/ui tests/test_scope_vertical.c -o $(BUILD_DIR)/test_scope_vertical
 	$(BUILD_DIR)/test_scope_vertical
+
+.PHONY: test-meter-series
+test-meter-series: | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/ui tests/test_meter_series.c -lm -o $(BUILD_DIR)/test_meter_series
+	$(BUILD_DIR)/test_meter_series
