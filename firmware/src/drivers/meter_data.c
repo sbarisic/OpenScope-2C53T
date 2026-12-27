@@ -117,6 +117,7 @@ static void meter_record_history(void)
     const meter_reading_t *r = &meter_reading;
 
     h->update_count = r->update_count;
+    h->value = r->value;
     h->submode = r->submode;
     h->result_class = (uint8_t)r->result_class;
     h->decimal_pos = r->decimal_pos;
@@ -1249,6 +1250,40 @@ void meter_data_init(void)
     meter_frame_history_count = 0;
     meter_frame_history_head = 0;
     meter_stock_fsm.stock_mode = 0xFF;
+}
+
+/* Read the same small history as Fuse. Walk back to a mode boundary
+ * before consuming. A rejected packet advances the cursor without
+ * inserting a spurious zero into the chart or auto-hold detector. */
+unsigned meter_numeric_since(uint32_t *cursor, uint8_t mode,
+                             float values[METER_FRAME_HISTORY_LEN])
+{
+    for (int attempt=0; attempt<8; ++attempt) {
+        uint32_t start = meter_reading_seq;
+        meter_data_barrier();
+        if (start & 1u) continue;
+        uint32_t end = meter_reading.update_count;
+        unsigned n = 0;
+        for (unsigned i=0; i<meter_frame_history_count; ++i) {
+            unsigned k = (meter_frame_history_head + METER_FRAME_HISTORY_LEN - i - 1)
+                         % METER_FRAME_HISTORY_LEN;
+            const meter_frame_history_t *h = &meter_frame_history[k];
+            if (h->submode != mode || (int32_t)(h->update_count - *cursor) <= 0) break;
+            if (h->result_class == METER_RESULT_NORMAL ||
+                h->result_class == METER_RESULT_CONTINUITY)
+                values[n++] = h->value;
+        }
+        meter_data_barrier();
+        if (meter_reading_seq != start) continue;
+        *cursor = end;
+        for (unsigned i=0; i<n/2; ++i) {
+            float t=values[i];
+            values[i]=values[n-1-i];
+            values[n-1-i]=t;
+        }
+        return n;
+    }
+    return 0;
 }
 
 bool meter_data_snapshot(meter_reading_t *out)

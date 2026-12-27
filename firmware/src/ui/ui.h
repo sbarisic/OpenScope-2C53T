@@ -248,6 +248,9 @@ void draw_meter_screen(void);
 void meter_screen_invalidate(void);
 bool meter_screen_needs_periodic_redraw(void);
 void meter_reset_minmaxavg(void);
+#ifdef DISPLAY_PIPELINE
+bool meter_consume_reports(void);
+#endif
 void meter_toggle_relative(void);
 void meter_toggle_hold(void);
 /* Softkey UI (docs/specs/platform/softkey-ui.md) */

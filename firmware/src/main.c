@@ -275,8 +275,14 @@ void delay_ms(uint32_t ms)
  * heartbeat costs no blank and can stay at the pre-B2 1 s. When it is
  * not available the heartbeat is a full clear-and-repaint, and that is
  * the one that was flashing a settled screen once a second forever. */
+#ifdef DISPLAY_PIPELINE
+#define SCOPE_IDLE_LIVE_FRAMES  60
+#define SCOPE_IDLE_FULL_FRAMES  300
+#else
 #define SCOPE_IDLE_LIVE_FRAMES  20    /* 1 s, flicker-free */
 #define SCOPE_IDLE_FULL_FRAMES  100   /* 5 s, blanks — back it off */
+
+#endif
 
 /* Draw accounting. Non-static on purpose: these are the evidence that
  * the gate works, and they need to be reachable from a debugger or a
@@ -931,12 +937,13 @@ static void vDisplayTask(void *pvParameters)
             bool auto_select_running = meter_autoselect_is_running();
             bool submode_changed = (meter_submode != last_meter_submode);
 #ifdef DISPLAY_PIPELINE
-            bool enough_time = true; /* accepted updates only, at most once per slot */
+            bool enough_time = true;
+            if (!auto_select_running && meter_consume_reports()) submode_changed = true;
 #else
             bool enough_time = (frame - last_meter_frame) >= 5;
 #endif
             bool periodic_due = meter_screen_needs_periodic_redraw() &&
-                                ((frame - last_meter_frame) >= 20);
+                                ((frame - last_meter_frame) >= SCOPE_IDLE_LIVE_FRAMES);
             if (!auto_select_running &&
                 (submode_changed || ((uc != last_meter_update) && enough_time) ||
                  periodic_due)) {

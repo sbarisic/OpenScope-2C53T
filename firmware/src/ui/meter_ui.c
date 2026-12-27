@@ -200,8 +200,15 @@ static uint32_t hist_total;
 static float hold_prev_value;
 static uint8_t hold_stable_count;
 
+#ifdef DISPLAY_PIPELINE
+static uint32_t report_cursor;
+#endif
+
 void meter_reset_minmaxavg(void)
 {
+#ifdef DISPLAY_PIPELINE
+    report_cursor = meter_reading.update_count;
+#endif
     meter_stats_valid = 0;
     meter_min_val = 0.0f;
     meter_max_val = 0.0f;
@@ -517,6 +524,18 @@ void meter_screen_invalidate(void)
 {
     meter_screen_retained_valid = false;
 }
+
+#ifdef DISPLAY_PIPELINE
+bool meter_consume_reports(void)
+{
+    if (meter_reading.update_count == report_cursor) return false;
+    float values[METER_FRAME_HISTORY_LEN];
+    unsigned n = meter_numeric_since(&report_cursor, meter_submode, values);
+    for (unsigned i=0; i<n; ++i) meter_update_stats(values[i]);
+    return n && (meter_layout == METER_LAYOUT_CHART || meter_layout == METER_LAYOUT_STATS ||
+                 meter_layout == METER_LAYOUT_FUSE || meter_hold_enabled);
+}
+#endif
 
 bool meter_screen_needs_periodic_redraw(void)
 {
@@ -1569,9 +1588,11 @@ void draw_meter_screen(void)
         }
     }
 
+#ifndef DISPLAY_PIPELINE
     if (has_live_reading) {
         meter_update_stats(current_val);
     }
+#endif
 
     /* Continuity visual indicator: flash the entire background green
      * when continuity is detected (resistance < 50 ohms).

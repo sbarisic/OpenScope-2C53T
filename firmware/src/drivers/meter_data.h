@@ -117,6 +117,7 @@ typedef struct {
 
 typedef struct {
     uint32_t update_count;
+    float    value;
     uint8_t  submode;
     uint8_t  result_class;
     uint8_t  decimal_pos;
@@ -181,6 +182,9 @@ extern uint8_t meter_f6_history[METER_F6_HISTORY_LEN];
 extern uint8_t meter_f6_history_count;
 
 #define METER_FRAME_HISTORY_LEN 8
+/* Read new numeric reports in order. Caller owns the cursor. */
+unsigned meter_numeric_since(uint32_t *cursor, uint8_t mode,
+                             float values[METER_FRAME_HISTORY_LEN]);
 extern meter_frame_history_t meter_frame_history[METER_FRAME_HISTORY_LEN];
 extern uint8_t meter_frame_history_count;
 extern uint8_t meter_frame_history_head;

@@ -3302,10 +3302,31 @@ static int test_acv_confirmed_function_real_frames(void)
     return 1;
 }
 
+static int test_report_cursor(void)
+{
+    uint8_t frame[12];
+    float batch[METER_FRAME_HISTORY_LEN];
+    uint32_t cursor=0;
+    meter_data_init();
+    build_segment_frame(frame, 5,0,0,8,0,0,2,0,0x014E);
+    process_frame(frame,0);
+    process_frame(frame,0);
+    ASSERT(meter_numeric_since(&cursor,0,batch)==2);
+    ASSERT(batch[0]==batch[1] && batch[1]==meter_reading.value);
+    ASSERT(!meter_numeric_since(&cursor,0,batch));
+    for (unsigned i=0;i<12;i++) process_frame(frame,0);
+    ASSERT(meter_numeric_since(&cursor,0,batch)==METER_FRAME_HISTORY_LEN);
+    process_frame(frame,0);
+    ASSERT(!meter_numeric_since(&cursor,1,batch));
+    ASSERT(!meter_numeric_since(&cursor,0,batch));
+    return 1;
+}
+
 int main(void)
 {
     printf("Meter data frame tests\n");
 
+    TEST(report_cursor);
     TEST(segment_frame_builder_exercises_cross_byte_lookup);
     TEST(acv_confirmed_function_real_frames);
     TEST(dcv_5v_frame_keeps_verified_decimal_and_unit);

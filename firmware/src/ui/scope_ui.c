@@ -96,6 +96,9 @@ static bool popup_painted = false;
 static uint16_t popup_cover_w = 0;
 static const font_t *popup_rect(uint16_t *x, uint16_t *w);
 
+#ifdef DISPLAY_PIPELINE
+static TickType_t popup_start;
+#endif
 #define POPUP_DURATION 10  /* ~500ms at 20fps */
 
 /* Popups outside the scope (2026-10-06, softkey UI P0; findings F15, F20).
@@ -122,6 +125,9 @@ void scope_show_popup(const char *text)
     popup_text[i] = '\0';
     if (current_mode == MODE_OSCILLOSCOPE) {
         popup_frames = POPUP_DURATION;
+#ifdef DISPLAY_PIPELINE
+        popup_start = xTaskGetTickCount();
+#endif
         popup_painted = false;
     } else {
         popup_frames = 0;
@@ -627,10 +633,20 @@ static void draw_popup_box(const theme_t *th)
     popup_painted = true;
 }
 
+static void popup_age(void)
+{
+#ifdef DISPLAY_PIPELINE
+    if (xTaskGetTickCount() - popup_start >= pdMS_TO_TICKS(500))
+        popup_frames = 0;
+#else
+    popup_frames--;
+#endif
+}
+
 static void draw_popup(const theme_t *th)
 {
     if (popup_frames == 0) return;
-    popup_frames--;
+    popup_age();
     draw_popup_box(th);
 }
 
@@ -653,7 +669,7 @@ void scope_popup_overlay_tick(void)
     if (popup_frames == 0) return;
     if (!popup_painted)
         draw_popup_box(theme_get());
-    popup_frames--;
+    popup_age();
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -3056,7 +3072,12 @@ _Static_assert(WATERFALL_COLS == LCD_WIDTH,
  * large, whereas one line is small enough that the pool's ownership
  * lifetime rules would cost more than they save.
  */
+#ifdef DISPLAY_PIPELINE
+static uint16_t waterfall_colors[256];
+static uint8_t waterfall_shadow[256];
+#else
 static uint16_t waterfall_line[WATERFALL_COLS];
+#endif
 
 /*
  * Intensity -> colour, with a BLACK floor.
@@ -3200,10 +3221,24 @@ void draw_waterfall_screen(void)
         lcd_fill_rect(0, (uint16_t)(SCOPE_TOP + block_h), LCD_WIDTH,
                       (uint16_t)(SCOPE_H - block_h), COLOR_BLACK);
 
+#ifdef DISPLAY_PIPELINE
+    /* Fixed RGB mapping, shared by every row. The screenshot palette is
+     * independent of the UI theme. Nothing changes the FFT or row timing. */
+    static bool palette_ready;
+    if (!palette_ready) {
+        for (unsigned i=0; i<256; i++) waterfall_colors[i] = intensity_to_color(i);
+        lcd_index_palette(waterfall_colors, waterfall_shadow);
+        palette_ready = true;
+    }
+#endif
     uint16_t r;
     for (r = 0; r < rows_drawn; r++) {
         const uint8_t *src =
             waterfall_buf[(newest_row + WATERFALL_ROWS - r) % WATERFALL_ROWS];
+#ifdef DISPLAY_PIPELINE
+        lcd_index_rows(SCOPE_TOP + r * row_height, row_height, src,
+                       waterfall_colors, waterfall_shadow);
+#else
         for (x = 0; x < WATERFALL_COLS; x++)
             waterfall_line[x] = intensity_to_color(src[x]);
 
@@ -3213,6 +3248,7 @@ void draw_waterfall_screen(void)
         uint16_t rep;
         for (rep = 0; rep < row_height; rep++)
             lcd_write_pixels(waterfall_line, WATERFALL_COLS);
+#endif
     }
 
     /* Say which signal built this history. A waterfall of a compiled-in test
