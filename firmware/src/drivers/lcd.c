@@ -16,6 +16,16 @@
  */
 
 #include "lcd.h"
+#include <stddef.h>
+#ifdef DISPLAY_PIPELINE
+#ifndef LCD_HOST_BUS
+#include "at32f403a_407.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#endif
+#include "presenter.h"
+#include <string.h>
+#endif
 
 /* Every store to the panel goes through these two. On the target they are
  * the plain EXMC stores; a host build (tests/test_lcd_shadow.c) defines
@@ -35,14 +45,6 @@ void lcd_host_bus_dat(uint16_t v);
 
 #include <stdbool.h>
 
-/* ========================================================================
- * Embedded 8x16 ASCII font (chars 0x20-0x7E)
- *
- * Each character is 8 pixels wide, 16 pixels tall.
- * Stored as 16 bytes per character, one byte per row, MSB = leftmost pixel.
- * This is a minimal font for standalone operation. The original firmware
- * loads fonts from the SPI flash filesystem at runtime.
- * ======================================================================== */
 static const uint8_t font_8x16[95][16] = {
     /* 0x20 ' ' */ {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
     /* 0x21 '!' */ {0x00,0x00,0x18,0x3C,0x3C,0x3C,0x18,0x18,0x18,0x00,0x18,0x18,0x00,0x00,0x00,0x00},
@@ -178,6 +180,16 @@ static const uint16_t lcd_shadow_palette[16] = {
     COLOR_GRID_CENTER,
     COLOR_UI_BG,
 };
+
+/* The LCD bus cannot reliably read GRAM. For translucent edges over an
+ * existing trace use its nearest colour in the indexed screenshot shadow. */
+uint16_t lcd_shadow_pixel(uint16_t x, uint16_t y)
+{
+    if (x>=LCD_WIDTH || y<lcd_shadow_page || y-lcd_shadow_page>=LCD_SHADOW_HEIGHT)
+        return COLOR_BLACK;
+    unsigned packed=lcd_shadow[y-lcd_shadow_page][x>>1];
+    return lcd_shadow_palette[(x&1) ? packed&15 : packed>>4];
+}
 
 /* Nearest-palette lookups, cached. Text alternates two colours per glyph
  * row, so a one-entry cache missed on nearly every pixel and paid the
@@ -372,8 +384,114 @@ uint16_t lcd_shadow_page_y(void)
 static bool lcd_win_valid;
 static uint16_t lcd_win_x0, lcd_win_x1, lcd_win_y0, lcd_win_y1;
 
+#ifdef DISPLAY_PIPELINE
+/* AT32F403A RM section 9.3.1: M2M software request, memory increment,
+ * fixed peripheral address, 16-bit each, no circular mode. The XMC
+ * address is the same A17=1 halfword as CPU pixel writes. Channel 4
+ * remains dedicated to the DAC and SPI3 uses DMA1. No controller reset,
+ * DMA mux writes or interrupt required: compose the next strip while
+ * this one drains, then poll only at a bus ownership boundary. */
+#define PANEL_DMA DMA2_CHANNEL1
+static struct {
+    uint16_t data[2][LCD_WIDTH];
+    unsigned index;
+    present_rect_t rect;
+    uint32_t started;
+    TaskHandle_t owner;
+    bool pending, failed;
+} tx;
+
+void lcd_dma_enable(int enabled)
+{
+    lcd_dma_drain();
+    tx.owner=NULL;
+    if (!enabled || tx.failed) return;
+    crm_periph_clock_enable(CRM_DMA2_PERIPH_CLOCK,TRUE);
+    if (!(PANEL_DMA->ctrl & 1u)) tx.owner=xTaskGetCurrentTaskHandle();
+}
+
+void lcd_dma_drain(void)
+{
+    if (!tx.pending) return;
+    /* A 320-pixel transfer needs tens of us. Bound even a stalled DWT
+     * during debug or takeover. Status bit 1 is FDT, bit 3 is DTERR. */
+#ifdef LCD_HOST_BUS
+    lcd_host_dma_complete(tx.data[tx.index],PANEL_DMA->dtcnt);
+#endif
+    unsigned limit=32000;
+    while (!(DMA2->sts & 10u) && --limit) {}
+    uint32_t flags=DMA2->sts;
+    PANEL_DMA->ctrl=0;
+    __DSB();
+    DMA2->clr=15u;
+    tx.pending=false;
+    const present_rect_t r=tx.rect;
+    const uint16_t *src=tx.data[tx.index];
+    uint32_t elapsed=DWT->CYCCNT-tx.started;
+    display_stats.busy_cycles+=elapsed;
+    if (elapsed>display_stats.transfer_max) display_stats.transfer_max=elapsed;
+    if ((flags & 10u)!=2u) {
+        /* Reissue the complete window, not the unknown untransferred tail. */
+        tx.failed=true;
+        tx.owner=NULL;
+        ++display_stats.faults;
+        lcd_win_valid=false;
+        lcd_blit_rect(r.x,r.y,r.w,r.h,src);
+        return;
+    }
+    lcd_shadow_blit(r.x,r.y,r.w,r.h,src,r.w);
+    lcd_stat_px+=(uint32_t)r.w*r.h;
+}
+
+static bool lcd_submit(present_rect_t r,const uint16_t *pixels, bool open_window)
+{
+    unsigned n=(unsigned)r.w*r.h;
+    /* On the board, columns hit 55 fps with combined CPU shadow and
+     * panel stores versus 30 fps via DMA plus a separate shadow walk. */
+    if (r.w==1 && !display_force_dma) return false;
+    if (n<56 || n>LCD_WIDTH || !tx.owner || display_no_dma ||
+        __get_IPSR() || xTaskGetCurrentTaskHandle()!=tx.owner) return false;
+    unsigned next=tx.index^1u;
+    memcpy(tx.data[next],pixels,n*sizeof *pixels);
+    lcd_dma_drain();
+    if (tx.failed || (PANEL_DMA->ctrl&1u)) return false;
+    if (open_window) lcd_set_window(r.x,r.y,r.w,r.h);
+    tx.index=next;
+    tx.rect=r;
+    DMA2->clr=15u;
+    PANEL_DMA->paddr=(uint32_t)(uintptr_t)LCD_DATA_ADDR;
+    PANEL_DMA->maddr=(uint32_t)(uintptr_t)tx.data[next];
+    PANEL_DMA->dtcnt=n;
+    tx.started=DWT->CYCCNT;
+    __DSB();
+    PANEL_DMA->ctrl=(1u<<14)|(1u<<10)|(1u<<8)|(1u<<7)|(1u<<4)|1u;
+    tx.pending=true;
+    ++display_stats.dma;
+    return true;
+}
+
+/* ST7789V v1.3 RDDMADCTL, RDDCOLMOD and GSCAN. Consume the dummy
+ * transfer then D7:0 MSB first. Never issue reads in an open RAMWR.
+ * The volatile delay also gives the panel time to release the bus. */
+unsigned lcd_read_register(unsigned cmd,unsigned count)
+{
+    lcd_write_cmd((uint8_t)cmd);
+    (void)LCD_BUS_READ();
+    lcd_bus_delay();
+    unsigned result=0;
+    while (count--) {
+        result=(result<<8)|(LCD_BUS_READ()&255u);
+        lcd_bus_delay();
+    }
+    return result;
+}
+#endif
+
 void lcd_write_cmd(uint8_t cmd)
 {
+#ifdef DISPLAY_PIPELINE
+    lcd_dma_drain();
+#endif
     lcd_win_valid = false;
     LCD_BUS_CMD(cmd);
     lcd_bus_delay();
@@ -410,7 +528,7 @@ uint16_t lcd_read_data(void)
  *   Port D: D0(PD14), D1(PD15), D2(PD0), D3(PD1), D4-D7 via PE,
  *           D13(PD8), D14(PD9), D15(PD10)
  *           NWE(PD5), NOE(PD4), NE1(PD7)
- *           A17(PD12) - used as RS/DCX for LCD command/data select
+ *           A16(PD11) - used as RS/DCX for LCD command/data select
  *   Port E: D4(PE7), D5(PE8), D6(PE9), D7(PE10), D8(PE11),
  *           D9(PE12), D10(PE13), D11(PE14), D12(PE15)
  *
@@ -425,7 +543,7 @@ void lcd_gpio_init(void)
     /*
      * Configure Port D pins for EXMC (AF Push-Pull, 50MHz):
      * CRL (pins 0-7): PD0, PD1 = D2,D3; PD4 = NOE; PD5 = NWE; PD7 = NE1
-     * CRH (pins 8-15): PD8-10 = D13-D15; PD12 = A17 (RS); PD14,PD15 = D0,D1
+     * CRH (pins 8-15): PD8-10 = D13-D15; PD11 = A16 (RS); PD12 temporarily AF until relay init; PD14,PD15 = D0,D1
      *
      * The firmware configures these via the gpio_configure_pins helper
      * (FUN_080302fc) which takes a GPIO base and a 32-bit config word.
@@ -454,7 +572,10 @@ void lcd_gpio_init(void)
     crh |=  (GPIO_AF_PP_50MHZ << 4);
     crh &= ~(0xF << 8);   /* PD10 */
     crh |=  (GPIO_AF_PP_50MHZ << 8);
-    crh &= ~(0xF << 16);  /* PD12 (A17 = RS) */
+    /* CPU address bit 17 selects external A16 on a 16-bit bus. */
+    crh &= ~(0xFu << 12);
+    crh |= (GPIO_AF_PP_50MHZ << 12);
+    crh &= ~(0xFu << 16);  /* PD12 as in the tested boot path */
     crh |=  (GPIO_AF_PP_50MHZ << 16);
     crh &= ~(0xF << 24);  /* PD14 */
     crh |=  (GPIO_AF_PP_50MHZ << 24);
@@ -494,20 +615,7 @@ void lcd_fsmc_init(void)
      */
     EXMC_SNCTL0 = 0x00005010;
 
-    /*
-     * Read timing register (SNTCFG0):
-     *   ADDSET  = 4  (address setup time = 4 HCLK cycles)
-     *   ADDHLD  = 2  (address hold time = 2 HCLK cycles)
-     *   DATAST  = 4  (data phase duration = 4 HCLK cycles)
-     *   BUSTURN = 2  (bus turnaround phase = 2 HCLK cycles)
-     *   CLKDIV  = 2
-     *
-     * HCLK is 240 MHz (AHB undivided), so each cycle = ~4.17ns and the
-     * read cycle is (4 + 2 + 4) * 4.17ns = ~42ns with a 17ns RDX strobe.
-     * That is below the ST7789V's register-read minimum (RDX low >= 45ns,
-     * cycle >= 160ns); nothing in the app reads the panel today.
-     */
-    EXMC_SNTCFG0 = 0x02020424;
+    EXMC_SNTCFG0 = LCD_EXMC_READ_TIMING;
 
     /*
      * Write timing register (SNWTCFG0, used when EXTMOD=1). Stock writes
@@ -529,135 +637,28 @@ void lcd_fsmc_init(void)
  * ======================================================================== */
 void lcd_init(void)
 {
-    /* Step 1: Configure hardware interface */
+    /* Follow the verified 2C53T startup order, including RESX before XMC. */
+    lcd_resx_hold_high();
     lcd_gpio_init();
     lcd_fsmc_init();
+    lcd_win_valid=false;
+    delay_ms(50);
 
-    /* Step 2: Software reset and wake from sleep */
-    lcd_write_cmd(ST7789_SLPOUT);   /* 0x11: Sleep Out */
-    delay_ms(120);                   /* Firmware uses timer-based delay ~120ms */
-
-    /* Step 3: Memory Access Control (MADCTL 0x36)
-     * Initial value: 0x00 (portrait mode, set to landscape later)
-     * Firmware first writes 0x00, then reconfigures to 0xA0 after init */
-    lcd_write_cmd(ST7789_MADCTL);
-    lcd_write_data8(0x00);
-
-    /* Step 4: Interface Pixel Format (COLMOD 0x3A)
-     * 0x55 = 16-bit/pixel RGB565 for both RGB and MCU interfaces */
-    lcd_write_cmd(ST7789_COLMOD);
+    /* LCD init — proven working sequence from hwtest */
+    lcd_write_cmd(0x01);  /* Software reset */
+    delay_ms(200);
+    lcd_write_cmd(0x11);  /* Sleep out */
+    delay_ms(200);
+    lcd_write_cmd(0x36);  /* MADCTL — landscape, flipped */
+    delay_ms(1);
+    lcd_write_data8(0xA0);
+    delay_ms(10);
+    lcd_write_cmd(0x3A);  /* Pixel format 16-bit */
+    delay_ms(1);
     lcd_write_data8(0x55);
-
-    /* Step 5: Porch Control (0xB2)
-     * Back porch=0x0C, Front porch=0x0C, separate porch=disabled,
-     * Back porch idle=0x33, Front porch idle=0x33 */
-    lcd_write_cmd(ST7789_PORCHCTRL);
-    lcd_write_data8(0x0C);
-    lcd_write_data8(0x0C);
-    lcd_write_data8(0x00);
-    lcd_write_data8(0x33);
-    lcd_write_data8(0x33);
-
-    /* Step 6: Gate Control (0xB7)
-     * VGH=14.06V, VGL=-8.87V */
-    lcd_write_cmd(ST7789_GATECTRL);
-    lcd_write_data8(0x46);
-
-    /* Step 7: VCOM Setting (0xBB)
-     * VCOM = 0.9V */
-    lcd_write_cmd(ST7789_VCOMS);
-    lcd_write_data8(0x1B);
-
-    /* Step 8: LCM Control (0xC0)
-     * XOR control for gate/source scan direction */
-    lcd_write_cmd(ST7789_LCMCTRL);
-    lcd_write_data8(0x2C);
-
-    /* Step 9: VDV and VRH Command Enable (0xC2)
-     * Enable VDV/VRH register setting */
-    lcd_write_cmd(ST7789_VDVVRHEN);
-    lcd_write_data8(0x01);
-
-    /* Step 10: VRH Set (0xC3)
-     * VAP(GVDD) = 4.0V, VAN(GVCL) = -4.0V */
-    lcd_write_cmd(ST7789_VRHS);
-    lcd_write_data8(0x0F);
-
-    /* Step 11: VDV Set (0xC4)
-     * VDV = 0V */
-    lcd_write_cmd(ST7789_VDVS);
-    lcd_write_data8(0x20);
-
-    /* Step 12: Frame Rate Control (0xC6)
-     * 0x0F = 60Hz frame rate */
-    lcd_write_cmd(ST7789_FRCTRL2);
-    lcd_write_data8(0x0F);
-
-    /* Step 13: Power Control 1 (0xD0)
-     * AVDD=6.8V, AVCL=-4.8V, VDS=2.3V */
-    lcd_write_cmd(ST7789_PWCTRL1);
-    lcd_write_data8(0xA4);
-    lcd_write_data8(0xA1);
-
-    /* Step 14: Unknown command 0xD6
-     * Not in standard ST7789V datasheet; may be ST7789V2 extension
-     * or undocumented register for display optimization */
-    lcd_write_cmd(0xD6);
-    lcd_write_data8(0xA1);
-
-    /* Step 15: Positive Gamma Control (0xE0) - 14 parameters */
-    lcd_write_cmd(ST7789_PVGAMCTRL);
-    lcd_write_data8(0xF0);
-    lcd_write_data8(0x00);
-    lcd_write_data8(0x06);
-    lcd_write_data8(0x04);
-    lcd_write_data8(0x05);
-    lcd_write_data8(0x05);
-    lcd_write_data8(0x31);
-    lcd_write_data8(0x44);
-    lcd_write_data8(0x48);
-    lcd_write_data8(0x36);
-    lcd_write_data8(0x12);
-    lcd_write_data8(0x12);
-    lcd_write_data8(0x2B);
-    lcd_write_data8(0x34);
-
-    /* Step 16: Negative Gamma Control (0xE1) - 14 parameters */
-    lcd_write_cmd(ST7789_NVGAMCTRL);
-    lcd_write_data8(0xF0);
-    lcd_write_data8(0x0B);
-    lcd_write_data8(0x0F);
-    lcd_write_data8(0x0F);
-    lcd_write_data8(0x0D);
-    lcd_write_data8(0x26);
-    lcd_write_data8(0x31);
-    lcd_write_data8(0x43);
-    lcd_write_data8(0x47);
-    lcd_write_data8(0x38);
-    lcd_write_data8(0x14);
-    lcd_write_data8(0x14);
-    lcd_write_data8(0x2C);
-    lcd_write_data8(0x32);
-
-    /* Step 17: Display On */
-    lcd_write_cmd(ST7789_DISPON);
-
-    /* Step 18: Set landscape orientation
-     * MADCTL = 0xA0: MY=1, MX=0, MV=1, RGB order
-     * This rotates the display to 320 wide x 240 tall */
-    lcd_write_cmd(ST7789_MADCTL);
-    lcd_write_data8(LCD_MADCTL_LANDSCAPE);
-
-    /* Step 19: Set full-screen window and clear
-     * Column address: 0 to 319
-     * Row address: 0 to 239 */
-    lcd_set_window(0, 0, LCD_WIDTH, LCD_HEIGHT);
-
-    /* Clear screen to black */
-    lcd_clear(COLOR_BLACK);
-
-    /* Post-init delay */
-    delay_ms(100);
+    delay_ms(10);
+    lcd_write_cmd(0x29);  /* Display on */
+    delay_ms(50);
 }
 
 /* ========================================================================
@@ -675,6 +676,9 @@ void lcd_init(void)
  * ======================================================================== */
 void lcd_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
 {
+#ifdef DISPLAY_PIPELINE
+    lcd_dma_drain();
+#endif
     uint16_t x_end = x + w - 1;
     uint16_t y_end = y + h - 1;
     lcd_stat_win++;
@@ -727,11 +731,92 @@ void lcd_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
 
 uint16_t lcd_clip_bottom = LCD_HEIGHT;
 
+/* Keep LCD RAM under an opaque popup untouched, including when a live
+ * strip crosses it. Display caches are invalidated when it is uncovered. */
+static struct { uint16_t left,top,right,bottom; } cover;
+void lcd_protect(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
+{
+#ifdef DISPLAY_PIPELINE
+    lcd_dma_drain();
+#endif
+    cover.left=x; cover.top=y; cover.right=x+w; cover.bottom=y+h;
+}
+
+static inline bool covered(unsigned x,unsigned y,unsigned w,unsigned h)
+{
+    return x<cover.right && x+w>cover.left && y<cover.bottom && y+h>cover.top;
+}
+
+#ifdef SDR_GUEST
+const uint16_t *lcd_sdr_palette(void) {return lcd_shadow_palette;}
+#endif
+#if defined(DISPLAY_PIPELINE) || defined(SDR_GUEST)
+/* Every waterfall scan line is an indexed full-width row repeated h
+ * times. Quantize the palette once, then write packed shadow bytes from
+ * pairs of intensities. No nearest-colour search in the inner loop. */
+void lcd_index_palette(const uint16_t *colors,uint8_t *shadow)
+{
+    for (unsigned i=0;i<256;i++) shadow[i]=lcd_shadow_palette_index(colors[i]);
+}
+
+void lcd_index_rows(uint16_t y,uint16_t h,const uint8_t *row,
+                    const uint16_t *colors,const uint8_t *shadow)
+{
+    if (!h || y>=lcd_clip_bottom) return;
+    if (h>lcd_clip_bottom-y) h=lcd_clip_bottom-y;
+    if (covered(0,y,LCD_WIDTH,h)) {
+        for (unsigned r=y; r<y+h; ++r) {
+            unsigned start=0;
+            while (start<LCD_WIDTH) {
+                unsigned end=LCD_WIDTH;
+                if (r>=cover.top && r<cover.bottom && start<cover.right) {
+                    if (start>=cover.left) { start=cover.right; continue; }
+                    end=cover.left;
+                }
+                lcd_set_window(start,r,end-start,1);
+                for (;start<end;start++) lcd_write_data(colors[row[start]]);
+            }
+        }
+        return;
+    }
+    lcd_set_window(0,y,LCD_WIDTH,h);
+    for (unsigned r=0;r<h;r++) {
+        uint8_t *dst=lcd_shadow[y+r];
+        for (unsigned x=0;x<LCD_WIDTH;x+=2) {
+            unsigned a=row[x],b=row[x+1];
+            LCD_BUS_DAT(colors[a]);
+            LCD_BUS_DAT(colors[b]);
+            *dst++=(shadow[a]<<4)|shadow[b];
+        }
+    }
+    lcd_shadow_left=0;
+    lcd_stat_px+=LCD_WIDTH*h;
+}
+#endif
+
 void lcd_set_pixel(uint16_t x, uint16_t y, uint16_t color)
 {
-    if (x >= LCD_WIDTH || y >= lcd_clip_bottom) return;
+    if (x >= LCD_WIDTH || y >= lcd_clip_bottom || covered(x,y,1,1)) return;
     lcd_set_window(x, y, 1, 1);
     lcd_write_data(color);
+}
+
+static void draw_piece(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
+                       const uint16_t *pixels,uint16_t stride,uint16_t color);
+
+/* The original stride is needed for either side of a clipped blit. */
+static void draw_around(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
+                        const uint16_t *p,uint16_t stride,uint16_t color)
+{
+    unsigned top=cover.top>y ? cover.top : y;
+    unsigned bottom=cover.bottom<y+h ? cover.bottom : y+h;
+    if (y<top) draw_piece(x,y,w,top-y,p,stride,color);
+    if (bottom<y+h)
+        draw_piece(x,bottom,w,y+h-bottom,p?p+(bottom-y)*stride:NULL,stride,color);
+    if (p) p+=(top-y)*stride;
+    if (x<cover.left) draw_piece(x,top,cover.left-x,bottom-top,p,stride,color);
+    if (cover.right<x+w)
+        draw_piece(cover.right,top,x+w-cover.right,bottom-top,p?p+(cover.right-x):NULL,stride,color);
 }
 
 void lcd_blit_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels)
@@ -743,7 +828,35 @@ void lcd_blit_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_
     if (w > LCD_WIDTH - x) w = LCD_WIDTH - x;
     if (h > lcd_clip_bottom - y) h = lcd_clip_bottom - y;
     if (w == 0 || h == 0) return;
+    if (covered(x,y,w,h)) draw_around(x,y,w,h,pixels,src_w,0);
+    else draw_piece(x,y,w,h,pixels,src_w,0);
+}
 
+static void draw_piece(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
+                       const uint16_t *pixels,uint16_t src_w,uint16_t color)
+{
+    if (!pixels) {
+        lcd_set_window(x,y,w,h);
+        uint32_t total=(uint32_t)w*h;
+        lcd_stat_px+=total;
+        while (total--) LCD_BUS_DAT(color);
+        lcd_shadow_fill(x,y,w,h,color);
+        return;
+    }
+#ifdef DISPLAY_PIPELINE
+    if (w==src_w && lcd_submit((present_rect_t){x,y,w,h},pixels,true)) return;
+    /* Consecutive rows advance the ST7789 RAMWR cursor automatically.
+     * Each shadow rect belongs to one row. On an interrupted batch
+     * reissue the complete window below. */
+    if (w==src_w && w>=56 && (unsigned)w*h>LCD_WIDTH && tx.owner &&
+        !display_no_dma && !__get_IPSR() && xTaskGetCurrentTaskHandle()==tx.owner) {
+        lcd_set_window(x,y,w,h);
+        unsigned i=0;
+        for (;i<h;i++)
+            if (!lcd_submit((present_rect_t){x,y+i,w,1},pixels+i*w,false)) break;
+        if (i==h) return;
+    }
+#endif
     lcd_set_window(x, y, w, h);
 
     /* The bus first, in a tight loop, then the shadow in one pass: per
@@ -757,6 +870,22 @@ void lcd_blit_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_
         uint32_t last_c = 0x10000u, last_i = 0;
         for (uint16_t r = 0; r < h; r++) {
             const uint32_t c = pixels[(uint32_t)r * src_w];
+#ifdef DISPLAY_PIPELINE
+            /* Interleave shadow and XMC writes for flat runs. Keep the
+             * two nibbles independent when adjacent columns differ. */
+            if (src_w==1 && r+3<h && c==last_c && c==pixels[r+1] &&
+                c==pixels[r+2] && c==pixels[r+3]) {
+                uint8_t mask=odd?0xf0u:0x0fu;
+                uint8_t value=odd?last_i:last_i<<4;
+                for (unsigned k=0;k<4;k++) {
+                    LCD_BUS_DAT(c);
+                    *cell=(*cell&mask)|value;
+                    cell+=LCD_SHADOW_STRIDE;
+                }
+                r+=3;
+                continue;
+            }
+#endif
             LCD_BUS_DAT(c);
             if (c != last_c) {
                 last_c = c;
@@ -793,17 +922,13 @@ void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t colo
 
     if (w == 0 || h == 0) return;
 
-    lcd_set_window(x, y, w, h);
-
-    uint32_t total = (uint32_t)w * h;
-    lcd_stat_px += total;
-    while (total--) LCD_BUS_DAT(color);
-    lcd_shadow_fill(x, y, w, h, color);
+    if (covered(x,y,w,h)) draw_around(x,y,w,h,NULL,0,color);
+    else draw_piece(x,y,w,h,NULL,0,color);
 }
 
 void lcd_write_pixels(const uint16_t *pixels, uint32_t count)
 {
-    /* No window setup here by design — the caller owns the window, which is
+    /* No window setup here by design â€” the caller owns the window, which is
      * the entire point (see lcd.h). Writes go straight at the EXMC data
      * address with no bus delay, exactly like the lcd_fill_rect() inner loop. */
     lcd_stat_px += count;
@@ -883,16 +1008,34 @@ void lcd_set_orientation(uint8_t madctl)
 
 void lcd_set_brightness(uint8_t level)
 {
-    /*
-     * Backlight control depends on hardware wiring.
-     * The 2C53T may use:
-     *   - A GPIO pin with PWM for backlight dimming
-     *   - FPGA command 0x38 for brightness (from 1013D documentation)
-     *
-     * TODO: Determine actual backlight control method from hardware.
-     * For now, this is a placeholder.
-     */
+#if defined(AWG) && !defined(EMULATOR_BUILD) && !defined(LCD_HOST_BUS)
+    /* V1.2.0 0x0800B448 and docs/re/system_map_corrections.md §7:
+     * PB8 is TMR10_CH1, active high. Match stock's 10 kHz, PR=99.
+     * PB9 is independent (audio). At full brightness hand PB8 back to
+     * GPIO so boot, fault and updater paths can drive it normally. */
+    if (level>=100) {
+        GPIOB->scr=1u<<8;
+        GPIOB->cfghr=(GPIOB->cfghr & ~15u) | 3u;
+        TMR10->ctrl1=0;
+        crm_periph_clock_enable(CRM_TMR10_PERIPH_CLOCK,FALSE);
+        return;
+    }
+    crm_periph_clock_enable(CRM_TMR10_PERIPH_CLOCK,TRUE);
+    crm_clocks_freq_type clk;
+    crm_clocks_freq_get(&clk);
+    uint32_t hz=clk.apb2_freq * (CRM->cfg_bit.apb2div>=4 ? 2u : 1u);
+    TMR10->ctrl1=0;
+    TMR10->div=hz/1000000u-1u;
+    TMR10->pr=99;
+    TMR10->cm1=0x68; /* PWM1, buffered compare */
+    TMR10->c1dt=level;
+    TMR10->cctrl=1;
+    TMR10->swevt=1;
+    TMR10->ctrl1=0x81;
+    GPIOB->cfghr=(GPIOB->cfghr & ~15u) | 0xbu;
+#else
     (void)level;
+#endif
 }
 
 /*

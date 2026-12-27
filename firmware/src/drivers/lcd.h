@@ -27,8 +27,8 @@
 /* ========================================================================
  * EXMC/FSMC memory-mapped LCD registers
  * ======================================================================== */
-#define LCD_CMD_ADDR    ((volatile uint16_t *)0x6001FFFE)  /* A17=0: command */
-#define LCD_DATA_ADDR   ((volatile uint16_t *)0x60020000)  /* A17=1: data    */
+#define LCD_CMD_ADDR    ((volatile uint16_t *)0x6001FFFE)  /* XMC A16=0: command */
+#define LCD_DATA_ADDR   ((volatile uint16_t *)0x60020000)  /* XMC A16=1: data    */
 
 /* ========================================================================
  * EXMC/FSMC peripheral registers (GD32F307 / STM32F1xx compatible)
@@ -43,6 +43,26 @@
  * write 0x00000202 (ADDSET 2 + DATAST 2 = 4 HCLK = 17 ns), about 4x faster.
  * 0x00000A06 = ADDSET 6 (WRX high, 25 ns) + DATAST 10 (WRX low, 42 ns)
  * = 16 HCLK = 67 ns per write. */
+/* ST7789V v1.3 table 4. A 15-clock setup and 40-clock read strobe
+ * exceed ID/register tRCS and tRDL at 240 MHz. The register helper
+ * spaces accesses with an explicit release delay (tRDH, tODH). This
+ * timing is for registers only, not RAMRD. Keep BUSTURN at 15. */
+#define LCD_EXMC_READ_TIMING 0x020F282Fu
+#ifdef DISPLAY_PIPELINE
+void lcd_dma_drain(void);
+#endif
+#ifdef SDR_GUEST
+const uint16_t *lcd_sdr_palette(void);
+#endif
+#if defined(DISPLAY_PIPELINE) || defined(SDR_GUEST)
+void lcd_index_palette(const uint16_t *colors,uint8_t *shadow);
+void lcd_index_rows(uint16_t y,uint16_t h,const uint8_t *row,
+                    const uint16_t *colors,const uint8_t *shadow);
+#endif
+#ifdef DISPLAY_PIPELINE
+void lcd_dma_enable(int enabled);
+unsigned lcd_read_register(unsigned cmd, unsigned count);
+#endif
 #define LCD_EXMC_WRITE_TIMING  0x00000A06u
 
 /* ST7789V RESX (active low) is on PD6. Stock drives it high-low-high at boot
@@ -203,6 +223,8 @@ extern volatile uint32_t lcd_stat_win;
  * lcd_blit_rect (so by all text too). LCD_HEIGHT = no clip. Display task only,
  * and only around one repaint: the scope plot under the softkey bar. */
 extern uint16_t lcd_clip_bottom;
+/* Display-owned, exclusive bounds. A zero width releases the overlay. */
+void lcd_protect(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
 
 void lcd_set_pixel(uint16_t x, uint16_t y, uint16_t color);
 void lcd_blit_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const uint16_t *pixels);
@@ -227,16 +249,22 @@ void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg);
 void lcd_draw_string(uint16_t x, uint16_t y, const char *str, uint16_t fg, uint16_t bg);
 
 /* Display control */
-void lcd_set_brightness(uint8_t level);  /* If backlight PWM is available */
+void lcd_set_brightness(uint8_t level);  /* PB8 duty percent, 100 restores GPIO */
 void lcd_display_on(void);
 void lcd_display_off(void);
 void lcd_set_orientation(uint8_t madctl);
 
 /* 4-bit indexed software shadow of pixels written through lcd_write_data().
- * Used only for USB/debug screenshots when LCD GRAM readback is unreliable. */
+ * Used for screenshots and transparent text when GRAM readback is unreliable. */
 #define LCD_SHADOW_STRIDE  ((LCD_WIDTH + 1) / 2)
 #define LCD_SHADOW_HEIGHT  LCD_HEIGHT
 const uint8_t *lcd_shadow_bits(void);
+#if defined(DISPLAY_PIPELINE) && !defined(SDR_GUEST)
+#include <stdbool.h>
+bool display_snapshot_begin(void);
+void display_snapshot_end(void);
+#endif
+uint16_t lcd_shadow_pixel(uint16_t x, uint16_t y);
 void lcd_shadow_clear(void);
 void lcd_shadow_set_page(uint16_t y);
 uint16_t lcd_shadow_page_y(void);
