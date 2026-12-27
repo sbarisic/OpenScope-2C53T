@@ -16,8 +16,10 @@ static void check_runtime(void)
     for (unsigned s=0;s<1800;s++) {
         b.sample=3900-s/30+(s%2?7:-7);
         r=runtime_step(&t,&b,0,1);
-        if (s<599) assert(r.state==RUN_LEARNING && !r.minutes);
+        assert(r.window_seconds==(s+1)%RUN_INTERVAL);
+        if (s<59) assert(r.state==RUN_LEARNING && !r.minutes);
         else assert(r.state==RUN_ESTIMATE);
+        if (s==59) assert(r.samples==2 && r.minutes && r.estimated_ma);
     }
     assert(r.minutes==250 && r.samples==RUN_HISTORY && r.estimated_ma==461 && r.usable_mah==1926);
     for (unsigned s=0;s<300;s++) {
@@ -47,6 +49,14 @@ static void check_runtime(void)
     assert(runtime_step(&t,&b,1,1).state==RUN_UNAVAILABLE);
     b.mv=3800; b.low=1;
     assert(runtime_step(&t,&b,1,1).state==RUN_UNAVAILABLE);
+    uint16_t early[]={3900,3900,3900};
+    assert(!runtime_fit(early,2,cutoff).minutes);
+    early[1]=3901;
+    assert(!runtime_fit(early,2,cutoff).minutes);
+    early[1]=3899;
+    assert(runtime_fit(early,2,cutoff).minutes);
+    assert(!runtime_fit(early,3,cutoff).minutes);
+    assert(!runtime_fit(early,2,3900).minutes);
     for (int i=0;i<60;i++) t.mv[i]=4000-(i>=30?14:0);
     assert(!runtime_fit(t.mv,60,cutoff).minutes);
     for (int i=0;i<60;i++) t.mv[i]=3850+i;

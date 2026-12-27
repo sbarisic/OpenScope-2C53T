@@ -15,7 +15,7 @@ enum { BAT_HISTORY = 60, BAT_SAMPLES = 64 };
 enum { RUN_UNAVAILABLE, RUN_LEARNING, RUN_UNSTEADY, RUN_ESTIMATE };
 typedef struct {
     uint16_t minutes, last_minutes, estimated_ma, usable_mah;
-    uint8_t samples, state;
+    uint8_t samples, state, window_seconds;
 } battery_runtime_t;
 typedef struct {
     uint32_t tick;

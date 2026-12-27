@@ -166,8 +166,6 @@ void draw_status_bar(void)
             scope_status_draw();            /* the scope's readout owns this row */
         } else {
             font_draw_string(4, 2, "OpenScope", th->highlight, th->status_bar_bg, &font_small);
-            font_draw_string_right(LCD_WIDTH - 50, 2, "2C53T",
-                                   th->text_primary, th->status_bar_bg, &font_small);
         }
         status_bar_drawn = 1;
     }
@@ -180,7 +178,7 @@ void draw_status_bar(void)
                          th->success, th->status_bar_bg, &font_small);
     }
 
-    /* The battery has 33 px alongside the independent GEN badge. */
+    /* Scope uses the whole row. Other instruments have 93 px after GEN. */
     battery_info_t bat = battery_info();
     uint16_t bg = th->status_bar_bg;
     uint16_t color = !bat.mv ? th->text_secondary :
@@ -198,9 +196,29 @@ void draw_status_bar(void)
     } else {
         snprintf(label, sizeof(label), "%u%%", bat.pct);
     }
-    font_draw_string_box(287, 2, 33, label, color, bg, &font_small, FONT_ALIGN_CENTER);
-    lcd_fill_rect(289, 15, 29, 1, bg);
-    if (bat.pct) lcd_fill_rect(289, 15, (battery_fill(bat.pct) * 29 + 50) / 100, 1,
+    unsigned x=287;
+#if defined(CH1_STREAM) && !defined(SDR_GUEST)
+    if (current_mode!=MODE_OSCILLOSCOPE) {
+        battery_runtime_t run=battery_runtime();
+        char time[12]="";
+        if (run.state==RUN_ESTIMATE && run.minutes && !bat.usb && bat.state==BAT_IDLE && !bat.low) {
+            if (run.minutes>=6000)
+                snprintf(time,sizeof time,"%uh",run.minutes/60);
+            else
+                snprintf(time,sizeof time,"%uh%02umin",run.minutes/60,run.minutes%60);
+            x=227;
+        }
+        /* Erase both the previous time and the old underline when the
+         * percentage moves back to the right on USB or a trend reset. */
+        unsigned time_x=x==227 ? 260 : 227;
+        font_draw_string_box(time_x, SB_Y, 60, time,
+                             th->text_primary,bg,&font_small,FONT_ALIGN_CENTER);
+        lcd_fill_rect(time_x,15,60,1,bg);
+    }
+#endif
+    font_draw_string_box(x, SB_Y, 33, label, color, bg, &font_small, FONT_ALIGN_CENTER);
+    lcd_fill_rect(x+2, 15, 29, 1, bg);
+    if (bat.pct) lcd_fill_rect(x+2, 15, (battery_fill(bat.pct) * 29 + 50) / 100, 1,
                                battery_is_charging() ? th->highlight : color);
     draw_gen_sign();
 

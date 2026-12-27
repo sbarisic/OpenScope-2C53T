@@ -445,7 +445,7 @@ static void battery_draw(bool fresh)
     if (run.state==RUN_ESTIMATE)
         snprintf(str,sizeof str,"Run ~%uh %02um",run.minutes/60,run.minutes%60);
     else if (run.state==RUN_LEARNING)
-        snprintf(str,sizeof str,"Run  %u/10 min",run.samples/2);
+        snprintf(str,sizeof str,"Run  %u/60 s",run.samples*30+run.window_seconds);
     else snprintf(str,sizeof str,"%s",run.state==RUN_UNSTEADY?"Run  Unsteady":"Run  --");
     font_draw_string_box(10,126,131,str,run.minutes?t->highlight:t->text_secondary,
                          bg,&font_small,FONT_ALIGN_LEFT);

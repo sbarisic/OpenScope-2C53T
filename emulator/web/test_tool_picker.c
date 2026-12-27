@@ -11,6 +11,7 @@
 #include "scope_state.h"
 #include "fpga.h"
 #include "font.h"
+#include "ui.h"
 #include <string.h>
 #include <assert.h>
 #include <stdio.h>
@@ -81,6 +82,28 @@ static void save_panel(const char *file)
     fclose(f);
 }
 
+static void test_runtime_bar(void)
+{
+    extern battery_runtime_t sim_runtime;
+    static uint16_t before[16][320];
+    assert(font_string_width("255%",&font_small)<=33);
+    assert(font_string_width("99h55min",&font_small)<=60);
+    choose(DEST_METER);
+    draw_status_bar();
+    memcpy(before,sim_panel,sizeof before);
+    sim_runtime=(battery_runtime_t){.minutes=90,.state=RUN_ESTIMATE};
+    draw_status_bar();
+    assert(memcmp(before,sim_panel,sizeof before));
+    for (int y=0;y<16;y++)
+        assert(!memcmp(before[y],sim_panel[y],227*sizeof(uint16_t)));
+    save_panel("build/battery-header.ppm");
+    sim_runtime=(battery_runtime_t){.state=RUN_UNSTEADY};
+    draw_status_bar();
+    assert(!memcmp(before,sim_panel,sizeof before));
+    choose(DEST_SCOPE);
+    puts("PASS runtime header widths, GEN clearance and stale-pixel removal");
+}
+
 static void test_trigger_voltage(void)
 {
     scope_state_t *ss=scope_state_get();
@@ -131,6 +154,7 @@ int main(void)
 {
     sim_boot();
     sim_step(2500);
+    test_runtime_bar();
     extern battery_runtime_t sim_runtime;
     sim_runtime=(battery_runtime_t){.minutes=185,.state=RUN_ESTIMATE};
     menu_tools(1);

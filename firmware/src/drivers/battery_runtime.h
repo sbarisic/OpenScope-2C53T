@@ -3,7 +3,7 @@
 #include "battery_filter.h"
 #include <string.h>
 
-enum { RUN_INTERVAL=30, RUN_HISTORY=60, RUN_MIN=20, BAT_RATED_MAH=3000 };
+enum { RUN_INTERVAL=30, RUN_HISTORY=60, RUN_MIN=2, RUN_FULL=20, BAT_RATED_MAH=3000 };
 typedef struct {
     uint16_t mv[RUN_HISTORY];
     uint32_t sum;
@@ -36,11 +36,15 @@ static inline battery_runtime_t runtime_fit(const uint16_t *mv, int n, unsigned 
         fall-=x*y;
         fall_mv-=x*mv[i];
     }
-    /* At least 8 mV of fitted decline with capacity R squared >= 2/3.
-     * Verify a decline in both halves independently of that fit. */
-    if (fall<=0 || 2*(n-1)*fall_mv < 8*xx ||
+    /* Two complete windows give a provisional slope. Scale the minimum
+     * decline with elapsed time, from 1 mV to the full 8 mV at ten minutes.
+     * Two points always fit perfectly, so reject flat/rising traces too. */
+    int min_mv=n<RUN_FULL ? (8*(n-1)+RUN_FULL-2)/(RUN_FULL-1) : 8;
+    if (fall<=0 || 2*(n-1)*fall_mv < min_mv*xx ||
         3LL*n*fall*fall < 2LL*xx*((int64_t)n*squares-(int64_t)sum*sum)) return r;
-    for (int start=0;start<=n/2;start+=n/2) {
+    /* Only the longer fit has room for independent three-point means
+     * at both ends of each half. Never index those windows at startup. */
+    for (int start=0;n>=RUN_FULL && start<=n/2;start+=n/2) {
         int drop=0;
         for (int i=0;i<3;++i)
             drop+=mv[start+i]-mv[start+n/2-1-i];
@@ -84,6 +88,7 @@ static inline battery_runtime_t runtime_step(battery_trend_t *t, const battery_i
         t->result=runtime_fit(t->mv,t->count,battery_ratio(BAT_LOW_COUNT,b->ref));
     }
     t->result.samples=t->count;
+    t->result.window_seconds=t->seconds;
     t->result.state=t->count<RUN_MIN ? RUN_LEARNING :
                     t->result.minutes ? RUN_ESTIMATE : RUN_UNSTEADY;
     return t->result;
