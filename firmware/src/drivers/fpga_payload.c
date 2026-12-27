@@ -1,4 +1,30 @@
 #include "fpga_payload.h"
+#ifdef PACKED_FPGA
+#include "fpga_blocks.h"
+#include "packed_fpga.h"
+const fpga_payload_t fpga_payload={packed_1,WIRE_BYTES,sizeof packed_1};
+const fpga_payload_t fpga_stream_payload={packed_2,WIRE_BYTES,sizeof packed_2};
+const char fpga_payload_name[]="openscope-instrument";
+
+/* All callers own SPI3 exclusively. Preflight the immutable image before
+ * CS goes low. A page is valid until the next decode on the same bus. */
+static uint8_t block[WIRE_PAGE];
+static const uint8_t *cursor;
+bool fpga_validate(const fpga_payload_t *image)
+{
+    cursor=image->bytes+HEADER_BYTES;
+    return wire_check(image->bytes,image->stored,image==&fpga_payload ? 1:2,block);
+}
+const uint8_t *fpga_page(const fpga_payload_t *image,unsigned offset,unsigned *n)
+{
+    *n=image->size-offset;
+    if (*n>WIRE_PAGE) *n=WIRE_PAGE;
+    unsigned len=cursor[0] | cursor[1]<<8;
+    (void)wire_block(cursor+2,len,block,*n);
+    cursor+=2+len;
+    return block;
+}
+#else
 #include "fpga_cal_table.h"
 
 /* The stock SPI3 capture (issue #18, window 4) defines the byte order
@@ -24,4 +50,5 @@ _Static_assert(sizeof fpga_bitmap_bytes == FPGA_H2_CAL_TABLE_SIZE, "stream FPGA 
 const fpga_payload_t fpga_stream_payload = {
     fpga_bitmap_bytes, sizeof fpga_bitmap_bytes
 };
+#endif
 #endif
