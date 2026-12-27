@@ -1,7 +1,7 @@
 /*
  * settings_store.c — capture / apply live settings, and decide when to write.
  *
- * See settings_store.h for the write policy and for the known gap.
+ * See settings_store.h for the write policy and settle window.
  *
  * This is the first automated writer of the external W25Q in this firmware's
  * history. It reaches flash only through config.c, which reaches it only

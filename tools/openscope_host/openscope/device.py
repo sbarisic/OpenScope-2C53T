@@ -48,7 +48,7 @@ IDEMPOTENT = frozenset({proto.CMD_PING, proto.CMD_STATUS, proto.CMD_GET_METER,
 # device (fwapply, fwswap, reboot bootloader) or write flash, so a shell line
 # is re-sent after a replug only if it is on this list (the MCP server also
 # uses it as its default allowlist).
-READ_ONLY_SHELL = ("version", "status", "uptime", "usbstat", "fwstat", "help")
+READ_ONLY_SHELL = ("version", "status", "uptime", "usbstat", "fwstat", "fwlayout", "help")
 
 
 # ── Shell levels for the MCP server (mcp_server.py --level) ──────────────
@@ -115,6 +115,7 @@ BENCH_ARG_RULES = {
 NEVER_SHELL_WHAT = ("flash writes, boot changes, resets, writes to caller-chosen addresses "
                     "or pins, FPGA run-pin pulses, SPI3 pin takeover")
 NEVER_SHELL_ROWS = {
+    "fwcancel": "releases the staged update owned by the installer",
     "fwload": "stages a firmware image into the W25Q cache (erases and writes it)",
     "fwapply": "erases and reprograms the MCU application flash, then resets",
     "fwswap": "installs a cached image over the MCU application flash, then resets",

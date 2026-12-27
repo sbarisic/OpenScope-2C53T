@@ -98,7 +98,10 @@ class SerialLink:
         last: Exception = NoDevice("not found")
         while time.time() < deadline:
             try:
-                self.open()
+                if self.identity:
+                    self.open_instrument()
+                else:
+                    self.open()
                 self.reopens += 1
                 return
             except NoDevice as e:

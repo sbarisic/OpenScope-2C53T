@@ -72,6 +72,12 @@ static void check_dc(void)
     expect(c[0].value, ".800V", "peak pair max");
     expect(c[2].value, "--", "peak pairs have no average");
     expect(c[4].value, "--", "peak pairs have no RMS");
+    in.peak = true;
+    scope_strip_cell_t four[SCOPE_STRIP_CELLS];
+    scope_strip_cells(SCOPE_STRIP_DC, &in, four);
+    for (unsigned i = 0; i < SCOPE_STRIP_CELLS; ++i)
+        expect(four[i].value, c[i].value, "four-cell DC peak row");
+    in.peak = false;
     for (int i = 0; i < 5; ++i) {
         spike[1] = i == 0 ? 3 : 227;
         scope_dc_measure(d, spike, NULL, 6, i == 2 ? 0 : 32768, -28,

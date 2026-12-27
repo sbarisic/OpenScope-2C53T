@@ -18,6 +18,7 @@ import sys
 import tempfile
 import types
 import unittest
+import zlib
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -236,6 +237,37 @@ class ImageCheckTests(unittest.TestCase):
     def test_image_larger_than_slot_refused(self) -> None:
         errors = cdc_flash.image_errors(guest_image(size=cdc_flash.SLOT_MAX + 256))
         self.assertTrue(any("holds 757760 B" in e for e in errors), errors)
+
+
+class GuestLayoutTests(unittest.TestCase):
+    def setUp(self):
+        image = bytearray(guest_image())
+        tag = cdc_flash.GUEST_TAG
+        image[0x184:0x184+len(tag)] = tag
+        self.image = bytes(image)
+        self.reply = (f"guest1 2C53T 08007000 080C0000 {len(image)} "
+                      f"{zlib.crc32(image):08X} ")
+
+    def test_selects_only_redundant_or_inactive_slot(self):
+        for mask, slot in (("1", "b"), ("2", "a"), ("3", "b")):
+            self.assertEqual(cdc_flash.guest_slot(self.reply+mask, self.image), slot)
+        for mask, slot in (("1", "a"), ("2", "b"), ("0", "b")):
+            with self.assertRaises(ValueError):
+                cdc_flash.guest_slot(self.reply+mask, self.image, slot)
+
+    def test_refuses_stale_backup_or_foreign_layout(self):
+        for reply, data in ((self.reply, guest_image()), (self.reply, self.image[:-1]),
+                            (self.reply.replace("07000", "04000"), self.image)):
+            with self.assertRaises(ValueError):
+                cdc_flash.guest_slot(reply+"1", data)
+
+    def test_requires_stamp_tag_and_vectors(self):
+        cdc_flash.checked_guest(self.image)
+        for offset in (0, 4, 0x184, 0x3100+17):
+            data = bytearray(self.image)
+            data[offset] ^= 1
+            with self.assertRaises(ValueError, msg=hex(offset)):
+                cdc_flash.checked_guest(bytes(data))
 
 
 class StagingTests(unittest.TestCase):

@@ -60,8 +60,8 @@
  *
  * WHICH FIELDS ARE LIVE: settings_store.c captures and re-applies the scope
  * block, the theme, the math block, the meter block and auto-shutdown
- * (util/auto_off.c, 2026-12-15). The FFT, signal
- * generator, brightness, language and sound fields are stored
+ * plus instrument options (effects, volume, scale and readout). The FFT,
+ * signal generator, brightness and language fields are stored
  * and round-tripped but NOT yet applied at boot — nothing in the firmware
  * currently owns them (there is no backlight PWM, and siggen is initialised
  * before this layer runs). They are listed here rather than deleted so a v3

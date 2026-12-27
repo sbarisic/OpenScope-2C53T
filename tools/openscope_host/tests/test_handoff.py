@@ -34,6 +34,18 @@ class Handoff(unittest.TestCase):
             with self.assertRaises(h.NoDevice):
                 self.run_modes(0)
 
+    def test_renumbered_reopen(self):
+        from openscope.link import SerialLink
+        link = SerialLink("COM1")
+        link.identity = "AB"
+        with patch.object(h.stream, "select", return_value=Mock(serial_number="AB", device="COM4")) as select, \
+             patch.object(h.stream, "capabilities", return_value={"mode": 0}), \
+             patch.object(h.stream, "request", return_value=bytes(3)), \
+             patch.object(link, "open"):
+            link.reopen()
+            select.assert_called_once_with(None, "AB")
+            self.assertEqual(link.reopens, 1)
+
     def test_owner(self):
         with tempfile.TemporaryDirectory() as d, patch.object(h, "mailbox", return_value=Path(d)/"owner"):
             with h.owner("AB") as stop:

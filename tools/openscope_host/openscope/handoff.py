@@ -51,7 +51,7 @@ def finish_capture(identity, timeout=12):
 
 def instrument(link, timeout=20):
     """Return an open link pinned to one USB serial, even across renumbering."""
-    p = stream.select(link.requested, link.identity)
+    p = stream.select(None if link.identity else link.requested, link.identity)
     link.identity = p.serial_number
     finish_capture(link.identity)
     link.open()

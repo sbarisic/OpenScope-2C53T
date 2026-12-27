@@ -35,7 +35,7 @@ or **STOP**. Next to it, the trigger source and edge in the source channel's
 colour: `1^` = CH1 rising, `2v` = CH2 falling.
 
 Between the trace and the softkeys, the **measurement strip** has one row per
-channel (`off` when the channel is off), refreshed about four times a second.
+channel (`off` when the channel is off). The dual-image guest updates levels and timing independently.
 Measure -> **Readout** picks what it shows:
 
 | Readout | Values |
@@ -43,13 +43,22 @@ Measure -> **Readout** picks what it shows:
 | **Basic** | Freq, Vpp, Vrms, Duty |
 | **Levels** | +Pk, -Pk (the peaks measured from the signal's mean), Vpp, Vrms |
 | **Timing** | Freq, Per (period), Rise, Fall (10-90 %) |
+| **DC Levels** (dual-image guest) | Max, Min, Avg, Vpp and total RMS |
 
 `--` means "no reading" (a flat signal, no full cycle, no timebase
 measurement). `clip` means the signal is outside the ADC's range: change V/div.
 A value in counts (`cnt`) or samples (`smp`) means the range or timebase has
-not been calibrated, so there is no volt or second to show. There is no
-absolute 0 V reference yet, so the strip has no Max/Min/Mean in volts.
-(Added 2026-12-16, softkey UI P2 slice 2.)
+not been calibrated, so there is no volt or second to show.
+
+On the **dual-image guest**, select **Measure → Readout → DC Levels** for
+absolute measurements. Use DC coupling and match the probe setting to the switch
+on the probe. `AC` or `no ref` means an absolute reading is unavailable.
+Peak pairs do not support Avg or RMS. The Trigger menu shows the threshold in
+volts when the source has a reference. A raw code is not a voltage.
+
+**Settings → Oscilloscope Settings → Vertical scale** starts at **Auto-fit**.
+Choose **Calibrated** to keep the selected volts per division while moving a
+trace. A missing reference prevents reliable placement of absolute zero.
 
 ### Softkeys
 
@@ -380,3 +389,24 @@ Shows device info, pool status, heap free, license. **MENU** or **OK** to go bac
 Note: When cursors are active in Oscilloscope mode, UP/DOWN moves the cursor
 and LEFT/RIGHT switches cursor selection (overrides V/div and timebase).
 ```
+
+## Dual-image guest additions
+
+The large meter reading, graph and statistics use the same filtered series.
+Continuity detection and the remote protocol still use the original inputs.
+
+- **Settings → Sound and Light** opens volume and eight individual effects.
+  Move with UP/DOWN, change with LEFT/RIGHT and press OK to preview a cue.
+  The default is 3/5 with all effects enabled. Volume zero mutes the effects.
+  Continuity has priority and remains independent.
+- **Settings → Probe Compensation** checks one 10× probe at a time. Turn GEN
+  off and disconnect other circuits. Connect the selected probe to GEN and its
+  ground clip to GEN ground. Choose CH1 or CH2, then press the physical OK
+  button to start. Adjust the probe trimmer toward a flat top and zero percent
+  error. The percentage describes pulse shape, not gain accuracy. Press OK to
+  stop or MENU to exit. Changing channels stops the signal. Start again with OK.
+  The tool stops after 60 seconds or on a capture fault. Verify GEN is off before
+  moving the probe. No calibration data is written.
+- **Settings → Firmware Update** shows USB progress. A PC can initiate a guarded
+  update without opening that page. Read the [layout requirements](design/main-backports.md#usb-debugging-and-updates)
+  before attempting an update.

@@ -14,6 +14,20 @@ python3 -m openscope shell usbstat      # run one ASCII debug-shell command
 python3 -m openscope screenshot s.png   # device framebuffer, CRC-checked
 ```
 
+### Dual-image guest
+
+Opening an instrument session, including `openscope info`, can **end an active
+recording**. The host asks a cooperating capture process running under the
+same user to stop, then checks the device mode over the binary protocol. From
+an idle or recoverable Streaming screen it requests a reset and follows the
+same USB serial number even if the port changes. Recording stays stopped.
+Use `openscope stream info` to inspect Streaming without requesting a return.
+Close unrelated serial clients first. Use `--port` to select among devices.
+
+USB programming has a separate [guarded installer](../../docs/design/main-backports.md#usb-debugging-and-updates).
+The read-only layout query is available through the host. Programming commands
+are excluded from the general command allowlist.
+
 Exit codes: 0 ok, 1 no device (one-line message, no traceback), 2 device refused or error.
 
 Waveforms are raw unsigned ADC counts. A frame carries the bench-measured sample rate and

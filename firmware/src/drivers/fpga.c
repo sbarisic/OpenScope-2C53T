@@ -4055,7 +4055,14 @@ uint8_t fpga_trigger_code_from_level(int level)
 uint16_t fpga_acq_rearm_wait_get(void)  { return acq_rearm_wait_ms; }
 bool fpga_acq_gate_get(void)          { return acq_gate_enable; }
 uint32_t fpga_acq_gate_skips(void)    { return acq_gate_skips; }
-void fpga_acq_rate_idx_set(uint8_t v) { acq_rate_idx = v; }
+void fpga_acq_rate_idx_set(uint8_t v)
+{
+    acq_rate_idx = v;
+#ifdef GUARDED_GUEST
+    /* A bench rate override can cross a calibration bank boundary. */
+    refresh_factory_zero();
+#endif
+}
 uint8_t fpga_acq_rate_idx_get(void)   { return acq_rate_idx; }
 
 /* See fpga.h. Push a timebase code to the hardware NOW and record it as the
@@ -5881,6 +5888,9 @@ void fpga_reconcile_timebase_after_arm(void)
         acq_rate_idx     = 0x08;
         fpga_tb_reconcile_action = 2u;
     }
+#ifdef GUARDED_GUEST
+    refresh_factory_zero();
+#endif
 }
 
 /* Trigger sibling of the reconcile above (EXP-41): the arm burst leaves reg

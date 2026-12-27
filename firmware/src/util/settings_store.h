@@ -16,7 +16,7 @@
  *   - every button press captures live state and compares it against the last
  *     saved image. Unchanged -> nothing pending, no flash access at all;
  *   - a change starts (or restarts) a settle window, currently 2 s. The write
- *     happens on the first press after the window expires, so a burst of
+ *     runs on an input-task poll after the window expires, so a burst of
  *     adjustments collapses into one record;
  *   - deliberate boundaries flush immediately, ignoring the window: switching
  *     device mode (MENU), and the power-off countdown just before PC9 drops.
@@ -29,10 +29,8 @@
  * short SPI reads to scan (~100 ms at the /16 prescaler), and that is not
  * something to do from the timer task.
  *
- * KNOWN GAP, stated rather than hidden: a change followed by no further button
- * press and no orderly power-off (battery pulled, the critical-battery
- * shutdown) is lost. The POWER hold and the idle auto power-off both flush. The
- * settings are only ever as durable as the last press or the last flush point.
+ * An abrupt power loss during the settle window may lose an edit.
+ * The POWER hold and the idle auto power-off both flush.
  */
 
 #ifndef SETTINGS_STORE_H

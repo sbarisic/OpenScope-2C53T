@@ -218,6 +218,16 @@ static void edge(scope_strip_cell_t *c, const char *label, bool ok, float smp,
 void scope_strip_cells(uint8_t preset, const scope_strip_input_t *in,
                        scope_strip_cell_t out[SCOPE_STRIP_CELLS])
 {
+#ifdef GUARDED_GUEST
+    /* Four-cell callers get the first four fields of the five-cell row.
+     * DC has its own peak and missing-reference rules. */
+    if (preset == SCOPE_STRIP_DC) {
+        scope_strip_cell_t dc[SCOPE_DC_CELLS];
+        scope_strip_dc_cells(in, dc);
+        memcpy(out, dc, sizeof(scope_strip_cell_t) * SCOPE_STRIP_CELLS);
+        return;
+    }
+#endif
     memset(out, 0, sizeof(scope_strip_cell_t) * SCOPE_STRIP_CELLS);
     if (in->peak) {
         static const char *const lbl[SCOPE_STRIP_PRESET_COUNT][SCOPE_STRIP_CELLS] = {
