@@ -20,6 +20,7 @@ static uint32_t settle;
 static siggen_config_t prior;
 
 bool probe_active(void) { return page!=CLOSED; }
+void probe_invalidate(void) { ++revision; }
 void probe_open(unsigned ch)
 {
     channel=ch;

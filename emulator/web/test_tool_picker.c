@@ -1,6 +1,8 @@
 /* Link the streaming input/menu objects with delayed stand-ins for the two
  * exclusive FPGA services. The ordinary web simulator has neither service. */
 #include "instrument_menu.h"
+#include "meter_interlock.h"
+#include "battery.h"
 #include "can_listen.h"
 #include "stream.h"
 #include "keys.h"
@@ -20,6 +22,13 @@ int sim_held(unsigned bits);
 volatile uint8_t cl_state, cl_error;
 static bool streaming, leaving, reject;
 static unsigned starts;
+/* Only the tool picker objects enable CH1_STREAM. The simulated meter
+ * has no live interlock request during navigation. */
+bool guard_active(void) { return false; }
+void guard_leave(void) {}
+void guard_cancel(bool open) { (void)open; }
+void guard_ok(uint32_t epoch) { (void)epoch; }
+guard_t guard_view(void) { return (guard_t){0}; }
 void cl_enter(void)
 {
     assert(!streaming && !cl_active());
@@ -122,6 +131,22 @@ int main(void)
 {
     sim_boot();
     sim_step(2500);
+    extern battery_runtime_t sim_runtime;
+    sim_runtime=(battery_runtime_t){.minutes=185,.state=RUN_ESTIMATE};
+    menu_tools(1);
+    sim_step(250);
+    tap(BTN_DOWN);
+    tap(BTN_OK);
+    assert(menu_current().child==IM_BATTERY);
+    save_panel("build/battery.ppm");
+    tap(BTN_RIGHT);
+    tap(BTN_DOWN);
+    assert(menu_current().child==IM_BATTERY);
+    save_panel("build/mark.ppm");
+    tap(BTN_MENU); tap(BTN_MENU); tap(BTN_MENU); tap(BTN_MENU);
+    assert(!menu_current().root);
+    sim_runtime=(battery_runtime_t){0};
+    puts("PASS simulated battery runtime screen, reset dialog and return");
     tap(BTN_MENU);
     save_panel("build/modes.ppm");
     tap(BTN_MENU);

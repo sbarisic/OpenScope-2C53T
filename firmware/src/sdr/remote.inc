@@ -93,6 +93,10 @@ static void service_remote(uint32_t now,uint16_t held_keys)
     __DMB();
     unsigned n=remote.value;
     radio_op op=remote.op;
+    if(shutdown.open && op!=R_STATUS && op!=R_SCREEN && op!=R_AUDIO) {
+        complete("Power dialog open");
+        return;
+    }
     remote.bytes=remote.first=remote.rate=0;
     remote.epoch=generation;
     remote.hz=center;

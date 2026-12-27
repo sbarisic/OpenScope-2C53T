@@ -24,6 +24,11 @@ INC   = -Ishim -I. -I$(B) -I$(FW)/include -I$(SRC) \
         $(addprefix -I$(SRC)/,ui drivers dsp tasks util decode modules fonts)
 CF    = -std=gnu11 -O2 -Wall -Wno-unused -include sim_text.h $(DEFS) $(INC)
 LIBS  = -lm
+ifeq ($(shell uname -s),Linux)
+# The native UI harness does not link the board-only generator drivers.
+CF += -ffunction-sections -fdata-sections
+LIBS += -Wl,--gc-sections
+endif
 
 WEB_O    = $(addprefix $(B)/web/,$(notdir $(FW_C:.c=.o) $(SIM_C:.c=.o)))
 NATIVE_O = $(addprefix $(B)/native/,$(notdir $(FW_C:.c=.o) $(SIM_C:.c=.o) shots.o))
@@ -34,8 +39,12 @@ all: $(addprefix $(B)/site/,sim.js index.html lang.js screens.json texts.json ve
      $(LANGS:../../translations/%=$(B)/site/lang/%)
 
 $(B)/main_ui.c: $(SRC)/main.c Makefile | $(B)/web $(B)/native
-	@grep -q '^int main(void)$$' $< || { echo "main() not found in $<"; exit 1; }
-	sed '/^int main(void)$$/,$$d' $< > $@
+	@grep -q '^int main(void)[[:space:]]*$$' $< || { echo "main() not found in $<"; exit 1; }
+	sed '/^int main(void)[[:space:]]*$$/,$$d' $< > $@
+
+$(B)/native/utah_teapot.o $(B)/web/utah_teapot.o: $(B)/teapot_packed.h
+$(B)/teapot_packed.h: $(SRC)/ui/teapot_mesh.inc ../../scripts/pack_teapot.py | $(B)/native
+	python3 ../../scripts/pack_teapot.py $< $@
 
 $(B)/web/%.o: %.c $(B)/main_ui.c Makefile
 	emcc -c $(CF) -MMD $< -o $@

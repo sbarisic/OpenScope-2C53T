@@ -28,6 +28,7 @@
 #include "meter_autoselect.h"
 #include "continuity_buzzer.h"
 #include "softkey.h"
+#include "meter_picker.h"
 #include "fuse_table.h"
 #include "fuse_model.h"
 #include "FreeRTOS.h"
@@ -1443,18 +1444,6 @@ void meter_picker_key(button_id_t button)
     picker_choice = (choice & PICK_VIEW) | (m + 1);
 }
 
-static const char *picker_name(unsigned m)
-{
-    /* Distinguish the A and mA inputs without relying on range limits. */
-    switch (m) {
-    case 2: return "DC Current (mA)";
-    case 3: return "DC Current (A)";
-    case 4: return "AC Current (mA)";
-    case 5: return "AC Current (A)";
-    default: return meter_submode_name((uint8_t)m);
-    }
-}
-
 static void picker_cell(bool view, unsigned m, bool selected, const theme_t *th)
 {
     const unsigned rows = picker_rows(view);
@@ -1463,13 +1452,10 @@ static void picker_cell(bool view, unsigned m, bool selected, const theme_t *th)
     const unsigned x = 6 + (m / rows) * (LCD_WIDTH / 2 - 2);
     const unsigned y = PICK_TOP + (m % rows) * step;
     const bool disabled = view && !view_allowed(m);
-    const char *label = view ? meter_view_names[meter_view_order[m]] : picker_name(m);
-    if (disabled) selected = false;
-    uint16_t bg = selected ? th->highlight : th->status_bar_bg;
-    uint16_t fg = selected ? th->background : th->text_primary;
-    lcd_fill_rect(x, y, 9, step - 3, bg);
-    draw_band_text(x + 9, y, w - 9, step - 3, disabled ? (meter_view_order[m]==METER_LAYOUT_FUSE?"Fuse (DC V only)":"Audio (V/Ohm)") : label,
-                   disabled ? th->text_secondary : fg, bg, &font_medium, FONT_ALIGN_LEFT);
+    const char *label = view ? meter_view_names[meter_view_order[m]] : NULL;
+    if (disabled)
+        label = meter_view_order[m] == METER_LAYOUT_FUSE ? "Fuse (DC V only)" : "Audio (V/Ohm)";
+    picker_tile(x, y, w, step - 3, m, label, selected && !disabled, disabled, th);
 }
 
 static void draw_meter_picker(uint8_t choice, const theme_t *th)
@@ -1485,7 +1471,7 @@ static void draw_meter_picker(uint8_t choice, const theme_t *th)
         char active[32];
         uint8_t layout = meter_layout;
         snprintf(active, sizeof active, "Active: %s", view ?
-                 meter_view_names[layout < METER_LAYOUT_COUNT ? layout : 0] : picker_name(mode));
+                 meter_view_names[layout < METER_LAYOUT_COUNT ? layout : 0] : picker_names[mode < METER_SUBMODE_COUNT ? mode : 0]);
 #ifdef CH1_STREAM
         if(!view) snprintf(active,sizeof active,"%s",guard_config_fault?"Settings fault":
                            guard_enabled?"Checks on (test)":"Checks off");

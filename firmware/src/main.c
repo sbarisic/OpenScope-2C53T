@@ -35,6 +35,7 @@ extern void system_clock_config(void);
 #include "scope_cal.h"
 #include "meter_log.h"
 #include "input_handler.h"
+#include "power_dialog.h"
 #include "instrument_menu.h"
 #ifdef AWG
 #include "probe_tool.h"
@@ -118,8 +119,8 @@ volatile float         fuse_scan_threshold_mv = 0.1f; /* Scan: DRAW at or above 
 
 /* Modal overlay lock. While true, the display task suppresses ALL rendering
  * (queue commands are drained and dropped, periodic repaints skipped) so an
- * overlay painted from another task — currently only the BTN_POWER shutdown
- * countdown in input_handler.c — stays on screen instead of being overdrawn
+ * overlay painted from another task such as the auto-off countdown
+ * stays on screen instead of being overdrawn
  * by the next scope frame. The overlay owner clears the flag and sends
  * DCMD_REDRAW_ALL to hand the screen back. */
 volatile bool          ui_modal_active = false;
@@ -156,6 +157,15 @@ static bool startup_record_valid(void)
 
 static audio_config_t saved_audio;
 static bool audio_written;
+static bool program_full(unsigned i,uint16_t mv)
+{
+    uint32_t addr=STARTUP_SETTINGS_ADDR+4*i;
+    uint32_t check=battery_commit(mv);
+    return flash_word_program(addr,BATTERY_V1)==FLASH_OPERATE_DONE &&
+           startup_page[i]==BATTERY_V1 &&
+           flash_word_program(addr+4,check)==FLASH_OPERATE_DONE &&
+           startup_page[i+1]==check;
+}
 #ifdef CH1_STREAM
 static bool saved_enabled;
 static guard_limits_t saved_limits={GI_DEFAULT,GI_DEFAULT};
@@ -233,8 +243,12 @@ static bool startup_mode_save(startup_mode_t mode)
     bool ok = used == 0 || flash_sector_erase(STARTUP_SETTINGS_ADDR) == FLASH_OPERATE_DONE;
     for (unsigned i = 0; ok && i < (quality ? 6u : 4u); ++i)
         ok = flash_word_program(STARTUP_SETTINGS_ADDR + 4u * i, words[i]) == FLASH_OPERATE_DONE;
-    if (ok && (audio_written || limits_changed() || memcmp(&audio_config,&saved_audio,sizeof saved_audio)))
-        ok=program_audio(6);
+    unsigned next=6;
+    if (ok && (audio_written || limits_changed() || memcmp(&audio_config,&saved_audio,sizeof saved_audio))) {
+        ok=program_audio(next);
+        next+=PREF_WORDS;
+    }
+    if (ok && battery_full_mv) ok=program_full(next,battery_full_mv);
     flash_bank2_lock();
     return ok && startup_record_valid() && startup_page[2] == (uint32_t)mode &&
            (quality ? profile_quality(startup_page) :
@@ -254,20 +268,55 @@ static void startup_mode_load(void)
 #endif
     if (startup_record_valid()) {
 #ifdef CH1_STREAM
-        if (!pref_decode(&guard_enabled,startup_page,STARTUP_PAGE_WORDS,&audio_config,&guard_limits))
+        if (!pref_decode_all(&guard_enabled,startup_page,STARTUP_PAGE_WORDS,&audio_config,&guard_limits,&battery_full_mv))
             guard_config_fault=guard_enabled=true;
         saved_enabled=guard_enabled;
         saved_limits=guard_limits;
 #else
-        (void)audio_scan(startup_page,STARTUP_PAGE_WORDS,&audio_config);
+        (void)pref_decode_all(NULL,startup_page,STARTUP_PAGE_WORDS,&audio_config,NULL,&battery_full_mv);
 #endif
         saved_audio=audio_config;
-        audio_written=startup_page[6]==AUDIO_V1;
+        /* BAT1 may precede the first audio record. */
+        audio_written=startup_page[6]!=UINT32_MAX;
         startup_mode = (startup_mode_t)startup_page[2];
 #ifdef DISPLAY_PIPELINE
         display_quality=profile_quality(startup_page);
 #endif
     }
+#endif
+}
+
+bool battery_save_full(uint16_t mv)
+{
+#ifdef STARTUP_SETTINGS_ADDR
+    if (mv && !battery_full_valid(mv)) return false;
+    vTaskSuspendAll();
+    uint16_t prior=battery_full_mv;
+    bool ok=prior==mv;
+    if (!ok) {
+        unsigned i=audio_scan(startup_page,STARTUP_PAGE_WORDS,NULL);
+        /* Leave space for the interlock's mandatory Off append. */
+        unsigned reserve=0;
+#ifdef CH1_STREAM
+        if (saved_enabled || guard_enabled) reserve=PREF_WORDS;
+#endif
+        if (i && startup_record_valid() && profile_writable(startup_page,6) &&
+            i+2+reserve<=STARTUP_PAGE_WORDS) {
+            flash_bank2_unlock();
+            ok=program_full(i,mv);
+            flash_bank2_lock();
+        } else if (!reserve) {
+            /* The existing compactor rejects unknown or torn records. */
+            battery_full_mv=mv;
+            ok=startup_mode_save(startup_mode);
+        }
+        battery_full_mv=ok ? mv : prior;
+    }
+    (void)xTaskResumeAll();
+    return ok;
+#else
+    (void)mv;
+    return false;
 #endif
 }
 
@@ -861,6 +910,52 @@ static void vDisplayTask(void *pvParameters)
         snapshot_ready=false;
         taskEXIT_CRITICAL();
 #endif
+#endif
+        /* POWER is drawn by the display owner so it can be cancelled
+         * without losing the underlying menu, edits or acquisition state. */
+        static unsigned shown_power;
+        unsigned power_view=input_power_view();
+        if (power_view && !ui_modal_active) {
+#ifdef DISPLAY_PIPELINE
+            (void)display_due();
+            if (ui_modal_active) continue;
+#endif
+            if (!shown_power) {
+                menu_uncover();
+#ifdef BATTERY_PROFILES
+                if (!bp_duty) {
+                    lcd_set_brightness(10);
+                    bp_duty=10;
+                }
+#endif
+            }
+            if (power_view!=shown_power) power_dialog_draw(power_view,shown_power);
+            shown_power=power_view;
+            health_checkin(health_slot_display);
+            if (battery_shutdown_due()) draw_status_bar();
+#ifdef DISPLAY_PIPELINE
+            if (current_mode==MODE_MULTIMETER) (void)meter_observe();
+            display_tick_end();
+#endif
+            (void)xQueueReceive(xDisplayQueue,&cmd,pdMS_TO_TICKS(40));
+            continue;
+        }
+        if (shown_power) {
+            shown_power=0;
+#ifdef BATTERY_PROFILES
+            bp_touch();
+#endif
+#ifdef AWG
+            if (probe_active()) probe_invalidate();
+#endif
+#ifdef DISPLAY_PIPELINE
+            display_repaint=true;
+#else
+            uint8_t redraw=DCMD_REDRAW_ALL;
+            xQueueSend(xDisplayQueue,&redraw,0);
+#endif
+        }
+#ifdef DISPLAY_PIPELINE
         /* Preserve the legacy 50 ms animation time base even if the
          * display task wakes for a command or a calibration sample. */
 #ifdef BATTERY_PROFILES
@@ -1024,8 +1119,8 @@ static void vDisplayTask(void *pvParameters)
             case DCMD_REDRAW_ALL:
                 /* NEVER GATED, deliberately. This is the hard invalidate,
                  * and some of its senders have already scribbled on the
-                 * LCD from outside this task — BTN_POWER paints its
-                 * "Hold to power off" overlay inline (input_handler.c) and
+                 * LCD from outside this task — the auto-off warning
+                 * is painted inline (input_handler.c) and
                  * relies on REDRAW_ALL to erase it on release. An epoch
                  * comparison cannot see that, so gating here would strand
                  * the overlay on screen. Screens that want cheap,
@@ -1553,7 +1648,7 @@ bool ui_request_redraw_all(void)
 static void update_status(unsigned periods)
 {
     uptime_seconds+=periods;
-    battery_update();
+    battery_update(periods);
     static bool warned;
     if (battery_is_critical() && !battery_is_charging()) {
         if (!warned) audio_cue(FX_BATTERY);

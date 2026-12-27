@@ -15,6 +15,7 @@
 #include "../ui/scope_mask.h"
 #include "meter_log.h"
 #include "input_handler.h"
+#include "power_prompt.h"
 #ifdef AWG
 #include "awg_ui.h"
 #include "probe_tool.h"
@@ -135,6 +136,11 @@ void input_handle_settings_ok(void)
             settings_depth = 1;
             settings_sub_selected = 0;
             break;
+#ifdef CH1_STREAM
+        case SET_CHARGED:
+            menu_reset_charged();
+            break;
+#endif
         case SET_INTERLOCK:
 #ifdef CH1_STREAM
             settings_depth=INTERLOCK_MENU;
@@ -577,6 +583,7 @@ static void input_power_off(void)
 {
 #ifdef AWG
     if (probe_active()) (void)probe_close();
+    aw_leave(false);
 #endif
     const theme_t *th = theme_get();
     const uint16_t bg = th->status_bar_bg;
@@ -604,8 +611,7 @@ static void input_power_off(void)
 /* ═══════════════════════════════════════════════════════════════════
  * Auto power-off (util/auto_off.h)
  *
- * The countdown overlay is drawn from this task under ui_modal_active, the
- * same way as the POWER hold countdown below, so the display task cannot
+ * The automatic countdown is drawn under ui_modal_active so the display task cannot
  * paint over it. It is repainted whole once a second, which also heals a
  * frame that slipped past the modal claim.
  * ═══════════════════════════════════════════════════════════════════ */
@@ -875,7 +881,7 @@ static void check_tool_exit(QueueHandle_t dq)
 }
 #endif
 
-static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool recovery)
+static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 {
     scope_state_t *ss = scope_state_get();
     uint8_t cmd = DCMD_REDRAW_ALL;
@@ -885,26 +891,26 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
     if (display_pattern) {
         display_pattern=false;
         display_repaint=true;
-        if (button!=BTN_POWER) return DCMD_REDRAW_ALL;
+        return DCMD_REDRAW_ALL;
     }
 #endif
 
 #ifdef CH1_STREAM
 #ifdef CAN_LISTEN
-    if (cl_active() && button!=BTN_POWER) {
+    if (cl_active()) {
         cl_key(button);
         send_cmd(dq,DCMD_DRAW_SETTINGS);
         return DCMD_DRAW_SETTINGS;
     }
 #endif
-    if (stream_active() && button!=BTN_POWER) {
+    if (stream_active()) {
         if (button==BTN_OK) {
             stream_exit();
         }
         return DCMD_REDRAW_ALL;
     }
 #endif
-    if (settings_app_active() && button != BTN_POWER) {
+    if (settings_app_active()) {
         settings_app_key(button);
         cmd = button == BTN_MENU ? DCMD_REDRAW_ALL : DCMD_DRAW_SETTINGS;
         send_cmd(dq, cmd);
@@ -913,21 +919,16 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
     bool was_open=menu_current().root!=0;
 #ifdef AWG
     if (probe_active()) {
-        if (button!=BTN_POWER) {
-            probe_key(button);
-            send_cmd(dq,DCMD_REDRAW_ALL);
-            return DCMD_REDRAW_ALL;
-        }
-        (void)probe_close();
+        probe_key(button);
+        send_cmd(dq,DCMD_REDRAW_ALL);
+        return DCMD_REDRAW_ALL;
     }
-    if (button==BTN_POWER) aw_leave(false);
     if (!was_open && current_mode==MODE_SIGNAL_GEN && aw_key(button)) {
         send_cmd(dq,DCMD_DRAW_SIGGEN);
         return DCMD_DRAW_SIGGEN;
     }
 #endif
-    if (button==BTN_POWER) menu_cancel();
-    else if (menu_key(button)) {
+    if (menu_key(button)) {
         bool open=menu_current().root!=0;
         if (current_mode==MODE_OSCILLOSCOPE)
             scope_bars_after_key(was_open,open,settings_now_ms());
@@ -945,7 +946,7 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
         return DCMD_DRAW_SETTINGS;
     }
 #ifdef CH1_STREAM
-    if (current_mode==MODE_MULTIMETER && guard_active() && button!=BTN_POWER) {
+    if (current_mode==MODE_MULTIMETER && guard_active()) {
         /* Synthetic taps reach this dispatcher too. OK is consumed only
          * at the physical edge below. MENU always cancels the request. */
         if (button==BTN_MENU || button==BTN_MOVE) guard_cancel(button==BTN_MOVE);
@@ -965,7 +966,7 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
     /* Meter softkeys and the two pickers own their input. */
     if (current_mode == MODE_MULTIMETER) {
         int8_t sk = softkey_slot_for_button(button);
-        bool picking = meter_picker_active() && button != BTN_POWER;
+        bool picking = meter_picker_active();
         if (picking || sk >= 0) {
             if (picking) meter_picker_key(button);
             else (void)meter_softkey_press(sk);
@@ -1517,70 +1518,6 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq, bool re
         }
         break;
 
-    /* -- Power ---------------------------------------------------- */
-
-    case BTN_POWER:
-        {
-            const theme_t *th = theme_get();
-            uint16_t bg = th->status_bar_bg;
-
-            /* MENU + POWER → clean handoff to the factory IAP bootloader.
-             * The FNIRSI bootloader at 0x08000000 checks the MENU key at
-             * reset; the user is holding it, so a plain reset (NOT the DFU
-             * magic-word path — that was for our retired HID bootloader)
-             * lands in stock upgrade mode. Replaces the old behavior where
-             * POWER alone hit the shutdown countdown and MENU+POWER froze.
-             * The bootloader draws its own "firmware upgrade" screen, so no
-             * delay/message here — reset immediately while MENU is still down. */
-            if (recovery && button_scan_power_pair()) {
-                /* Reboot boundary — same reasoning as the DFU entry above. */
-                (void)settings_store_flush(settings_now_ms());
-                if (!button_scan_power_pair()) break;
-                audio_shutdown(false);
-                __DSB();
-                NVIC_SystemReset();
-                while (1) { }
-            }
-
-            /* Claim the screen. The display task keeps repainting live modes
-             * every 50 ms tick, so an overlay drawn inline from this task was
-             * overdrawn within one frame in scope mode ("flashing countdown",
-             * 2026-08-20). ui_modal_active makes the display task drop all
-             * rendering; the short delay lets a frame already in flight
-             * finish before we paint over it. */
-            claim_overlay();
-            vTaskDelay(pdMS_TO_TICKS(120));
-
-            /* Countdown 3..2..1 while POWER button held. The full overlay is
-             * repainted each second (cheap: one rect + two strings) so even a
-             * frame that slipped past the modal claim heals within 1 s. */
-            for (int countdown = 3; countdown > 0; countdown--) {
-                char digit[2] = { '0' + countdown, '\0' };
-                lcd_fill_rect(60, 80, 200, 80, bg);
-                font_draw_string_center(160, 88, "Hold to power off",
-                                        th->warning, bg, &font_medium);
-                font_draw_string_center(160, 115, digit,
-                                        th->text_primary, bg, &font_large);
-
-                /* Wait 1 second, polling button every 50ms */
-                for (int i = 0; i < 20; i++) {
-                    vTaskDelay(pdMS_TO_TICKS(50));
-                    /* PC8 active LOW — if released, cancel */
-                    if (GPIOC->idt & (1U << 8)) {
-                        /* Button released — cancel, hand the screen back */
-                        ui_modal_active = false;
-                        send_cmd(dq, DCMD_REDRAW_ALL);
-                        goto power_done;
-                    }
-                }
-            }
-
-            /* Still held after 3 seconds — power off */
-            input_power_off();
-        }
-        power_done:
-        break;
-
     default:
         break;
     }
@@ -1716,23 +1653,32 @@ static void update_guide(QueueHandle_t dq)
     }
 }
 
-uint32_t input_key_wait(uint32_t now) { return keys_wait(&keys, now); }
+static power_prompt_t shutdown;
+static volatile uint8_t power_view;
+unsigned input_power_view(void) { return power_view; }
+
+uint32_t input_key_wait(uint32_t now)
+{
+    return shutdown.holding ? 20u : keys_wait(&keys, now);
+}
 
 void input_key_resync(uint16_t held, QueueHandle_t dq)
 {
+    shutdown=(power_prompt_t){0};
+    power_view=0;
     keys_cancel(&keys, held);
     update_guide(dq);
 }
 
-static void accepted_key(button_id_t b,QueueHandle_t dq,bool recovery,bool repeat)
+static void accepted_key(button_id_t b,QueueHandle_t dq,bool repeat)
 {
     unsigned before=meter_submode;
     bool held=meter_hold_is_on();
     bool preview=current_mode==MODE_SETTINGS &&
         (settings_depth==SOUND_PREVIEW ||
          (settings_depth==SOUND_MENU && settings_sub_selected<3 && b==BTN_OK));
-    uint8_t cmd=input_handle_button(b,dq,recovery);
-    if (preview || repeat || b==BTN_POWER || !cmd) return;
+    uint8_t cmd=input_handle_button(b,dq);
+    if (preview || repeat || !cmd) return;
     if (current_mode==MODE_MULTIMETER && before!=meter_submode) audio_cue(FX_FUNCTION);
     else if (current_mode==MODE_MULTIMETER && held!=meter_hold_is_on())
         audio_cue(held?FX_LIVE:FX_HOLD);
@@ -1742,7 +1688,7 @@ static void accepted_key(button_id_t b,QueueHandle_t dq,bool recovery,bool repea
 #ifdef METER_LOG
 void input_meter_remote(QueueHandle_t dq, bool local)
 {
-    bool blocked=local || keys.held || meter_picker_active() || monitor_editing() ||
+    bool blocked=shutdown.open || local || keys.held || meter_picker_active() || monitor_editing() ||
                  settings_app_active() || stream_active();
 #ifdef CAN_LISTEN
     blocked=blocked || cl_active();
@@ -1766,8 +1712,29 @@ void input_meter_remote(QueueHandle_t dq, bool local)
 }
 #endif
 
+/* Own every edge until dismissal, including the release that opened the
+ * dialog. Do not disturb menus, probe compensation or a live generator on
+ * Cancel. Only the existing orderly shutdown path tears down hardware. */
+static void power_input(const key_event_t *e, uint32_t now, QueueHandle_t dq)
+{
+    if (e && !e->tap) keys_cancel(&keys,e->held);
+    if (e) (void)input_auto_off_activity(dq);
+    if (power_prompt_step(&shutdown,e,now,!e && power_button_held()))
+        input_power_off();
+    unsigned view=power_prompt_view(&shutdown,now);
+    if (view!=power_view) {
+        power_view=view;
+        send_cmd(dq,view ? DCMD_MENU_CHANGED : DCMD_REDRAW_ALL);
+    }
+    update_guide(dq);
+}
+
 void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
 {
+    if (shutdown.open) {
+        power_input(e,now,dq);
+        return;
+    }
 #ifdef CH1_STREAM
 #if defined(RESIDENT) && !defined(SDR_GUEST)
     if (gen_fsk_active() && e && (e->tap || e->held)) {
@@ -1800,8 +1767,10 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
 #ifdef CH1_STREAM
         if(current_mode==MODE_SETTINGS && settings_depth==INTERLOCK_MENU) return;
 #endif
-        if (!input_auto_off_activity(dq))
-            accepted_key((button_id_t)e->tap, dq, false,false);
+        if (!input_auto_off_activity(dq)) {
+            if (e->tap==BTN_POWER) power_input(e,now,dq);
+            else accepted_key((button_id_t)e->tap, dq, false);
+        }
         if (key_policy().context != policy.context) input_key_resync(keys.held, dq);
         return;
     }
@@ -1812,6 +1781,20 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
                                 e ? e->blocked : 0, e ? e->ms : now, !e);
     if ((a.press || a.chord || (e && e->held)) && input_auto_off_activity(dq)) {
         input_key_resync(keys.held, dq);
+        return;
+    }
+    if (a.press & KEY(BTN_POWER)) {
+        /* Factory IAP samples MENU at reset. Preserve the dedicated chord
+         * and recheck both physical switches after flushing settings. */
+        if (a.recovery && button_scan_power_pair()) {
+            (void)settings_store_flush(settings_now_ms());
+            if (!button_scan_power_pair()) return;
+            audio_shutdown(false);
+            __DSB();
+            NVIC_SystemReset();
+        } else if (e && !e->blocked && e->held==KEY(BTN_POWER)) {
+            power_input(e,now,dq);
+        }
         return;
     }
 #ifdef CH1_STREAM
@@ -1856,7 +1839,7 @@ void input_keys(const key_event_t *e, uint32_t now, QueueHandle_t dq)
     }
     for (unsigned i = 1; i <= BTN_POWER; ++i) {
         if (a.chord & KEY(i)) shortcut((button_id_t)i, &a, dq);
-        else if (a.press & KEY(i)) accepted_key((button_id_t)i, dq, a.recovery,a.repeated & KEY(i));
+        else if (a.press & KEY(i)) accepted_key((button_id_t)i, dq, a.repeated & KEY(i));
         else continue;
         if (key_policy().context != policy.context) {
             input_key_resync(keys.held, dq);

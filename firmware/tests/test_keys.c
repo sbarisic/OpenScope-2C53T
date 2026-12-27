@@ -1,4 +1,5 @@
 #include "keys.h"
+#include "power_prompt.h"
 #include "pulse_flight.h"
 #include "utah_teapot.h"
 #include "scope_vertical.h"
@@ -184,8 +185,63 @@ static void menu_gestures(void)
     assert(keys_step(&s,p,menu,0,250,true).long_menu);
 }
 
+static bool edge_at(power_prompt_t *p, uint32_t when, uint16_t held)
+{
+    key_event_t e={.ms=when,.held=held};
+    return power_prompt_step(p,&e,when,false);
+}
+
+static void power_gestures(void)
+{
+    power_prompt_t p={0};
+    const uint16_t power=KEY(BTN_POWER),ok=KEY(BTN_OK),right=KEY(BTN_RIGHT);
+    for (unsigned ms=0;ms<=4000;++ms) {
+        p=(power_prompt_t){0};
+        uint32_t start=UINT32_MAX-2000;
+        assert(!edge_at(&p,start,power));
+        assert(power_prompt_view(&p,start+ms)==3+ms/40);
+        assert(power_prompt_step(&p,NULL,start+ms,true)==(ms==4000));
+        assert(edge_at(&p,start+ms,0)==(ms==4000));
+        if (ms<4000) {
+            assert(power_prompt_view(&p,start+ms)==1);
+            assert(!power_prompt_step(&p,NULL,start+5000,true));
+            assert(!edge_at(&p,start+5010,ok) && !p.open);
+        }
+    }
+    p=(power_prompt_t){0};
+    assert(!edge_at(&p,30,power));
+    assert(!edge_at(&p,100,0));
+    assert(!edge_at(&p,150,right) && power_prompt_view(&p,150)==2);
+    assert(!edge_at(&p,160,right|ok));
+    assert(!edge_at(&p,170,ok));
+    assert(!edge_at(&p,180,0));
+    assert(!edge_at(&p,200,KEY(BTN_LEFT)) && !p.confirm);
+    assert(!edge_at(&p,210,0));
+    assert(!edge_at(&p,220,KEY(BTN_DOWN)) && p.confirm);
+    assert(!edge_at(&p,230,0));
+    assert(!power_prompt_step(&p,&(key_event_t){.tap=BTN_OK},245,false));
+    assert(edge_at(&p,250,ok));
+
+    p=(power_prompt_t){0};
+    assert(!edge_at(&p,0,power));
+    assert(!edge_at(&p,3000,0));
+    assert(!edge_at(&p,3100,power));
+    assert(!power_prompt_step(&p,NULL,4000,true));
+    assert(!power_prompt_step(&p,NULL,7100,false));
+    assert(!edge_at(&p,7101,power|right));
+    assert(!power_prompt_step(&p,NULL,8100,true));
+    assert(!edge_at(&p,8200,0));
+    assert(!edge_at(&p,8300,KEY(BTN_MENU)) && !p.open);
+    assert(!power_prompt_step(&p,&(key_event_t){.tap=BTN_POWER},9000,false));
+    assert(p.open && !p.holding && !p.confirm);
+    assert(!power_prompt_step(&p,NULL,13000,true));
+    assert(!power_prompt_step(&p,NULL,39000,false) && !p.open);
+    puts("Power dialog, cancellation, confirmation, 4 s hold and tick wrap passed");
+}
+
 int main(void)
 {
+    power_gestures();
     matrix();
     gestures();
     menu_gestures();

@@ -6723,13 +6723,32 @@ static void cmd_meter_wave_args(const char *args)
     usb_send_str("Usage: meter wave [reset|sampler|path|selector|preacq]\r\n");
 }
 
+#ifdef BATTERY_RESEARCH
+static void cmd_battery_history(void)
+{
+    battery_minute_t p;
+    usb_send_str("end_tick16,profile,new_run,mean_mV\r\n");
+    unsigned i=0;
+    for (;battery_minute(i,&p);++i)
+        usb_debug_printf("%u,%u,%u,%u\r\n",p.tick,p.profile,p.start,p.mv);
+    usb_debug_printf("minutes=%u\r\n",i);
+}
+#endif
+
 static void cmd_battery(void)
 {
     battery_info_t b = battery_info();
     usb_debug_printf("tick=%lu raw=%u n=%u spread_mV=%u mV=%u pct=%u usb=%u PC7=%u PC14=%u state=%u low=%u\r\n",
                      (unsigned long)b.tick, b.raw, b.valid, b.spread, b.mv, b.pct,
                      b.usb, b.pins & 1, b.pins >> 1, b.state, b.low);
-    usb_debug_printf("ref=%u supply_mV=%u sample_mV=%u\r\n",b.ref,b.supply,b.sample);
+    usb_debug_printf("ref=%u supply_mV=%u sample_mV=%u full_mV=%u\r\n",b.ref,b.supply,b.sample,battery_full_mv);
+#if defined(CH1_STREAM) && !defined(SDR_GUEST)
+    battery_runtime_t rtime=battery_runtime();
+    usb_debug_printf("runtime_min=%u last_runtime_min=%u trend_samples=%u\r\n",
+                     rtime.minutes,rtime.last_minutes,rtime.samples);
+    usb_debug_printf("last_estimated_mA=%u last_usable_mAh=%u\r\n",
+                     rtime.estimated_ma,rtime.usable_mah);
+#endif
 #ifdef BATTERY_PROFILES
     usb_debug_printf("profile=%u duty=%u parked=%u faults=%lu sleeps=%lu gen=%lu busy=%u\r\n",
                      bp_active,bp_duty,bp_parked,(unsigned long)bp_faults,(unsigned long)bp_sleeps,
@@ -8884,6 +8903,10 @@ static const shell_cmd_t shell_cmds[] = {
           "version                         Firmware info\r\n"),
     CMD_V("status", cmd_status, SC_EXACT,
           "status                          FPGA & system status\r\n"),
+#ifdef BATTERY_RESEARCH
+    CMD_V("battery history", cmd_battery_history, SC_EXACT,
+          "battery history                 Last 60 battery minutes (RAM CSV)\r\n"),
+#endif
     CMD_V("battery", cmd_battery, SC_EXACT,
           "battery                         Battery ADC and charger diagnostics\r\n"),
     CMD_V("usbstat", cmd_usbstat, SC_EXACT,
@@ -9408,7 +9431,7 @@ static const char s_fw_version[] = "OpenScope " __DATE__ " " __TIME__;
 static void remote_status(esp_status_snapshot_t *st)
 {
     st->current_mode = (uint8_t)current_mode;
-    st->battery_pct  = battery_percent();
+    st->battery_pct  = battery_fill(battery_percent()); /* ESP wire format is 0..100. */
     st->battery_mv   = battery_read_mv();
     st->flags = (uint8_t)((battery_is_charging() ? ESP_STATUS_FLAG_CHARGING : 0) |
                           (fpga_data_ready()     ? ESP_STATUS_FLAG_CAPTURE_READY : 0) |

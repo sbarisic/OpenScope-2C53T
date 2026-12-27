@@ -1,6 +1,7 @@
 #pragma once
 #include "audio_service.h"
 #include "meter_interlock.h"
+#include "battery.h"
 #include <string.h>
 #include <math.h>
 
@@ -53,10 +54,25 @@ static inline uint32_t guard_v2_check(uint32_t value)
     for(unsigned j=0;j<32;j++) crc=(crc>>1)^(0xedb88320u & (0u-(crc&1)));
     return crc&0x7fffffffu;
 }
-static inline unsigned pref_decode(bool *enabled,const volatile uint32_t *p,unsigned words,audio_config_t *out,guard_limits_t *limits)
+/* BAT1 uses a separate append so marking full cannot change the interlock
+ * or audio. A zero value explicitly restores the stock bands. */
+#define BATTERY_V1 0x31544142u
+static inline uint32_t battery_commit(uint16_t mv)
+{
+    return mv | ((uint32_t)(uint16_t)~mv << 16);
+}
+static inline unsigned pref_decode_all(bool *enabled,const volatile uint32_t *p,unsigned words,
+                                       audio_config_t *out,guard_limits_t *limits,uint16_t *full)
 {
     unsigned i=6;
     while (i<words && p[i]!=UINT32_MAX) {
+        if (p[i]==BATTERY_V1 && i+2<=words) {
+            uint16_t mv=(uint16_t)p[i+1];
+            if (p[i+1]!=battery_commit(mv) || (mv && !battery_full_valid(mv))) return 0;
+            if (full) *full=mv;
+            i+=2;
+            continue;
+        }
         if ((p[i]==GUARD_V1 || p[i]==GUARD_V2) && i+3<=words) {
             uint32_t w=p[i+1];
             bool v2=p[i]==GUARD_V2;
@@ -81,6 +97,10 @@ static inline unsigned pref_decode(bool *enabled,const volatile uint32_t *p,unsi
     }
     for (unsigned j=i;j<words;j++) if (p[j]!=UINT32_MAX) return 0;
     return i;
+}
+static inline unsigned pref_decode(bool *enabled,const volatile uint32_t *p,unsigned words,audio_config_t *out,guard_limits_t *limits)
+{
+    return pref_decode_all(enabled,p,words,out,limits,NULL);
 }
 static inline unsigned pref_scan(const volatile uint32_t *p,unsigned words,audio_config_t *out,guard_limits_t *limits)
 {

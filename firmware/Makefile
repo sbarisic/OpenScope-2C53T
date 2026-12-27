@@ -972,6 +972,9 @@ test-keys: $(BUILD_DIR)/teapot_packed.h | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD_DIR) -Isrc/tasks -Isrc/ui -Isrc/dsp tests/test_keys.c \
 	    src/tasks/keys.c src/ui/theme.c src/ui/pulse_flight.c src/ui/utah_teapot.c src/dsp/shared_mem.c -lm -o $(BUILD_DIR)/test_keys
 	$(BUILD_DIR)/test_keys
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -DEMULATOR_BUILD -Isrc/drivers -Isrc/ui -Isrc/fonts -Isrc/dsp \
+	    tests/test_ui_buttons.c src/ui/theme.c src/fonts/font.c src/fonts/font_small.c src/fonts/font_medium.c -o $(BUILD_DIR)/test_ui_buttons
+	$(BUILD_DIR)/test_ui_buttons
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD_DIR) -Isrc/ui tests/test_teapot.c src/ui/theme.c -lm -o $(BUILD_DIR)/test_teapot
 	$(BUILD_DIR)/test_teapot
 

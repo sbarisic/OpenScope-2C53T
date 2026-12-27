@@ -17,6 +17,7 @@
 #include <string.h>
 
 #ifdef CH1_STREAM
+#include "battery_mark.h"
 unsigned scope_trigger_value(char *out, unsigned n)
 {
     const uint8_t src = fpga_acq_trig_source_get();
@@ -42,6 +43,14 @@ static void publish(menu_state_t s)
     published=((snapshot_t){.path=s}).word;
 }
 void menu_cancel(void) { publish((menu_state_t){0}); }
+
+#ifdef CH1_STREAM
+void menu_reset_charged(void)
+{
+    ui_popup_overlay_cancel();
+    publish((menu_state_t){IM_MODES,IM_BATTERY,DEST_SETTINGS,BM_CANCEL});
+}
+#endif
 
 typedef struct {
     const char *title;
@@ -199,6 +208,21 @@ bool menu_key(button_id_t k)
 #ifdef BATTERY_PROFILES
         bp_touch();
         if (!bp_duty) return true; /* First tap wakes without changing anything. */
+#endif
+#ifdef CH1_STREAM
+        if (s.sub>BM_DIAG) {
+            s.sub=battery_mark_key(s.sub,k);
+            if (s.sub==BM_DIAG && s.row==DEST_SETTINGS) menu_cancel();
+            else publish(s);
+            return true;
+        }
+        if (k==BTN_RIGHT) {
+            s.sub=BM_CANCEL;
+            publish(s);
+            return true;
+        }
+#endif
+#ifdef BATTERY_PROFILES
         if (k==BTN_SELECT) {
             bp_choice=bp_target((bp_choice+1u)%BP_COUNT,bp_busy());
             return true;
@@ -325,7 +349,7 @@ static void battery_plot(const theme_t *t, battery_info_t b)
         if (v>hi) hi=v;
     }
     char label[32];
-    if (hi) snprintf(label,sizeof(label),"%u - %u mV",lo,hi);
+    if (hi) snprintf(label,sizeof(label),"60 s   %u - %u mV",lo,hi);
     else snprintf(label,sizeof(label),"No samples");
     font_draw_string_box(141,126,169,label,t->text_primary,t->background,
                          &font_small,FONT_ALIGN_RIGHT);
@@ -375,9 +399,10 @@ static void battery_draw(bool fresh)
         lcd_fill_rect(10,47,83,34,t->text_secondary);
         lcd_fill_rect(93,56,4,16,t->text_secondary);
         lcd_fill_rect(12,49,79,30,bg);
-        font_draw_string(10,126,"History  /  60 s",t->text_secondary,bg,&font_small);
         lcd_fill_rect(0,209,320,31,panel);
-#ifdef BATTERY_PROFILES
+#if defined(BATTERY_PROFILES) && defined(CH1_STREAM)
+        font_draw_string(6,218,"MENU Back  SELECT Power  > Reset",t->text_primary,panel,&font_small);
+#elif defined(BATTERY_PROFILES)
         font_draw_string(8,218,"MENU Back   SELECT Profile",t->text_primary,panel,&font_small);
 #else
         font_draw_string(10,218,"MENU  Back",t->text_primary,panel,&font_small);
@@ -389,7 +414,7 @@ static void battery_draw(bool fresh)
     if (b.mv) snprintf(str,sizeof(str),"%u%%",b.pct);
     else snprintf(str,sizeof(str),"--");
     font_draw_string_box(13,51,77,str,b.mv?color:t->text_secondary,bg,&font_medium,FONT_ALIGN_CENTER);
-    unsigned w=b.pct*75/100;
+    unsigned w=battery_fill(b.pct)*75/100;
     if (w) lcd_fill_rect(14,72,w,5,color);
     if (w<75) lcd_fill_rect(14+w,72,75-w,5,panel);
     if (b.mv) snprintf(str,sizeof(str),"%u.%03u V",b.mv/1000,b.mv%1000);
@@ -414,6 +439,18 @@ static void battery_draw(bool fresh)
     font_draw_string_box(218,25,92,"Estimate",t->text_secondary,bg,&font_small,FONT_ALIGN_RIGHT);
     font_draw_string_box(130,218,180,b.usb?"USB host connected":"No USB host",
                          b.usb?t->success:t->text_secondary,panel,&font_small,FONT_ALIGN_RIGHT);
+#endif
+#ifdef CH1_STREAM
+    battery_runtime_t run=battery_runtime();
+    if (run.state==RUN_ESTIMATE)
+        snprintf(str,sizeof str,"Run ~%uh %02um",run.minutes/60,run.minutes%60);
+    else if (run.state==RUN_LEARNING)
+        snprintf(str,sizeof str,"Run  %u/10 min",run.samples/2);
+    else snprintf(str,sizeof str,"%s",run.state==RUN_UNSTEADY?"Run  Unsteady":"Run  --");
+    font_draw_string_box(10,126,131,str,run.minutes?t->highlight:t->text_secondary,
+                         bg,&font_small,FONT_ALIGN_LEFT);
+#else
+    font_draw_string(10,126,"History",t->text_secondary,bg,&font_small);
 #endif
     battery_plot(t,b);
     lcd_protect(0,18,320,222);
@@ -467,7 +504,12 @@ bool menu_draw(void)
     bool fresh=m.root!=drawn.root || m.child!=drawn.child ||
                theme_id!=theme_get_id() || mask!=mask_state;
     if (m.child==IM_BATTERY) {
+#ifdef CH1_STREAM
+        if (m.sub>BM_DIAG) battery_mark_draw(m.sub,drawn.sub,fresh);
+        else battery_draw(fresh || drawn.sub!=m.sub);
+#else
         battery_draw(fresh);
+#endif
         drawn=m;
         mask_state=mask;
         theme_id=theme_get_id();

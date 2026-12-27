@@ -24,6 +24,8 @@
 #include "usb_debug.h"
 #include "buzzer_pwm.h"
 #include "power.h"
+#include "power_prompt.h"
+#include "power_dialog.h"
 #include "arm_math.h"
 #include <stdio.h>
 #include <string.h>
@@ -50,7 +52,8 @@ static const unsigned fm_steps[]={100,50,10};
 static unsigned audio_head,audio_tail,audio_run;
 static unsigned cursor=162000,zoom,scan_left,scan_right,center;
 static bool snap=true,done,from_scan,redraw,clipped;
-static unsigned expect,loss,generation,fft_count,divider,hold_start;
+static unsigned expect,loss,generation,fft_count,divider;
+static power_prompt_t shutdown;
 static uint32_t last_draw,confirm_ms;
 static als_status saved;
 static hga_result hungary;
@@ -713,6 +716,7 @@ static void display(void *unused)
     if(rs_request()==RS_TRIAL) view(CLOCK);
 #endif
     uint16_t held=0;
+    unsigned painted_power=0;
     uint32_t due=0,usb_tick=0;
     redraw=true;
     for(;;) {
@@ -724,12 +728,16 @@ static void display(void *unused)
             if(failed || now>1800) rs_reset(RS_NORMAL);
         }
 #endif
-        if(button_scan_recover(&held)) {view(HOME);hold_start=0;}
+        if(button_scan_recover(&held)) {view(HOME);shutdown=(power_prompt_t){0};}
         while(xQueueReceive(buttons,&e,0)==pdTRUE) {
             if(e.tap) continue;
             uint16_t pressed=e.held & ~held;
             held=e.held;
-            hold_start=held==KEY(BTN_POWER)?now:0;
+            if(shutdown.open || (pressed==KEY(BTN_POWER) && held==pressed)) {
+                if(power_prompt_step(&shutdown,&e,now,false)) {mute();power_off();}
+                due=now+350;
+                continue;
+            }
             if(!e.blocked && pressed==held && held && !(held&(held-1))) {
                 unsigned k=__builtin_ctz(held);
                 if(page!=RETURN || k==BTN_MENU || (int32_t)(e.ms-confirm_ms)>0)
@@ -737,10 +745,13 @@ static void display(void *unused)
             }
             due=now+350;
         }
+        now=xTaskGetTickCount();
+        if(shutdown.open && power_prompt_step(&shutdown,NULL,now,power_button_held())) {
+            mute();power_off();
+        }
         service_remote(now,held);
-        if(hold_start && now-hold_start>=1200) {mute();power_off();}
         if(page==RETURN && now-confirm_ms>=30000) view(HOME);
-        if((int32_t)(now-due)>=0 && page!=HOME &&
+        if(!shutdown.open && (int32_t)(now-due)>=0 && page!=HOME &&
            (held==KEY(BTN_LEFT)||held==KEY(BTN_RIGHT))) {
             action(__builtin_ctz(held),now); due=now+80;
         }
@@ -751,8 +762,14 @@ static void display(void *unused)
         }
         bool plot=page==SPECTRUM||page==SCAN;
         bool snapshot=remote.state==READY && remote.bytes;
-        if(priming || redraw || (!snapshot && ((plot && plot_dirty && now-last_draw>=40u &&
-                   ((wr-rd)&31)<12) || now-last_draw>=(page==FM?600u:250u)))) {
+        unsigned prompt=power_prompt_view(&shutdown,now);
+        if(prompt!=painted_power) {
+            if(prompt) power_dialog_draw(prompt,painted_power);
+            else redraw=plot_dirty=true;
+            painted_power=prompt;
+        }
+        if(!prompt && (priming || redraw || (!snapshot && ((plot && plot_dirty && now-last_draw>=40u &&
+                   ((wr-rd)&31)<12) || now-last_draw>=(page==FM?600u:250u))))) {
             render(now); last_draw=xTaskGetTickCount(); priming=false;
         }
         /* A busy spectrum can keep the ring populated indefinitely. Give

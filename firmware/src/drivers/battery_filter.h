@@ -4,7 +4,6 @@
 #include "battery.h"
 
 #define BAT_LOW_COUNT 2049u /* last code below 3300 mV with legacy scale is 2048 */
-#define BAT_HYST 11         /* mV each side of a stock boundary */
 #define BAT_REF_MV 1200u    /* AT32F403A nominal VINTRV, not per-unit calibrated */
 #define BAT_DIVIDER 2u      /* assumed PB1 voltage divider */
 
@@ -16,7 +15,7 @@ typedef struct {
 typedef struct {
     battery_info_t info;
     uint32_t q4;
-    uint8_t band, valid_run, pending, pin_run;
+    uint8_t valid_run, pending, pin_run;
 } battery_filter_t;
 
 static inline unsigned battery_ratio(unsigned raw, unsigned ref)
@@ -24,9 +23,44 @@ static inline unsigned battery_ratio(unsigned raw, unsigned ref)
     return (raw * BAT_DIVIDER * BAT_REF_MV + ref/2) / ref;
 }
 
-/* Recovered factory voltages, now applied to reference-compensated mV. */
-static const uint16_t battery_bounds[] = {0,3680,3740,3770,3790,3820,3870,3920,3980,4060};
-static const uint8_t battery_levels[] = {5,15,30,40,50,60,70,80,90,100};
+/* Provisional midpoint of two 25 C, 0.2 C pouch-cell discharge plots
+ * (Honcell HCP104060 and FP 4064118, see docs/design/battery.md). Interpolate
+ * in hundredths of a percent so minute-scale changes survive the fit. PB1 is
+ * a voltage proxy, not a coulomb counter. Never use this for shutdown. */
+static inline unsigned battery_capacity(unsigned mv)
+{
+    static const struct { uint16_t mv, bp; } curve[] = {
+        {2800,0}, {3000,100}, {3200,250}, {3300,450}, {3400,910},
+        {3500,1550}, {3600,2640}, {3680,3740}, {3700,4100}, {3740,5210},
+        {3760,5650}, {3800,6300}, {3900,7580}, {3950,8220}, {4000,8700},
+        {4050,9450}, {4100,9760}, {4150,10000}
+    };
+    if (mv<=curve[0].mv) return 0;
+    for (unsigned i=1;i<sizeof curve/sizeof curve[0];++i) {
+        if (mv>curve[i].mv) continue;
+        unsigned width=curve[i].mv-curve[i-1].mv;
+        unsigned rise=curve[i].bp-curve[i-1].bp;
+        return curve[i-1].bp+((mv-curve[i-1].mv)*rise+width/2)/width;
+    }
+    return 10000;
+}
+
+/* Reset charged scales the display only. For a mark above the last knot,
+ * stretch just the top segment instead of reporting full prematurely. */
+static inline uint8_t battery_display_pct(battery_info_t b, unsigned full)
+{
+    unsigned mv=b.mv;
+    if (!battery_full_valid(full)) return (battery_capacity(mv)+50)/100;
+    if (mv>=full) {
+        unsigned pct=100+(mv-full+4)/8;
+        return pct>UINT8_MAX ? UINT8_MAX : pct;
+    }
+    if (full>4150 && mv>4100)
+        mv=4100+(mv-4100)*50/(full-4100);
+    unsigned mark=battery_capacity(full);
+    unsigned pct=(battery_capacity(mv)*100+mark/2)/mark;
+    return pct<100 ? pct : 99;
+}
 
 static inline unsigned battery_sort(uint16_t *s, unsigned n)
 {
@@ -93,15 +127,10 @@ static inline void battery_filter(battery_filter_t *f, battery_window_t *w,
     if (f->valid_run<3) {
         f->q4=b->sample*16u;
         if (++f->valid_run<3) return;
-        f->band=0;
-        while (f->band<9 && b->sample>=battery_bounds[f->band+1]) ++f->band;
     } else {
         f->q4=(7u*f->q4+16u*b->sample+4u)/8u;
-        int mv=(f->q4+8u)/16u;
-        while (f->band<9 && mv>=battery_bounds[f->band+1]+BAT_HYST) ++f->band;
-        while (f->band && mv<battery_bounds[f->band]-BAT_HYST) --f->band;
     }
     b->mv=(f->q4+8u)/16u;
-    b->pct=battery_levels[f->band];
+    b->pct=battery_display_pct(*b,0);
 }
 #endif

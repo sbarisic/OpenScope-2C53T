@@ -12,6 +12,7 @@ enum { DEST_SCOPE, DEST_METER, DEST_GENERATOR, DEST_CAN, DEST_STREAM, DEST_SETTI
 typedef struct { uint8_t root, child, row, sub; } menu_state_t;
 menu_state_t menu_current(void);
 #ifdef CH1_STREAM
+void menu_reset_charged(void);
 /* Formats the applied trigger and returns the one-based source channel. */
 unsigned scope_trigger_value(char *out, unsigned n);
 #endif

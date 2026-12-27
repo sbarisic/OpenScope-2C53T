@@ -73,7 +73,11 @@ void TMR3_GLOBAL_IRQHandler(void)
     rows[2] = sample(GPIOC, GPIO_PINS_10);
     uint16_t ghost;
     uint16_t raw = keys_matrix(rows, &ghost);
-    if (!(GPIOC->idt & GPIO_PINS_8)) raw |= KEY(BTN_POWER);
+    /* PC8 is active low. The charge screen hands off with POWER still
+     * pressed. Require release before treating it as a shutdown request. */
+    static bool released;
+    if (GPIOC->idt & GPIO_PINS_8) released=true;
+    else if (released) raw |= KEY(BTN_POWER);
     if (GPIOB->idt & GPIO_PINS_7) raw |= KEY(BTN_PRM);
     if (!(GPIOC->idt & GPIO_PINS_13)) raw |= KEY(BTN_UP);
     raw_state = raw;

@@ -1,12 +1,20 @@
 /* PB1 / ADC1 channel 9. See docs/design/battery.md for the V1.2.0 replay. */
 #include "battery_filter.h"
+#include "battery_runtime.h"
+#include "battery_profile.h"
+#ifdef BATTERY_RESEARCH
+#include "battery_research.h"
+static volatile battery_log_t research;
+#endif
 #include "at32f403a_407.h"
 #include "usb_debug.h"
 
 static battery_filter_t filter = { .info.state = BAT_PENDING };
 static volatile battery_info_t published = { .state = BAT_PENDING };
 static volatile uint16_t history[BAT_HISTORY];
+uint16_t battery_full_mv;
 static volatile battery_record_t records[2];
+static volatile battery_runtime_t runtime;
 static battery_window_t window;
 static volatile uint8_t adc_ready;
 static uint8_t countdown, pending;
@@ -81,7 +89,7 @@ void battery_tick_1ms(void)
     pending=1;
 }
 
-void battery_update(void)
+void battery_update(unsigned periods)
 {
     /* Hand off one window without blocking any interrupt during filtering. */
     uint8_t ready=adc_ready;
@@ -104,8 +112,31 @@ void battery_update(void)
     __DMB();
     adc_ready=ready;
 
+#if defined(CH1_STREAM) && !defined(SDR_GUEST)
+    static battery_trend_t trend;
+    unsigned profile=0;
+#ifdef BATTERY_PROFILES
+    profile=bp_active;
+#endif
+#ifdef BATTERY_RESEARCH
+    battery_log_step(&research,b,profile,periods);
+#endif
+    battery_runtime_t estimate=runtime_step(&trend,b,profile,periods);
+    /* A USB connection invalidates the live trend. Keep the final estimate
+     * available to the first USB status query without resuming that fit. */
+    if (estimate.state==RUN_UNAVAILABLE) {
+        estimate.last_minutes=runtime.last_minutes;
+        estimate.estimated_ma=runtime.estimated_ma;
+        estimate.usable_mah=runtime.usable_mah;
+    } else estimate.last_minutes=estimate.minutes;
+#else
+    (void)periods;
+#endif
     uint32_t mask=__get_PRIMASK();
     __disable_irq();
+#if defined(CH1_STREAM) && !defined(SDR_GUEST)
+    runtime=estimate;
+#endif
     history[b->tick%BAT_HISTORY]=b->mv ? b->sample : 0;
     published=*b;
     /* Retain the last fully settled second in either USB state across a
@@ -113,6 +144,27 @@ void battery_update(void)
     if (settled>=5)
         records[usb]=(battery_record_t){b->tick,b->raw,b->ref,b->supply,b->sample,b->spread};
     __set_PRIMASK(mask);
+}
+
+#ifdef BATTERY_RESEARCH
+bool battery_minute(unsigned index, battery_minute_t *point)
+{
+    /* Only the timer task writes. USB prevents new rows during a dump. */
+    uint32_t mask=__get_PRIMASK();
+    __disable_irq();
+    bool ok=battery_log_read(&research,index,point);
+    __set_PRIMASK(mask);
+    return ok;
+}
+#endif
+
+battery_runtime_t battery_runtime(void)
+{
+    uint32_t mask=__get_PRIMASK();
+    __disable_irq();
+    battery_runtime_t r=runtime;
+    __set_PRIMASK(mask);
+    return r;
 }
 
 battery_record_t battery_record(unsigned usb)
@@ -129,13 +181,15 @@ battery_info_t battery_info(void)
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     battery_info_t b = published;
+    unsigned full = battery_full_mv;
     __set_PRIMASK(mask);
+    if (full) b.pct = battery_display_pct(b,full);
     return b;
 }
 
 uint16_t battery_history(uint32_t tick) { return history[tick % BAT_HISTORY]; }
 uint16_t battery_read_mv(void) { return published.mv; }
-uint8_t battery_percent(void) { return published.pct; }
+uint8_t battery_percent(void) { return battery_info().pct; }
 uint8_t battery_is_critical(void) { return published.low >= 10; }
 uint8_t battery_is_charging(void) { return published.state == BAT_CHARGING; }
 /* Count real samples, not repaints of a cached critical flag. */

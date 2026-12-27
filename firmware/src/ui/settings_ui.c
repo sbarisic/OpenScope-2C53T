@@ -50,6 +50,7 @@ static const char *settings_items[SETTINGS_ITEM_COUNT] = {
     "Utah Teapot",
 #ifdef CH1_STREAM
     "Voltage Interlock",
+    "Reset charged",
 #endif
 };
 
@@ -187,6 +188,9 @@ static void draw_settings_top(void)
         if (i == 10) value = "DFU";     /* Firmware Update: reboot to bootloader */
 
         if (i == SET_FLIGHT || i == SET_TEAPOT || i == SET_INTERLOCK) value = ">";
+#ifdef CH1_STREAM
+        if (i == SET_CHARGED) value = ">";
+#endif
         draw_menu_item(i, scroll, selected, settings_items[i], value, th);
     }
 }

@@ -311,13 +311,17 @@ void fpga_request_meter_mode(uint8_t submode) { fpga_set_meter_mode(submode); }
 
 /* ── everything else the UI asks for ────────────────────────────────── */
 
+uint16_t battery_full_mv;
+battery_runtime_t sim_runtime;
+battery_runtime_t battery_runtime(void) { return sim_runtime; }
+uint16_t battery_read_mv(void) { return 3940; }
 battery_info_t battery_info(void) { return (battery_info_t){.pct=80,.mv=3940,.state=BAT_IDLE}; }
 uint8_t battery_shutdown_due(void) { return 0; }
 uint16_t battery_history(uint32_t tick) { (void)tick; return 0; }
 uint8_t  battery_percent(void)     { return 80; }
 uint8_t  battery_is_charging(void) { return 0; }
 uint8_t  battery_is_critical(void) { return 0; }
-void     battery_update(void)      {}
+void     battery_update(unsigned periods) { (void)periods; }
 
 static task_health_t health[2];
 static int nhealth;

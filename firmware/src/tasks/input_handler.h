@@ -24,6 +24,7 @@
  * Returns the display command sent (or 0 if none).
  */
 uint32_t input_key_wait(uint32_t now);
+unsigned input_power_view(void);
 void input_key_resync(uint16_t held, QueueHandle_t dq);
 void input_keys(const key_event_t *event, uint32_t now, QueueHandle_t dq);
 void input_guide_draw(void);

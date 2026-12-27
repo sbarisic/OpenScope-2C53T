@@ -88,8 +88,14 @@ int main(void)
     assert(!meter_picker_active() && meter_submode == 7 && !meter_hold_is_on());
     assert(meter_reading.submode == 7 && meter_continuity_fast());
     press(BTN_LEFT);
+    expect_choice(6);
+    assert(meter_submode == 7);
+    press(BTN_OK);
     assert(meter_submode == 6);
     press(BTN_RIGHT);
+    expect_choice(7);
+    assert(meter_submode == 6);
+    press(BTN_OK);
     assert(meter_submode == 7);
     press(BTN_MOVE);
     expect_choice(7);
@@ -99,7 +105,12 @@ int main(void)
     /* Each entry is directly selectable. A live frame must not erase the
      * selection, and both numeric current inputs must fit the cell. */
     for (unsigned m = 0; m < METER_SUBMODE_COUNT; ++m) {
-        while (meter_submode != 0) press(BTN_RIGHT);
+        for (unsigned i=0; meter_submode && i<METER_SUBMODE_COUNT; ++i) {
+            press(BTN_RIGHT);
+            expect_choice((meter_submode+1)%METER_SUBMODE_COUNT);
+            press(BTN_OK);
+        }
+        assert(!meter_submode);
         press(BTN_MOVE);
         if (m >= 6) press(BTN_RIGHT);
         for (unsigned i = 0; i < m % 6; ++i) press(BTN_DOWN);
@@ -108,8 +119,8 @@ int main(void)
         press(BTN_OK);
         assert(meter_submode == m && !meter_picker_active());
     }
-    assert(font_string_width("DC Current (mA)", &font_medium) <= 141);
-    assert(font_string_width("AC Current (mA)", &font_medium) <= 141);
+    assert(font_string_width("DC mA", &font_medium)+22 <= 150);
+    assert(font_string_width("AC mA", &font_medium)+22 <= 150);
     assert(font_string_width("Fuse (DC V only)", &font_medium) <= 141);
     /* Fuse is DC only. AC and resistance can still reach Audio. */
     for (unsigned m = 10; m; --m) {
@@ -127,6 +138,8 @@ int main(void)
         press(BTN_PRM);
         assert(!meter_picker_active() && meter_layout == METER_LAYOUT_BIG && meter_submode == m);
         press(BTN_LEFT);
+        expect_choice(m-1);
+        press(BTN_OK);
     }
     sim_step(500);
     press(BTN_TRIGGER);

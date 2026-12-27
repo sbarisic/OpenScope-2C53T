@@ -6,6 +6,19 @@ Emulator (`emulator/run_emulator.sh`, see `emulator/README.md`): click the key p
 
 ---
 
+## Power off
+
+Tap **POWER** in OpenScope or SDR to open **Power off?** with **Cancel**
+selected. Press **RIGHT** or **DOWN** to highlight **OK**, then press the
+physical **OK** button to shut down. **LEFT** or **UP** selects **Cancel**.
+Press **MENU** or confirm **Cancel** to return. The dialog also closes
+after 30 seconds without input.
+
+For direct shutdown, hold **POWER** continuously for **4 seconds**.
+The bar fills while you hold it. Releasing early leaves the dialog open
+with **Cancel** selected. Release the power button used to start the
+instrument before making a new shutdown request.
+
 ## Mode Switching
 
 Press **MENU** to open **Select mode**. The highlight starts on the running
@@ -47,6 +60,33 @@ over three cycles, averaged over up to four captures. Turn the screw toward
 The two decimal places show small changes as you adjust. The 4% band is a
 visual adjustment aid. It cannot certify bandwidth, voltage accuracy or
 probe safety. No calibration tables are written.
+
+### Estimated battery runtime
+
+Open **MENU → Toolset → Battery Diagnostics**. The instrument collects
+readings in the background on battery power. After at least 10 minutes,
+**Run ~3h 05m** means about three hours and five minutes remain if the
+recent consumption continues. The gauge uses a provisional discharge
+curve. The instrument estimates consumption from the change in capacity,
+so early readings can shift as the voltage settles. **Unsteady** means
+the trend is too noisy or flat. Connecting USB or changing power profiles
+resets the live estimate. The USB command `battery history` retrieves up
+to 60 completed one-minute battery averages, including earlier runs.
+Restarting or switching applications clears this temporary RAM log.
+
+### Set the battery gauge to 100%
+
+When you consider the battery full, open **Settings → Reset charged**.
+You can also press **RIGHT** in **Toolset → Battery Diagnostics** to
+keep your current power profile. Let the displayed voltage settle.
+The menu starts on **Cancel**. Press **DOWN → OK** to save the filtered
+voltage as your 100% reference. **Restore default scale** removes it.
+
+The gauge can read above 100% if the voltage later rises. For example,
+a 3.941 V reference makes 4.021 V read 110%. The fill bar stops at full.
+With a custom reference, the status bar keeps showing the percentage
+while charging and highlights the underline. The reference changes only
+the gauge. It does not control charging or change the low-battery cutoff.
 
 ### Display Mode
 
@@ -335,14 +375,14 @@ and an arrow together, release and press the arrow again to move.
 | Stats | Audio (DC V, AC V, resistance) |
 
 Outside DC voltage the picker dims and skips Fuse. To use it, choose
-**DC Voltage** in **Function** first. The meter keeps measuring while
+**DC Volts** in **Function** first. The meter keeps measuring while
 you browse. Changing the view preserves HOLD, history and the current
 function's limits. Audio turns Relative off so the tone and digits both
 follow the measured value.
 
 ### Audio view
 
-Choose **MOVE → DC Voltage, AC Voltage or Resistance → OK**, then
+Choose **MOVE → DC Volts, AC Volts or Resistance → OK**, then
 **PRM → Audio → OK**. The meter starts with pitch on. Limit alarms and
 new peak alerts start off. Leaving Audio stops monitoring.
 
@@ -396,12 +436,12 @@ During a switch, wait for the confirmed function and a fresh reading.
 ### 11 Functions
 
 ```
-0: DC Voltage       6: Resistance
-1: AC Voltage       7: Continuity  (default Fast)
-2: DC Current (mA)  8: Diode Test
-3: DC Current (A)   9: Capacitance
-4: AC Current (mA) 10: Temperature
-5: AC Current (A)
+0: DC Volts    6: Resistance
+1: AC Volts    7: Continuity (default Fast)
+2: DC mA       8: Diode
+3: DC Amps     9: Capacitance
+4: AC mA      10: Temperature
+5: AC Amps
 ```
 
 ### Resistance

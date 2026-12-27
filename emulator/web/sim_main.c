@@ -82,7 +82,8 @@ EXPORT int sim_key(int id)
     if (off || id <= BTN_NONE || id > BTN_POWER) return 0;
     return input_inject_button((button_id_t)id);
 }
-/* POWER is also read as a level while its countdown runs. */
+/* Match the active-low PC8 sampled by the physical hold timer. */
+bool power_button_held(void) { return !(GPIOC->idt & (1u << 8)); }
 EXPORT void sim_power_held(int held)
 {
     if (held) GPIOC->idt &= ~(1u << 8);

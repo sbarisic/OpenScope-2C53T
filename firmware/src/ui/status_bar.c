@@ -190,7 +190,7 @@ void draw_status_bar(void)
     if (battery_is_critical()) {
         color = (uptime_seconds & 1) ? th->warning : bg;
         snprintf(label, sizeof(label), "LOW");
-    } else if (battery_is_charging()) {
+    } else if (battery_is_charging() && (!battery_full_mv || !bat.mv)) {
         color = th->success;
         snprintf(label, sizeof(label), "CHG");
     } else if (!bat.mv) {
@@ -200,7 +200,8 @@ void draw_status_bar(void)
     }
     font_draw_string_box(287, 2, 33, label, color, bg, &font_small, FONT_ALIGN_CENTER);
     lcd_fill_rect(289, 15, 29, 1, bg);
-    if (bat.pct) lcd_fill_rect(289, 15, (bat.pct * 29 + 50) / 100, 1, color);
+    if (bat.pct) lcd_fill_rect(289, 15, (battery_fill(bat.pct) * 29 + 50) / 100, 1,
+                               battery_is_charging() ? th->highlight : color);
     draw_gen_sign();
 
     if (battery_shutdown_due()) {
