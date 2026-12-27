@@ -4251,6 +4251,42 @@ void stream_hw_stop(void)
 static bool monitor_analog;
 static uint16_t old_dac[2];
 
+#define CAN_SW_MIN_VPC 0.140f
+static unsigned can_range(unsigned ch,bool sw)
+{
+    /* Use the same probe factors as scope mode. Aim for 4 V of positive
+     * headroom (100 counts). Range 6 is ~39.6 mV/count at 1x. The
+     * calibration is an estimate, so expose the raw threshold as well. */
+    unsigned range=0;
+    /* Allow at least 14 V per 100 counts for SWCAN high-voltage wake. */
+    float minimum=sw ? CAN_SW_MIN_VPC:0.038f;
+    while (range<9 && scope_cal_volts_per_count(ch,range)<minimum) range++;
+    return range;
+}
+
+static int can_offset(unsigned ch,unsigned input,float vpc,uint8_t *raw)
+{
+    int z1=fpga_factory_zero_q8(ch-1);
+    int z2=fpga_factory_zero_q8(1);
+    *raw=!z1 || (!input && !z2) || vpc<=0;
+    return *raw ? (input ? 128 : 0) : (z1-(input ? 0:z2))/256;
+}
+
+static int can_center(cm_config c,int offset,float vpc)
+{
+    float volts=!c.source ? 0.9f : (c.source==CM_SWCAN || c.invert) ? 2.0f : 3.0f;
+    return offset+(int)(volts/(vpc>0 ? vpc:0.04f)+0.5f);
+}
+
+int cl_auto_threshold(cm_config draft)
+{
+    unsigned ch=draft.source==CM_CH2 ? 2 : 1;
+    unsigned range=can_range(ch,draft.source==CM_SWCAN);
+    float vpc=scope_cal_volts_per_count(ch,range);
+    uint8_t raw;
+    return can_center(draft,can_offset(ch,draft.source,vpc,&raw),vpc);
+}
+
 unsigned cl_analog_start(cm_session *s)
 {
     /* See cap3_top.v diagnostic bytes 16..17. Never interpret a plain
@@ -4277,13 +4313,7 @@ unsigned cl_analog_start(cm_session *s)
     unsigned ch=input==CM_CH2 ? 2 : 1;
     float factor=scope_cal_probe_factor(ch);
     if (!c.source && factor!=scope_cal_probe_factor(2)) return CL_INPUT;
-    /* Use the same probe factors as scope mode. Aim for 4 V of positive
-     * headroom (100 counts). Range 6 is ~39.6 mV/count at 1x. The
-     * calibration is an estimate, so expose the raw threshold as well. */
-    unsigned range=0;
-    /* Allow at least 14 V per 100 counts for SWCAN high-voltage wake. */
-    float minimum=sw ? 0.140f:0.038f;
-    while (range<9 && scope_cal_volts_per_count(ch,range)<minimum) range++;
+    unsigned range=can_range(ch,sw);
     s->range=range;
     old_dac[0]=scope_trigger_dac_last();
     old_dac[1]=scope_trigger_ch2_last();
@@ -4299,23 +4329,17 @@ unsigned cl_analog_start(cm_session *s)
         if (!fpga_apply_vdiv(i+1,range) || !fpga_apply_coupling(i,COUPLING_DC))
             return CL_INPUT;
     vTaskDelay(pdMS_TO_TICKS(100));
-    int z1=fpga_factory_zero_q8(ch-1);
-    int z2=fpga_factory_zero_q8(1);
     float vpc=scope_cal_volts_per_count(ch,range);
-    s->raw=!z1 || (!c.source && !z2) || vpc<=0;
-    int offset=s->raw ? (input ? 128 : 0) : (z1-(input ? 0:z2))/256;
+    int offset=can_offset(ch,input,vpc,&s->raw);
     int center=c.threshold;
     s->wake_level=0;
     if (sw) {
-        if (!(vpc>=minimum) || offset<1 || offset+14.0f/vpc>254) return CL_INPUT;
+        if (!(vpc>=CAN_SW_MIN_VPC) || offset<1 || offset+14.0f/vpc>254) return CL_INPUT;
         int wake=offset+(int)(8.0f/vpc+0.5f);
         if (wake>254 || wake<=offset+4) return CL_INPUT;
         s->wake_level=wake;
     }
-    if (!center) {
-        float volts=!input ? 0.9f : (sw || c.invert) ? 2.0f : 3.0f;
-        center=offset+(int)(volts/(vpc>0 ? vpc:0.04f)+0.5f);
-    }
+    if (!center) center=can_center(c,offset,vpc);
     if (center<3 || center>252) return CL_INPUT;
     s->low=center-2;
     s->high=center+2;

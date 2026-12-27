@@ -16,6 +16,7 @@
 #include <stdarg.h>
 
 enum { LIST, DETAIL, SETUP, FILTERS, EDIT, STATS };
+enum { INPUT_SOURCE, POLARITY, THRESHOLD, NOMINAL, FD_RATE, SAMPLE_POINT, INPUT_ROWS };
 enum { ROWS=SOFTKEY_BAR_Y/16, COLS=40, PAGE=10 };
 _Static_assert(ROWS==PAGE+3,"CAN body must fit above the softkeys");
 static const char digits[]="0123456789ABCDEFX";
@@ -31,6 +32,7 @@ static struct {
     bool ext, restart, exiting, perf;
     char pattern[9];
     cm_config draft;
+    unsigned auto_counts;
     cr_frame chosen;
     bool selected, invalid, bar_valid;
     uint32_t bar_epoch;
@@ -241,7 +243,48 @@ static void frame_press(void)
     u.offset=0;
 }
 static void filters_press(void) { u.page=FILTERS; u.item=0; }
-static void input_press(void) { u.draft=cl_session->config; u.page=SETUP; u.option=0; }
+static void preview_threshold(void)
+{
+    /* The running band can be manual or belong to a different source. */
+    int count=cl_auto_threshold(u.draft);
+    u.auto_counts=count<3 ? 3 : clip(count,252);
+}
+
+static void input_press(void)
+{
+    u.draft=cl_session->config;
+    u.page=SETUP;
+    u.option=INPUT_SOURCE;
+    preview_threshold();
+}
+
+static void apply_input(void)
+{
+    u.restart=true;
+    cl_request(false,false);
+    u.page=LIST;
+}
+
+static void all_auto(void)
+{
+    u.draft.threshold=u.draft.rate=u.draft.data_rate=u.draft.point=0;
+}
+
+static void field_auto(void)
+{
+    switch (u.option) {
+    case THRESHOLD: u.draft.threshold=0; break;
+    case NOMINAL: u.draft.rate=0; break;
+    case FD_RATE: u.draft.data_rate=0; break;
+    case SAMPLE_POINT: u.draft.point=0; break;
+    }
+}
+
+static void select_field(void)
+{
+    if (u.option==THRESHOLD && !u.draft.threshold) u.draft.threshold=u.auto_counts;
+    else field_auto();
+}
 static void format_press(void) { u.fmt=(u.fmt+1)%3; }
 static void back_press(void) { u.page=u.page==EDIT ? FILTERS:LIST; }
 static void width_press(void)
@@ -271,10 +314,26 @@ static void back_value(char *b,uint8_t n) { snprintf(b,n,"< Back"); }
 static void width_value(char *b,uint8_t n) { snprintf(b,n,"%s",u.ext ? "29-bit":"11-bit"); }
 static void type_value(char *b,uint8_t n) { snprintf(b,n,"%s",u.which ? "Capture":"Display"); }
 
+static const char *const input_labels[INPUT_ROWS]={"Source","Dominant","Threshold","Nominal","FD data","Sample point"};
+static void all_value(char *b,uint8_t n) { snprintf(b,n,"All auto"); }
+static void field_value(char *b,uint8_t n)
+{
+    snprintf(b,n,"%s",u.option==THRESHOLD && !u.draft.threshold ? "Manual":"Auto");
+}
+static void apply_value(char *b,uint8_t n) { snprintf(b,n,"Apply"); }
+static void cancel_value(char *b,uint8_t n) { snprintf(b,n,"Cancel"); }
+
 static softkey_bar_t can_bar(void)
 {
     softkey_bar_t bar={0};
-    if (u.page==SETUP || u.page==FILTERS || u.page==EDIT) {
+    if (u.page==SETUP) {
+        bar.key[0]=(softkey_t){"Reset",all_value,all_auto,NULL};
+        if (u.option==THRESHOLD || (u.option==NOMINAL && u.draft.rate) ||
+            (u.option==FD_RATE && u.draft.data_rate) || (u.option==SAMPLE_POINT && u.draft.point))
+            bar.key[1]=(softkey_t){"Set to",field_value,select_field,NULL};
+        bar.key[2]=(softkey_t){"Setup",apply_value,apply_input,NULL};
+        bar.key[3]=(softkey_t){"Menu",cancel_value,back_press,NULL};
+    } else if (u.page==FILTERS || u.page==EDIT) {
         if (u.page==EDIT) bar.key[0]=(softkey_t){"ID width",width_value,width_press,NULL};
         if (u.page==FILTERS) bar.key[0]=(softkey_t){"Filter",type_value,filter_type_press,NULL};
         bar.key[3]=(softkey_t){"Menu",back_value,back_press,NULL};
@@ -315,42 +374,43 @@ static void control(cm_session *s,unsigned k)
         if (k==BTN_MENU) u.page=LIST;
         bool sw=c->source==CM_SWCAN;
         if (k==BTN_UP || k==BTN_DOWN) {
-            do u.option=wrap(u.option,d,6);
-            while (sw && u.option!=0 && u.option!=3 && u.option!=5);
+            do u.option=wrap(u.option,d,INPUT_ROWS);
+            while (sw && u.option!=INPUT_SOURCE && u.option!=NOMINAL && u.option!=SAMPLE_POINT);
         }
         if (k==BTN_LEFT || k==BTN_RIGHT) {
             switch(u.option) {
-            case 0: {
+            case INPUT_SOURCE: {
                 unsigned next=wrap(c->source,d,sizeof source/sizeof source[0]);
                 if (sw || next==CM_SWCAN) *c=(cm_config){0};
                 c->source=next;
                 c->threshold=0;
+                preview_threshold();
                 break;
             }
-            case 1: c->invert^=1; c->threshold=0; break;
-            case 2:
-                if (!c->threshold) c->threshold=s->low+2;
-                c->threshold=clip(c->threshold+d,252);
-                if (c->threshold<3) c->threshold=3;
+            case POLARITY:
+                c->invert^=1;
+                c->threshold=0;
+                preview_threshold();
                 break;
-            case 3:
+            case THRESHOLD: {
+                int next=(int)(c->threshold ? c->threshold:u.auto_counts)+d;
+                c->threshold=next<3 || next>252 ? 0:next;
+                break;
+            }
+            case NOMINAL:
                 do c->rate=wrap(c->rate,d,CR_RATES+1);
                 while (sw && c->rate && c->rate!=CR_SW_NORMAL && c->rate!=CR_SW_FAST);
                 break;
-            case 4: c->data_rate=wrap(c->data_rate,d,3); break;
-            case 5: {
+            case FD_RATE: c->data_rate=wrap(c->data_rate,d,3); break;
+            case SAMPLE_POINT: {
                 unsigned i=wrap(c->point ? c->point-59 : 0,d,32);
                 c->point=i ? i+59 : 0;
                 break;
             }
             }
         }
-        if (k==BTN_AUTO) { c->rate=0; c->data_rate=0; c->threshold=0; c->point=0; }
-        if (k==BTN_OK) {
-            u.restart=true;
-            cl_request(false,false);
-            u.page=LIST;
-        }
+        if (k==BTN_AUTO) field_auto();
+        if (k==BTN_OK) apply_input();
         return;
     }
     if (k==BTN_MENU) {
@@ -504,29 +564,39 @@ static void detail(cm_session *s)
 static void options(cm_session *s)
 {
     cm_config c=u.draft;
-    line(1,2,0,"INPUT     Left / Right to change");
-    line(2,u.option==0,0,"Source          %s",source[c.source]);
+    line(1,2,0,"CAN INPUT    Up/Down pick   L/R change");
     bool sw=c.source==CM_SWCAN;
-    if (sw) {
-        line(3,0,0,"Dominant        above ~2 V");
-        line(4,0,0,"Wake burst      ~8 V for 10.24 us");
-    } else {
-        line(3,u.option==1,0,"Dominant        %s threshold",c.invert ? "below":"above");
-        line(4,u.option==2,0,"Threshold       %s %u counts",c.threshold ? "manual":"auto",
-             c.threshold ? c.threshold:s->low+2);
+    for (unsigned i=0;i<INPUT_ROWS;i++) {
+        char value[32]="Auto";
+        const char *label=input_labels[i];
+        switch (i) {
+        case INPUT_SOURCE: strcpy(value,source[c.source]); break;
+        case POLARITY: strcpy(value,sw ? "Above ~2 V":c.invert ? "Below threshold":"Above threshold"); break;
+        case THRESHOLD:
+            if (sw) { label="Wake burst"; strcpy(value,"~8 V for 10.24 us"); }
+            else if (c.threshold) snprintf(value,sizeof value,"Manual  %u counts",c.threshold);
+            else snprintf(value,sizeof value,"Auto  ~%u counts",u.auto_counts);
+            break;
+        case NOMINAL: if (c.rate) nominal_kbps(value,c.rate); break;
+        case FD_RATE:
+            if (sw) { label="SWCAN rates"; strcpy(value,"33.333 / 83.333 kbps"); }
+            else if (c.data_rate) snprintf(value,sizeof value,"%u kbps",1000u*c.data_rate);
+            else strcpy(value,"Auto (1000/2000 kbps)");
+            break;
+        case SAMPLE_POINT: if (c.point) snprintf(value,sizeof value,"%u%%",c.point); break;
+        }
+        bool chosen=u.option==i;
+        line(2+i,chosen,0,"%c %-13s %s",chosen ? '>':' ',label,value);
     }
-    char rate[20]="Auto";
-    if (c.rate) nominal_kbps(rate,c.rate);
-    line(5,u.option==3,0,"Nominal         %s",rate);
-    if (sw) line(6,0,0,"SWCAN rates     33.333 / 83.333 kbps");
-    else if (c.data_rate) line(6,u.option==4,0,"FD data         %u kbps",1000u*c.data_rate);
-    else line(6,u.option==4,0,"FD data         Auto (1000/2000 kbps)");
-    if (c.point) line(7,u.option==5,0,"Sample point    %u%%",c.point);
-    else line(7,u.option==5,0,"Sample point    Auto");
-    line(8,0,0,"%s",sw ? "AUTO reset timing":"AUTO reset threshold and timing");
-    line(9,0,0,"Active threshold band  %u .. %u",s->low,s->high);
-    line(10,s->raw ? 3:0,0,"%s",s->raw ? "No zero reference - raw estimate":"Thresholds in raw ADC counts");
-    line(11,0,0,"%s",sw ? "Match CH1 probe factor before use":"Diff: match probes and scope factors");
+    line(8,0,0," ");
+    line(9,2,0,"%s",u.option>=THRESHOLD ? "AUTO resets only the selected field":
+         sw ? "MOVE resets SWCAN timing":"MOVE resets threshold and timing");
+    if (s->high && cl_state!=CL_FAULT)
+        line(10,s->raw ? 3:0,0,"Active %s  %u..%u counts%s",source[s->config.source],
+             s->low,s->high,s->raw ? " (raw)":"");
+    else line(10,0,0,"Active band unavailable");
+    line(11,0,0,"%s",u.option==THRESHOLD ? "SELECT toggles Auto / Manual":
+         sw ? "Match CH1 probe factor before use":c.source ? "Match probe factor before use":"Match both probe factors");
     line(12,2,0,"OK apply and run    MENU cancel");
 }
 

@@ -26,6 +26,10 @@ The meter Function and View pickers follow the same rule.
 In **CAN Monitor**, use **MOVE** to switch between live IDs and history,
 **OK** to freeze or resume, and **SELECT** to inspect a frame. Press
 **AUTO** for statistics, then **LEFT** or **RIGHT** for receiver performance.
+From a list, press **PRM** for input settings. Highlight **Threshold** and press
+**SELECT** to switch Auto/Manual. **AUTO** resets only the selected adjustable
+threshold or timing field. **MOVE** resets all threshold and timing fields.
+Press **OK** to apply or **MENU** to cancel.
 Back out to either list and press **MENU** to exit. The resident build restarts
 and USB briefly disconnects on entry and exit. It loads a dedicated FPGA
 design each time. Leaving CAN clears the session, including history and filters.

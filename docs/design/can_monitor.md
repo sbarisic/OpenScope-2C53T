@@ -89,7 +89,16 @@ Use the [project's CAN measurement guidance](../../modules/automotive/can_bus_wa
 
 These are starting estimates for conventional high-speed CAN signaling. A slow rate preset alone does not establish physical compatibility with a different bus. Match the scope's probe factors to the probes first. The firmware selects DC coupling, chooses a range for headroom and uses a four-count hysteresis band. A missing zero reference falls back to nominal ADC center. Manual thresholds are raw counts, or a difference in counts for differential mode. CLIP latches until the next acquisition segment. Check the analog waveform and probe settings if it appears.
 
-PRM opens a draft configuration. AUTO there resets threshold and timing. OK applies it and restarts reception, keeping retained history and rules. MENU cancels. Outside the SWCAN preset, Auto tests 10, 20, 33⅓, 50, 83⅓, 100, 125, 250, 500 and 1,000 kbit/s using bounded parallel parsers. Two valid frames at distinct start times confirm a nominal rate. Until then the first frame stays private. Manual nominal timing can show a single frame. Silence preserves lock. Eight consecutive rejected attempts or 1,024 falling edges without an accepted frame restart automatic search.
+### Editing input settings
+
+PRM opens a draft. Up/Down chooses a row and Left/Right changes it. The arrow marks the selection. The active input and band below the settings stay unchanged until you apply the draft.
+
+- On **Threshold**, SELECT switches between Auto and Manual. The Auto estimate uses the draft source, polarity and probe factor. Entering Manual starts at the estimate. Left/Right adjusts by one count. Stepping below 3 or above 252 returns to Auto.
+- **AUTO** restores just the highlighted threshold, nominal rate, FD data rate or sample point. SELECT also restores a manual timing field to Auto. Source and polarity have no Auto value.
+- **MOVE** resets all four to Auto while preserving source and polarity. SWCAN fixes the threshold and skips unsupported rows.
+- **OK** or **TRIGGER** applies the draft and restarts reception, retaining history and rules. **MENU** or **PRM** cancels.
+
+Outside the SWCAN preset, Auto tests 10, 20, 33⅓, 50, 83⅓, 100, 125, 250, 500 and 1,000 kbit/s using bounded parallel parsers. Two valid frames at distinct start times confirm a nominal rate. Until then the first frame stays private. Manual nominal timing can show a single frame. Silence preserves lock. Eight consecutive rejected attempts or 1,024 falling edges without an accepted frame restart automatic search.
 
 Classical CAN supports base and extended data and remote frames. ISO CAN FD supports both identifiers, DLCs 0–15, ESI and up to 64 bytes. Without BRS the entire frame stays at nominal speed. With BRS the decoder tries 1 and 2 Mbit/s, switching at the BRS sample point and returning at the CRC delimiter. Two consistent switched frames confirm the data rate. Auto starts at 80% and can retry 75%, 87% and 70% on subsequent frames after a failed switch. Manual timing allows 60–90%. The same sample fraction applies to both phases. Sparse or unusual traffic may require manual timing. Non-ISO FD and higher switched data rates are outside this build.
 

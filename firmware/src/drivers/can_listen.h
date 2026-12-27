@@ -19,6 +19,8 @@ bool cl_queue_key(unsigned key);
 extern volatile bool cl_display_hold, cl_display_busy;
 bool cl_copy_bank(uint8_t *dst);
 void cl_draw(void);
+/* Preview a draft's Auto value without applying it to the front end. */
+int cl_auto_threshold(cm_config draft);
 unsigned cl_analog_start(cm_session *);
 void cl_analog_stop(void);
 static inline bool cl_active(void) { return cl_state!=CL_OFF; }

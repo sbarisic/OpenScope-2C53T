@@ -16,6 +16,11 @@ volatile uint8_t cl_state=CL_RUN,cl_error;
 static unsigned draws;
 static uint16_t screen[240][320];
 
+int cl_auto_threshold(cm_config draft)
+{
+    return draft.source==CM_DIFF ? 23:draft.invert ? 178:204;
+}
+
 void cl_request(bool run,bool leave)
 {
     cl_state=leave ? CL_OFF:run ? CL_RUN:CL_STOPPED;
@@ -176,6 +181,7 @@ static void check_swcan(void)
     cm_start(&arena);
     cl_ui_reset();
     cl_state=CL_RUN;
+    arena.low=21; arena.high=25;
     key(BTN_PRM); key(BTN_LEFT);
     assert(u.draft.source==CM_SWCAN && !u.draft.invert && !u.draft.rate);
     shot("sw-setup");
@@ -183,7 +189,9 @@ static void check_swcan(void)
     key(BTN_RIGHT); assert(u.draft.rate==CR_SW_NORMAL);
     key(BTN_RIGHT); assert(u.draft.rate==CR_SW_FAST);
     key(BTN_DOWN); assert(u.option==5);
-    key(BTN_AUTO); key(BTN_OK); cl_draw();
+    key(BTN_RIGHT); key(BTN_AUTO);
+    assert(!u.draft.point && u.draft.rate==CR_SW_FAST);
+    key(BTN_MOVE); key(BTN_OK); cl_draw();
     cm_resume(&arena);
     assert(arena.rx.swcan && !arena.rx.manual);
     arena.rx.rate=CR_SW_NORMAL;
@@ -211,6 +219,58 @@ static void check_swcan(void)
 }
 #endif
 
+static void check_input(void)
+{
+    cm_start(&arena);
+    cl_ui_reset();
+    cl_state=CL_RUN;
+    const cm_config manual={.threshold=42,.rate=9,.data_rate=2,.point=80};
+    arena.config=manual;
+    arena.low=40;
+    arena.high=44;
+    arena.rx.rate=9;
+    key(BTN_PRM); key(BTN_DOWN); key(BTN_DOWN);
+    assert(u.option==THRESHOLD);
+    check_bar("All auto","Auto","Apply","Cancel");
+    shot("manual");
+    key(BTN_AUTO);
+    check_bar("All auto","Manual","Apply","Cancel");
+    assert(!u.draft.threshold && u.draft.rate==9 && u.draft.data_rate==2 && u.draft.point==80);
+    assert(!memcmp(u.cache[4]+16,"Auto  ~23 counts",16));
+    assert(!memcmp(u.cache[10],"Active CH1 - CH2  40..44",24));
+    assert(!memcmp(&arena.config,&manual,sizeof manual));
+    shot("automatic");
+    key(BTN_SELECT); assert(u.draft.threshold==23);
+    key(BTN_RIGHT); assert(u.draft.threshold==24);
+    key(BTN_SELECT); assert(!u.draft.threshold);
+    key(BTN_LEFT); assert(u.draft.threshold==22);
+    u.draft.threshold=3; key(BTN_LEFT); assert(!u.draft.threshold);
+    u.draft.threshold=252; key(BTN_RIGHT); assert(!u.draft.threshold);
+    key(BTN_OK); cl_draw();
+    assert(!arena.config.threshold && arena.config.rate==9 &&
+           arena.config.data_rate==2 && arena.config.point==80 && cl_state==CL_RUN);
+    arena.config=manual;
+    key(BTN_PRM); key(BTN_UP); key(BTN_SELECT);
+    assert(!u.draft.point && u.draft.data_rate==2);
+    key(BTN_UP); key(BTN_AUTO);
+    assert(!u.draft.data_rate && u.draft.rate==9);
+    key(BTN_UP); key(BTN_AUTO);
+    assert(!u.draft.rate && u.draft.threshold==42);
+    key(BTN_MENU); assert(!memcmp(&arena.config,&manual,sizeof manual));
+    key(BTN_PRM); key(BTN_RIGHT);
+    assert(u.auto_counts==204);
+    key(BTN_DOWN); key(BTN_RIGHT);
+    assert(u.auto_counts==178);
+    key(BTN_DOWN); key(BTN_LEFT);
+    assert(u.draft.threshold==177);
+    key(BTN_MOVE);
+    assert(u.draft.source==CM_CH1 && u.draft.invert && !u.draft.threshold &&
+           !u.draft.rate && !u.draft.data_rate && !u.draft.point);
+    key(BTN_PRM); assert(!memcmp(&arena.config,&manual,sizeof manual));
+    key(BTN_PRM); key(BTN_MOVE); key(BTN_TRIGGER); cl_draw();
+    assert(u.page==LIST && !arena.config.threshold && !arena.config.rate);
+}
+
 int main(void)
 {
     cm_session *s=&arena;
@@ -218,6 +278,7 @@ int main(void)
 #ifdef CAN_IMAGE
     check_swcan();
 #endif
+    check_input();
     check_units();
     cm_start(s);
     s->low=21; s->high=25;
@@ -334,7 +395,7 @@ int main(void)
     key(BTN_PRM); key(BTN_RIGHT); key(BTN_PRM);
     assert(u.page==LIST && !s->config.source);
     key(BTN_PRM); key(BTN_RIGHT);
-    check_bar(NULL,NULL,NULL,"< Back");
+    check_bar("All auto",NULL,"Apply","Cancel");
     shot("setup");
     key(BTN_OK);
     cl_draw();
