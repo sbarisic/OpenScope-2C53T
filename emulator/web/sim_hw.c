@@ -340,3 +340,11 @@ void sim_hw_tick(void)
         meter_frame();
     }
 }
+
+/* An idle updater in the native/web emulator never stages or writes flash. */
+#include "fw_loader.h"
+fw_loader_state_t fw_loader_state(void) { return FW_LOADER_IDLE; }
+fw_loader_error_t fw_loader_error(void) { return 0; }
+uint32_t fw_loader_expected(void) { return 0; }
+uint32_t fw_loader_bytes(void) { return 0; }
+bool button_scan_power_pair(void) { return false; }

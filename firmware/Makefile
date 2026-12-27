@@ -1768,3 +1768,10 @@ test-scope-vertical: | $(BUILD_DIR)
 test-meter-series: | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/ui tests/test_meter_series.c -lm -o $(BUILD_DIR)/test_meter_series
 	$(BUILD_DIR)/test_meter_series
+
+.PHONY: test-meter-paint
+test-meter-paint: | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Isrc/fonts -Isrc/drivers -Isrc/ui tests/test_meter_paint.c \
+		src/fonts/font.c src/fonts/font_small.c src/fonts/font_medium.c src/fonts/font_large.c \
+		src/fonts/font_xlarge.c src/fonts/font_huge.c src/fonts/font_unit.c -o $(BUILD_DIR)/test_meter_paint
+	$(BUILD_DIR)/test_meter_paint

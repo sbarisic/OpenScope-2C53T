@@ -357,6 +357,7 @@ static const char *live_symbol(const meter_mode_info_t *m,
     return live_voltage_auto_ac(reading, mode) ? "~" : m->symbol;
 }
 
+#ifndef GUARDED_GUEST
 static const char *live_range_label(const meter_mode_info_t *m,
                                     const meter_reading_t *reading,
                                     uint8_t mode)
@@ -432,6 +433,7 @@ static void draw_main_reading(const meter_mode_info_t *m, const theme_t *th,
 /* Continuity beeps below this many ohms (2026-10-06). Shorted leads read
  * ~0.14 Ohm as a plain resistance, so the chip's own continuity flag alone
  * never fired. Common DMM practice is 10-50 Ohm; the softkey cycles these. */
+#endif
 static const float cont_thresholds[] = { 10.0f, 30.0f, 50.0f, 100.0f };
 #define CONT_THRESHOLD_N (sizeof cont_thresholds / sizeof cont_thresholds[0])
 static uint8_t cont_threshold_idx = 1;      /* 30 Ohm */
@@ -569,6 +571,9 @@ bool meter_screen_needs_periodic_redraw(void)
  * Layout 1: Chart (reading + strip chart)
  * ═══════════════════════════════════════════════════════════════════ */
 
+#ifdef GUARDED_GUEST
+#include "meter_paint.inc"
+#else
 static void draw_meter_chart(const meter_mode_info_t *m, uint8_t mode,
                              const meter_reading_t *reading,
                              float current_val, const char *value_str)
@@ -814,6 +819,8 @@ static void draw_meter_stats(const meter_mode_info_t *m, uint8_t mode,
                          th->text_secondary, th->background, &font_small);
     }
 }
+
+#endif
 
 /* ═══════════════════════════════════════════════════════════════════
  * Softkey UI: big reading, limits, instant hold
@@ -1155,6 +1162,87 @@ static void draw_unit_line(uint16_t x, uint16_t y, uint16_t w, const char *unit,
 
 /* ── Big view ─────────────────────────────────────────────────────── */
 
+#ifdef GUARDED_GUEST
+static const char *display_unit(const meter_mode_info_t *m,
+                                const meter_reading_t *r, uint8_t mode)
+{
+    if (meter_hold_is_on() && mx && mx->held_unit) return mx->held_unit;
+    return live_unit(m, r, mode);
+}
+
+static void draw_meter_big(const meter_mode_info_t *m, uint8_t mode,
+                           const meter_reading_t *r, bool live,
+                           const char *value_str, uint16_t bg, bool repaint)
+{
+    /* The LCD retains the pixels. Only remember the text that produced them.
+     * Unit and AC/DC labels point to static strings from the parser/mode table.
+     * A structural clear already filled every gap between the fields. */
+    static struct {
+        char value[sizeof r->display_str];
+        char sub[48];
+        const char *unit, *acdc;
+        bool huge, auto_on;
+    } last;
+    const theme_t *th = theme_get();
+    uint16_t fg = (bg == th->background) ? th->text_primary : th->background;
+    uint16_t secondary = (bg == th->background) ? th->text_secondary : th->background;
+    const char *unit = display_unit(m, r, mode);
+    const char *acdc = live_ac_dc(m, r, mode);
+    char sub[sizeof last.sub];
+
+    bool auto_on = meter_autoselect_is_running();
+    if (repaint || auto_on != last.auto_on) {
+        draw_badge_row(BIG_BADGE_Y, bg, th);
+        last.auto_on = auto_on;
+    }
+
+    if (repaint || strcmp(value_str, last.value)) {
+        bool huge = font_has_glyphs(value_str, &font_huge);
+        if (huge) {
+            font_update_string_box(0, BIG_READ_Y, BIG_RIGHT,
+                                   !repaint && last.huge ? last.value : NULL,
+                                   value_str, fg, bg, &font_huge, FONT_ALIGN_RIGHT);
+            if (!last.huge)
+                lcd_fill_rect(BIG_RIGHT, BIG_READ_Y, LCD_WIDTH - BIG_RIGHT, font_huge.height, bg);
+        } else {
+            draw_band_text(0, BIG_READ_Y, LCD_WIDTH, font_huge.height, value_str,
+                           fg, bg, &font_large, FONT_ALIGN_CENTER);
+        }
+        last.huge = huge;
+        strcpy(last.value, value_str);
+    }
+
+    if (repaint || last.unit != unit || last.acdc != acdc) {
+        draw_unit_line(4, BIG_UNIT_Y, BIG_RIGHT - 4, unit, acdc, secondary, bg, FONT_ALIGN_RIGHT);
+        last.unit = unit;
+        last.acdc = acdc;
+    }
+
+    /* One quiet line: relative reference, continuity verdict, or min/max. */
+    sub[0] = '\0';
+    int dec = str_decimals(live ? r->display_str : value_str);
+    if (meter_rel_enabled) {
+        char v[16];
+        fmt_float(v, sizeof v, meter_rel_reference, dec);
+        snprintf(sub, sizeof sub, "Relative to %s %s", v, unit);
+    } else if (mode == 7 && live) {
+        snprintf(sub, sizeof sub, "%s  (beeps below %d Ohm)",
+                 meter_continuity_short_active(r, live, r->value) ? "SHORT" : "OPEN",
+                 (int)meter_continuity_threshold());
+    } else if (meter_stats_valid) {
+        char a[16], b[16];
+        fmt_float(a, sizeof a, meter_min_val, dec);
+        fmt_float(b, sizeof b, meter_max_val, dec);
+        snprintf(sub, sizeof sub, "Min %s    Max %s", a, b);
+    }
+    if (repaint || strcmp(sub, last.sub)) {
+        font_update_string_box(0, BIG_SUB_Y, LCD_WIDTH, repaint ? NULL : last.sub,
+                               sub, secondary, bg, &font_medium, FONT_ALIGN_CENTER);
+        strcpy(last.sub, sub);
+    }
+}
+
+#else
 static void draw_meter_big(const meter_mode_info_t *m, uint8_t mode,
                            const meter_reading_t *r, bool live,
                            const char *value_str, uint16_t bg)
@@ -1212,6 +1300,8 @@ static void draw_meter_big(const meter_mode_info_t *m, uint8_t mode,
     lcd_fill_rect(0, BIG_SUB_Y + font_medium.height, LCD_WIDTH,
                   METER_BOTTOM - (BIG_SUB_Y + font_medium.height), bg);
 }
+
+#endif
 
 /* ── Limits view ──────────────────────────────────────────────────── */
 
@@ -1661,6 +1751,10 @@ void draw_meter_screen(void)
     if (full_clear) {
         lcd_fill_rect(0, METER_TOP, LCD_WIDTH, METER_BOTTOM - METER_TOP, clear_bg);
         meter_screen_full_clear_count++;
+#ifdef GUARDED_GUEST
+    } else if (!in_place) {
+        meter_screen_partial_clear_count++;
+#endif
     } else if (in_place) {
         /* Big and Limits repaint every pixel of their area in place. */
     } else {
@@ -1716,6 +1810,16 @@ void draw_meter_screen(void)
         if (bar_pct > 1.0f) bar_pct = 1.0f;
     }
 
+#ifdef GUARDED_GUEST
+    if (!in_place) compact_reading(m, mode, &reading, value_str, full_clear);
+    switch (meter_layout) {
+    case METER_LAYOUT_CHART:
+        draw_meter_chart(current_val, full_clear);
+        break;
+    case METER_LAYOUT_STATS:
+        draw_meter_stats(m, full_clear);
+        break;
+#else
     switch (meter_layout) {
     case METER_LAYOUT_CHART:
         draw_meter_chart(m, mode, &reading, current_val, value_str);
@@ -1723,6 +1827,7 @@ void draw_meter_screen(void)
     case METER_LAYOUT_STATS:
         draw_meter_stats(m, mode, &reading, current_val, value_str);
         break;
+#endif
     case METER_LAYOUT_FUSE: {
         /* The drop across the fuse, in mV, from a DC-volts reading (held
          * while HOLD is on). Anything else is "no reading", never a guess.
@@ -1754,7 +1859,11 @@ void draw_meter_screen(void)
         draw_meter_limits(m, mode, &reading, has_live_reading, value_str);
         break;
     default:
+#ifdef GUARDED_GUEST
+        draw_meter_big(m, mode, &reading, has_live_reading, value_str, clear_bg, full_clear);
+#else
         draw_meter_big(m, mode, &reading, has_live_reading, value_str, clear_bg);
+#endif
         break;
     }
 
