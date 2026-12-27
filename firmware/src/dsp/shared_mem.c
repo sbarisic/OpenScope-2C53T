@@ -24,6 +24,7 @@ static const char *owner_names[SHMEM_OWNER_COUNT] = {
     "Bode",
     "Module",
     "Display",
+    "USB streaming",
 };
 
 /* RAM needs per owner */
@@ -37,6 +38,7 @@ static const uint32_t owner_needs[SHMEM_OWNER_COUNT] = {
     SHMEM_NEED_BODE,
     0, /* Module — variable, not known at compile time */
     SHMEM_NEED_DISPLAY,
+    SHMEM_POOL_SIZE,
 };
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -45,6 +47,7 @@ static const uint32_t owner_needs[SHMEM_OWNER_COUNT] = {
 
 uint8_t *shared_mem_acquire(shmem_owner_t owner)
 {
+    if (current_owner == SHMEM_OWNER_STREAM && owner != current_owner) return NULL;
     if (current_owner != owner) {
         /* New owner — zero the pool so stale data doesn't cause issues */
         memset(pool, 0, SHMEM_POOL_SIZE);
@@ -54,9 +57,14 @@ uint8_t *shared_mem_acquire(shmem_owner_t owner)
     return pool;
 }
 
+void shared_mem_release_stream(void)
+{
+    if (current_owner == SHMEM_OWNER_STREAM) current_owner = SHMEM_OWNER_NONE;
+}
+
 void shared_mem_release(void)
 {
-    current_owner = SHMEM_OWNER_NONE;
+    if (current_owner != SHMEM_OWNER_STREAM) current_owner = SHMEM_OWNER_NONE;
 }
 
 shmem_owner_t shared_mem_owner(void)
