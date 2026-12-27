@@ -1,5 +1,6 @@
 #include "instrument_menu.h"
 #include "battery.h"
+#include "battery_profile.h"
 #include "scope_state.h"
 #include "scope_cal.h"
 #include "scope_softkey.h"
@@ -33,8 +34,14 @@ typedef union { uint32_t word; menu_state_t path; } snapshot_t;
 _Static_assert(sizeof(menu_state_t)==4,"menu snapshot must be one word");
 static volatile uint32_t published;
 menu_state_t menu_current(void) { return ((snapshot_t){.word=published}).path; }
-static void publish(menu_state_t s) { published=((snapshot_t){.path=s}).word; }
-void menu_cancel(void) { published=0; }
+static void publish(menu_state_t s)
+{
+#ifdef BATTERY_PROFILES
+    if (s.child!=IM_BATTERY) bp_choice=BP_NORMAL;
+#endif
+    published=((snapshot_t){.path=s}).word;
+}
+void menu_cancel(void) { publish((menu_state_t){0}); }
 
 typedef struct {
     const char *title;
@@ -189,6 +196,14 @@ bool menu_key(button_id_t k)
     }
     if (!s.root) return false;
     if (s.child==IM_BATTERY) {
+#ifdef BATTERY_PROFILES
+        bp_touch();
+        if (!bp_duty) return true; /* First tap wakes without changing anything. */
+        if (k==BTN_SELECT) {
+            bp_choice=bp_target((bp_choice+1u)%BP_COUNT,bp_busy());
+            return true;
+        }
+#endif
         if (k==BTN_MENU || k==BTN_LEFT || k==BTN_OK) {
             s.child=IM_TOOLSET;
             publish(s);
@@ -342,7 +357,14 @@ static void battery_draw(bool fresh)
 {
     static uint32_t tick;
     battery_info_t b=battery_info();
+#ifdef BATTERY_PROFILES
+    static unsigned old;
+    unsigned state=bp_active ? bp_active : bp_busy() ? BP_COUNT : BP_NORMAL;
+    if (!fresh && tick==b.tick && old==state) return;
+    old=state;
+#else
     if (!fresh && tick==b.tick) return;
+#endif
     tick=b.tick;
     const theme_t *t=theme_get();
     unsigned bg=t->background, panel=t->status_bar_bg;
@@ -355,7 +377,11 @@ static void battery_draw(bool fresh)
         lcd_fill_rect(12,49,79,30,bg);
         font_draw_string(10,126,"History  /  60 s",t->text_secondary,bg,&font_small);
         lcd_fill_rect(0,209,320,31,panel);
+#ifdef BATTERY_PROFILES
+        font_draw_string(8,218,"MENU Back   SELECT Profile",t->text_primary,panel,&font_small);
+#else
         font_draw_string(10,218,"MENU  Back",t->text_primary,panel,&font_small);
+#endif
     }
     static const char *const states[]={"Check pins","Complete","Charging","Idle","Checking"};
     char str[48];
@@ -367,16 +393,28 @@ static void battery_draw(bool fresh)
     if (w) lcd_fill_rect(14,72,w,5,color);
     if (w<75) lcd_fill_rect(14+w,72,75-w,5,panel);
     if (b.mv) snprintf(str,sizeof(str),"%u.%03u V",b.mv/1000,b.mv%1000);
-    else snprintf(str,sizeof(str),"%s",b.valid<5?"ADC error":"-- V");
+    else snprintf(str,sizeof(str),"%s",b.valid<48?"ADC error":"-- V");
     font_draw_string_box(104,52,119,str,t->text_primary,bg,&font_large,FONT_ALIGN_CENTER);
     font_draw_string_box(223,56,93,states[b.state],b.state==BAT_CONFLICT?t->warning:t->highlight,
                          bg,&font_medium,FONT_ALIGN_CENTER);
-    snprintf(str,sizeof(str),"ADC %u    %u/9    Spread %u mV",b.raw,b.valid,b.spread);
-    font_draw_string_box(10,89,300,str,t->text_primary,bg,&font_small,FONT_ALIGN_LEFT);
-    snprintf(str,sizeof(str),"PC7 %s    PC14 %s",b.pins&1?"High":"Low",b.pins&2?"High":"Low");
-    font_draw_string_box(10,105,300,str,t->text_secondary,bg,&font_small,FONT_ALIGN_LEFT);
+    snprintf(str,sizeof(str),"ADC %u   Ref %u   %u/64   Span %u mV",b.raw,b.ref,b.valid,b.spread);
+    font_draw_string_box(10,88,300,str,t->text_primary,bg,&font_small,FONT_ALIGN_LEFT);
+    if (b.valid>=48) snprintf(str,sizeof(str),"ADC supply ~%u.%03u V",b.supply/1000,b.supply%1000);
+    else snprintf(str,sizeof(str),"ADC supply --");
+    font_draw_string_box(10,105,165,str,t->highlight,bg,&font_small,FONT_ALIGN_LEFT);
+    snprintf(str,sizeof(str),"PC7 %s   PC14 %s",b.pins&1?"H":"L",b.pins&2?"H":"L");
+    font_draw_string_box(175,105,135,str,t->text_secondary,bg,&font_small,FONT_ALIGN_RIGHT);
+#ifdef BATTERY_PROFILES
+    static const char *const profiles[]={"Normal","Eco 20%","Deep charge","Busy"};
+    font_draw_string_box(202,25,110,profiles[state],state==BP_COUNT?t->warning:t->highlight,
+                         bg,&font_small,FONT_ALIGN_RIGHT);
+    font_draw_string_box(222,218,90,b.usb?"USB host":"No host",
+                         b.usb?t->success:t->text_secondary,panel,&font_small,FONT_ALIGN_RIGHT);
+#else
+    font_draw_string_box(218,25,92,"Estimate",t->text_secondary,bg,&font_small,FONT_ALIGN_RIGHT);
     font_draw_string_box(130,218,180,b.usb?"USB host connected":"No USB host",
                          b.usb?t->success:t->text_secondary,panel,&font_small,FONT_ALIGN_RIGHT);
+#endif
     battery_plot(t,b);
     lcd_protect(0,18,320,222);
 }

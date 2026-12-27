@@ -6,7 +6,10 @@
 static battery_filter_t filter = { .info.state = BAT_PENDING };
 static volatile battery_info_t published = { .state = BAT_PENDING };
 static volatile uint16_t history[BAT_HISTORY];
-static uint8_t adc_ready;
+static volatile battery_record_t records[2];
+static battery_window_t window;
+static volatile uint8_t adc_ready;
+static uint8_t countdown, pending;
 
 void battery_adc_init(void)
 {
@@ -27,14 +30,21 @@ void battery_adc_init(void)
 
     adc_base_config_type adc_cfg;
     adc_base_default_para_init(&adc_cfg);
-    adc_cfg.sequence_mode = FALSE;
+    adc_cfg.sequence_mode = TRUE;
     adc_cfg.repeat_mode = FALSE;
     adc_cfg.data_align = ADC_RIGHT_ALIGNMENT;
     adc_cfg.ordinary_channel_length = 1;
     adc_base_config(ADC1, &adc_cfg);
 
-    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_9, 1, ADC_SAMPLETIME_239_5);
-    adc_ordinary_conversion_trigger_set(ADC1, ADC12_ORDINARY_TRIG_SOFTWARE, TRUE);
+    /* Independent result registers avoid DMA contention with CAN/flash.
+     * Discard the first conversion after each mux change. At 20 MHz the
+     * 239.5-cycle aperture exceeds VINTRV's minimum 5.1 us. */
+    adc_tempersensor_vintrv_enable(TRUE);
+    adc_preempt_channel_length_set(ADC1, 4);
+    for (unsigned rank=1; rank<=4; ++rank)
+        adc_preempt_channel_set(ADC1, rank<=2 ? ADC_CHANNEL_9 : ADC_CHANNEL_17,
+                                rank, ADC_SAMPLETIME_239_5);
+    adc_preempt_conversion_trigger_set(ADC1, ADC12_PREEMPT_TRIG_SOFTWARE, TRUE);
     adc_enable(ADC1, TRUE);
 
     /* Calibration with timeout */
@@ -49,32 +59,69 @@ void battery_adc_init(void)
     adc_ready = !adc_calibration_status_get(ADC1);
 }
 
-static uint16_t read_raw(void)
+/* TMR3 launches at staggered intervals and collects on the next tick.
+ * A late or incomplete sequence cannot recycle the preceding sample. */
+void battery_tick_1ms(void)
 {
-    adc_flag_clear(ADC1, ADC_CCE_FLAG);
-    adc_ordinary_software_trigger_enable(ADC1, TRUE);
-    for (unsigned t = 0; t < 4096; ++t)
-        if (adc_flag_get(ADC1, ADC_CCE_FLAG) != RESET)
-            return adc_ordinary_conversion_data_get(ADC1);
-    return 0;
+    if (!adc_ready) return;
+    if (pending) {
+        pending=0;
+        if (adc_flag_get(ADC1,ADC_PCCE_FLAG)!=RESET) {
+            unsigned i=window.count++;
+            window.raw[i]=ADC1->pdt2;
+            window.ref[i]=ADC1->pdt4;
+        }
+    }
+    if (window.count>=BAT_SAMPLES) return;
+    if (countdown) { --countdown; return; }
+    static const uint8_t spacing[]={13,16,15,12,17,14,16,17};
+    countdown=spacing[window.count%8]-1;
+    adc_flag_clear(ADC1,ADC_PCCE_FLAG);
+    adc_preempt_software_trigger_enable(ADC1,TRUE);
+    pending=1;
 }
 
 void battery_update(void)
 {
-    uint16_t samples[BAT_BURST] = {0};
-    if (adc_ready) {
-        for (unsigned i = 0; i < BAT_BURST; ++i)
-            if (!(samples[i] = read_raw())) break;
+    /* Hand off one window without blocking any interrupt during filtering. */
+    uint8_t ready=adc_ready;
+    adc_ready=0;
+    __DMB();
+    unsigned port=GPIOC->idt;
+    unsigned pins=((port>>7)&1u)|((port>>13)&2u);
+    unsigned usb=usb_debug_connected();
+    static uint8_t previous, settled;
+    if (usb!=previous) {
+        previous=usb;
+        settled=0;
     }
-    unsigned port = GPIOC->idt;
-    unsigned pins = ((port >> 7) & 1u) | ((port >> 13) & 2u);
-    battery_filter(&filter, samples, pins, usb_debug_connected());
-    const battery_info_t *b = &filter.info;
-    uint32_t mask = __get_PRIMASK();
+    battery_filter(&filter,&window,pins,usb);
+    const battery_info_t *b=&filter.info;
+    if (!b->mv) settled=0;
+    else if (settled<5) ++settled;
+    window.count=0;
+    countdown=pending=0;
+    __DMB();
+    adc_ready=ready;
+
+    uint32_t mask=__get_PRIMASK();
     __disable_irq();
-    history[b->tick % BAT_HISTORY] = b->mv ? battery_mv(b->raw) : 0;
-    published = *b;
+    history[b->tick%BAT_HISTORY]=b->mv ? b->sample : 0;
+    published=*b;
+    /* Retain the last fully settled second in either USB state across a
+     * cable change. USB configured distinguishes hosts, not power sources. */
+    if (settled>=5)
+        records[usb]=(battery_record_t){b->tick,b->raw,b->ref,b->supply,b->sample,b->spread};
     __set_PRIMASK(mask);
+}
+
+battery_record_t battery_record(unsigned usb)
+{
+    uint32_t mask=__get_PRIMASK();
+    __disable_irq();
+    battery_record_t r=records[!!usb];
+    __set_PRIMASK(mask);
+    return r;
 }
 
 battery_info_t battery_info(void)

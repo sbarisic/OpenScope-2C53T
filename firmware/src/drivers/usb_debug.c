@@ -29,6 +29,7 @@
 #include "audio_service.h"
 #include "esp_comm.h"
 #include "battery.h"
+#include "battery_profile.h"
 #include "button_scan.h"
 
 /* On the bench unit USB CDC never enumerates (error -71, unsolved), yet
@@ -6728,6 +6729,18 @@ static void cmd_battery(void)
     usb_debug_printf("tick=%lu raw=%u n=%u spread_mV=%u mV=%u pct=%u usb=%u PC7=%u PC14=%u state=%u low=%u\r\n",
                      (unsigned long)b.tick, b.raw, b.valid, b.spread, b.mv, b.pct,
                      b.usb, b.pins & 1, b.pins >> 1, b.state, b.low);
+    usb_debug_printf("ref=%u supply_mV=%u sample_mV=%u\r\n",b.ref,b.supply,b.sample);
+#ifdef BATTERY_PROFILES
+    usb_debug_printf("profile=%u duty=%u parked=%u faults=%lu sleeps=%lu gen=%lu busy=%u\r\n",
+                     bp_active,bp_duty,bp_parked,(unsigned long)bp_faults,(unsigned long)bp_sleeps,
+                     (unsigned long)fpga_acq_frame_generation(),bp_busy());
+#endif
+    for (unsigned i=0;i<2;++i) {
+        battery_record_t r=battery_record(i);
+        if (r.tick)
+            usb_debug_printf("last_host%u tick=%lu raw=%u ref=%u supply_mV=%u sample_mV=%u spread_mV=%u\r\n",
+                             i,(unsigned long)r.tick,r.raw,r.ref,r.supply,r.sample,r.spread);
+    }
 }
 
 static void cmd_uptime(void)
@@ -9487,6 +9500,10 @@ static esp_wave_result_t remote_waveform(uint8_t mask, esp_wave_snapshot_t *w)
 
     if (current_mode != MODE_OSCILLOSCOPE)
         return ESP_WAVE_WRONG_MODE;
+#ifdef BATTERY_PROFILES
+    bp_wave_request();
+    if (bp_active || bp_parked) return ESP_WAVE_BUSY;
+#endif
     if (!fpga_data_ready())
         return ESP_WAVE_NO_DATA;
 #ifdef FPGA_FAST_SNAPSHOTS

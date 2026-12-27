@@ -912,16 +912,34 @@ void lcd_set_orientation(uint8_t madctl)
 
 void lcd_set_brightness(uint8_t level)
 {
-    /*
-     * Backlight control depends on hardware wiring.
-     * The 2C53T may use:
-     *   - A GPIO pin with PWM for backlight dimming
-     *   - FPGA command 0x38 for brightness (from 1013D documentation)
-     *
-     * TODO: Determine actual backlight control method from hardware.
-     * For now, this is a placeholder.
-     */
+#if defined(AWG) && !defined(EMULATOR_BUILD) && !defined(LCD_HOST_BUS)
+    /* V1.2.0 0x0800B448 and docs/re/system_map_corrections.md §7:
+     * PB8 is TMR10_CH1, active high. Match stock's 10 kHz, PR=99.
+     * PB9 is independent (audio). At full brightness hand PB8 back to
+     * GPIO so boot, fault and updater paths can drive it normally. */
+    if (level>=100) {
+        GPIOB->scr=1u<<8;
+        GPIOB->cfghr=(GPIOB->cfghr & ~15u) | 3u;
+        TMR10->ctrl1=0;
+        crm_periph_clock_enable(CRM_TMR10_PERIPH_CLOCK,FALSE);
+        return;
+    }
+    crm_periph_clock_enable(CRM_TMR10_PERIPH_CLOCK,TRUE);
+    crm_clocks_freq_type clk;
+    crm_clocks_freq_get(&clk);
+    uint32_t hz=clk.apb2_freq * (CRM->cfg_bit.apb2div>=4 ? 2u : 1u);
+    TMR10->ctrl1=0;
+    TMR10->div=hz/1000000u-1u;
+    TMR10->pr=99;
+    TMR10->cm1=0x68; /* PWM1, buffered compare */
+    TMR10->c1dt=level;
+    TMR10->cctrl=1;
+    TMR10->swevt=1;
+    TMR10->ctrl1=0x81;
+    GPIOB->cfghr=(GPIOB->cfghr & ~15u) | 0xbu;
+#else
     (void)level;
+#endif
 }
 
 /*

@@ -2,6 +2,7 @@
  * reverse_engineering/analysis_v120/button_map_confirmed.md.
  * Pair detection and column settling still need a physical check. */
 #include "button_scan.h"
+#include "battery.h"
 #include "task.h"
 
 static QueueHandle_t s_button_queue;
@@ -84,6 +85,9 @@ void TMR3_GLOBAL_IRQHandler(void)
             overflow = true;
         }
     }
+#ifndef SDR_GUEST
+    battery_tick_1ms();
+#endif
     ++key_scans;
     uint32_t elapsed = DWT->CYCCNT - start;
     if (elapsed > key_max_cycles) key_max_cycles = elapsed;

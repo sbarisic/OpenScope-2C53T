@@ -22,6 +22,7 @@
  */
 
 #include "fpga.h"
+#include "battery_profile.h"
 #include "meter_interlock.h"
 #include "acquire_rate.h"
 #include "stream.h"
@@ -4816,6 +4817,30 @@ static void poll_edge_counter(const scope_state_t *ss, bool reset)
 }
 #endif
 
+#ifdef BATTERY_PROFILES
+volatile uint8_t bp_parked;
+volatile uint32_t bp_faults;
+
+/* cap3_top.v: 01 0c selects the slow bank (fast overrides clock hold).
+ * 0d 03 then holds both antiphase converter outputs static. This is
+ * clock suppression, not a power switch: the PLL and DMM remain live.
+ * Verify the diagnostic mode bits, not an inferred supply current. */
+static bool battery_clocks(unsigned profile)
+{
+    unsigned errors=fpga.spi3_hw_timeouts;
+    unsigned mode=profile==BP_DEEP ? 3 : 0;
+    if (profile) fpga_scope_write_reg(0x01,0x0c);
+    fpga_scope_write_reg(0x0d,mode);
+    if (!profile) fpga_scope_write_reg(0x01,acq_rate_idx);
+    uint8_t d[16];
+    SPI3_CS_ASSERT();
+    for (unsigned i=0;i<sizeof d;i++) d[i]=spi3_xfer(i?0xff:0x0e);
+    SPI3_CS_DEASSERT();
+    return errors==fpga.spi3_hw_timeouts && d[3]==0xa5 &&
+           (d[8]&15)==mode && d[14]==0x53 && d[15]==1;
+}
+#endif
+
 static void fpga_warmtest_acq_task(void *pv)
 {
     (void)pv;
@@ -4877,6 +4902,35 @@ static void fpga_warmtest_acq_task(void *pv)
                 || cl_active()
 #endif
                 ) wf_stop();
+        }
+#endif
+#ifdef BATTERY_PROFILES
+        /* Sole SPI owner, between complete records. Restore before acking a
+         * different client's pause, never during its transaction. */
+        unsigned profile=bp_active;
+        if (acq_pause_req || stream_active() || aw_live.edge
+#ifdef CAN_LISTEN
+            || cl_active()
+#endif
+            ) profile=BP_NORMAL;
+        if (profile!=bp_parked) {
+#ifdef FPGA_WATERFALL
+            wf_stop();
+#endif
+            if (!battery_clocks(profile)) {
+                ++bp_faults;
+                bp_choice=BP_NORMAL;
+                profile=BP_NORMAL;
+                (void)battery_clocks(BP_NORMAL);
+            }
+            bp_parked=profile;
+            held=true;
+            capture_in_flight=false;
+            acq_reprime_req=true;
+        }
+        if (profile) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
         }
 #endif
         /* Park point for fpga_acq_pause(): always between CS frames, so a

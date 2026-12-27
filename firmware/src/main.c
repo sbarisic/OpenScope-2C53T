@@ -48,6 +48,11 @@ extern void system_clock_config(void);
 #include "continuity_buzzer.h"
 #include "dfu_boot.h"
 #include "battery.h"
+#include "battery_profile.h"
+#ifdef BATTERY_PROFILES
+#include "awg_output.h"
+#include "fw_loader.h"
+#endif
 #include "fpga.h"
 #include "meter_autoselect.h"
 #include "meter_interlock.h"
@@ -725,6 +730,64 @@ static void scope_render_inner(uint32_t frame, redraw_action_t action)
  * one-second battery/status job with the low-priority display loop. */
 static bool display_owns_status;
 static void update_status(unsigned periods);
+
+#ifdef BATTERY_PROFILES
+volatile uint8_t bp_choice, bp_active, bp_duty=100;
+volatile uint32_t bp_sleeps;
+static volatile uint32_t bp_key_ms, bp_wave_ms;
+static volatile bool bp_seen_wave;
+
+void bp_wave_request(void)
+{
+    bp_wave_ms=xTaskGetTickCount();
+    bp_seen_wave=true;
+}
+
+void bp_touch(void) { bp_key_ms=xTaskGetTickCount(); }
+
+bool bp_busy(void)
+{
+    return aw_busy() || siggen_get_config()->output_enabled || gen_fsk_active() ||
+           meter_log_active() || guard_active() || meter_autoselect_is_running() ||
+           stream_active() || fw_loader_active() || fpga_holdlog_active() ||
+#ifdef CAN_LISTEN
+           cl_active() ||
+#endif
+           bp_recent(xTaskGetTickCount(),bp_wave_ms,bp_seen_wave);
+}
+
+void vApplicationIdleHook(void)
+{
+    /* Cortex-M4 ordinary sleep only. Preserve the PLL, USB, ADC sampling,
+     * 1 ms scheduler tick and watchdog. An interrupt ends WFI and a missed
+     * wakeup is bounded by the next tick. Count entries, not energy. */
+    if (bp_active) {
+        ++bp_sleeps;
+        __DSB();
+        __WFI();
+        __ISB();
+    }
+}
+
+static bool battery_display(void)
+{
+    if (!bp_choice && !bp_active) return false;
+    bool leave=menu_current().child!=IM_BATTERY || ui_modal_active || bp_busy();
+    if (leave) bp_choice=BP_NORMAL;
+    unsigned profile=bp_target(bp_choice,leave);
+    if (bp_active && !profile) {
+        display_repaint=true;
+        display_history_reset();
+    }
+    bp_active=profile;
+    unsigned duty=bp_light(profile,xTaskGetTickCount(),bp_key_ms);
+    if (duty!=bp_duty) {
+        lcd_set_brightness(duty);
+        bp_duty=duty;
+    }
+    return profile!=BP_NORMAL;
+}
+#endif
 #endif
 
 #if defined(DISPLAY_PIPELINE) && !defined(SDR_GUEST)
@@ -800,6 +863,20 @@ static void vDisplayTask(void *pvParameters)
 #endif
         /* Preserve the legacy 50 ms animation time base even if the
          * display task wakes for a command or a calibration sample. */
+#ifdef BATTERY_PROFILES
+        if (battery_display()) {
+            /* Leave screenshot synchronization and the battery timer above
+             * this point. No hidden FFT, acquisition display or animations.
+             * Meter safety and audio consumers still see the live DMM. */
+            bool got=xQueueReceive(xDisplayQueue,&cmd,pdMS_TO_TICKS(40))==pdTRUE;
+            health_checkin(health_slot_display);
+            if (!battery_display()) continue;
+            if (current_mode==MODE_MULTIMETER) (void)meter_observe();
+            if (got && cmd==DCMD_DRAW_STATUS_BAR && bp_duty) draw_status_bar();
+            if (bp_duty) (void)menu_draw();
+            continue;
+        }
+#endif
         uint32_t wait=display_wait();
 #ifdef FEATURE_FFT
         if (wait>1 && spectrum_spare(display_clock.next)) wait=1;

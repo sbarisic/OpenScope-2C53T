@@ -249,7 +249,7 @@ void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg);
 void lcd_draw_string(uint16_t x, uint16_t y, const char *str, uint16_t fg, uint16_t bg);
 
 /* Display control */
-void lcd_set_brightness(uint8_t level);  /* If backlight PWM is available */
+void lcd_set_brightness(uint8_t level);  /* PB8 duty percent, 100 restores GPIO */
 void lcd_display_on(void);
 void lcd_display_off(void);
 void lcd_set_orientation(uint8_t madctl);
