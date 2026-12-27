@@ -1679,3 +1679,8 @@ test-edge-counter: $(BUILD_DIR)/test_edge_counter
 
 $(BUILD_DIR)/test_edge_counter: tests/test_edge_counter.c src/dsp/edge_counter.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/dsp $< -o $@
+
+.PHONY: test-image-request
+test-image-request: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/drivers tests/test_image_request.c -o $(BUILD_DIR)/test_image_request
+	$(BUILD_DIR)/test_image_request

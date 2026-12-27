@@ -9,19 +9,22 @@ const char fpga_payload_name[]="openscope-instrument";
 /* All callers own SPI3 exclusively. Preflight the immutable image before
  * CS goes low. A page is valid until the next decode on the same bus. */
 static uint8_t block[WIRE_PAGE];
-static const uint8_t *cursor;
 bool fpga_validate(const fpga_payload_t *image)
 {
-    cursor=image->bytes+HEADER_BYTES;
     return wire_check(image->bytes,image->stored,image==&fpga_payload ? 1:2,block);
 }
 const uint8_t *fpga_page(const fpga_payload_t *image,unsigned offset,unsigned *n)
 {
     *n=image->size-offset;
     if (*n>WIRE_PAGE) *n=WIRE_PAGE;
+    /* Derive the page from this reader's offset. A second preflight or
+     * diagnostic reader cannot advance another loader's cursor. At most
+     * 28 short length fields precede the requested page. */
+    const uint8_t *cursor=image->bytes+HEADER_BYTES;
+    for (unsigned i=0;i<offset/WIRE_PAGE;i++)
+        cursor+=2+(cursor[0] | cursor[1]<<8);
     unsigned len=cursor[0] | cursor[1]<<8;
     (void)wire_block(cursor+2,len,block,*n);
-    cursor+=2+len;
     return block;
 }
 #else

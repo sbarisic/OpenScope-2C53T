@@ -5529,13 +5529,9 @@ static uint8_t upload_image(const fpga_payload_t *image)
  * A one-shot, complementary pair never requests another reset at boot. */
 static volatile uint32_t image_request[2] __attribute__((section(".noinit")));
 static unsigned boot_image;
-#define IMAGE_TAG 0x53504c40u
 unsigned stream_boot_image(void)
 {
-    uint32_t tag=image_request[0], inverse=image_request[1];
-    image_request[0]=image_request[1]=0;
-    boot_image=(stream_sw_reset && tag==~inverse && (tag==IMAGE_TAG+IMAGE_USB ||
-                tag==IMAGE_TAG+IMAGE_RETURN)) ? tag-IMAGE_TAG : IMAGE_NORMAL;
+    boot_image=image_consume(image_request,stream_sw_reset);
     return boot_image;
 }
 #endif
@@ -5617,9 +5613,7 @@ bool stream_hw_image(bool streaming)
         fpga_scope_write_reg(0x01,0x0c);
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-    uint32_t tag=IMAGE_TAG+(streaming ? IMAGE_USB : IMAGE_RETURN);
-    image_request[1]=~tag;
-    image_request[0]=tag;
+    image_post(image_request,streaming);
     __DSB();
     NVIC_SystemReset();
     return false;

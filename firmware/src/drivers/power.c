@@ -4,6 +4,9 @@
  */
 
 #include "power.h"
+#ifdef STREAM_BITMAP
+#include "image_request.h"
+#endif
 
 bool power_charge_req_valid(uint32_t ctrlsts, bool charge_req)
 {
@@ -114,8 +117,7 @@ power_boot_t power_boot_decide(void)
     uint32_t ctrlsts = CRM->ctrlsts;
 #ifdef STREAM_BITMAP
     extern bool stream_sw_reset;
-    stream_sw_reset = (ctrlsts & (POWER_RSTF_SW | POWER_RSTF_POR | POWER_RSTF_WDT |
-                     POWER_RSTF_WWDT | POWER_RSTF_LP)) == POWER_RSTF_SW;
+    stream_sw_reset = image_software_reset(ctrlsts);
 #endif
     CRM->ctrlsts_bit.rstfc = 1;            /* clear for the next boot */
 
