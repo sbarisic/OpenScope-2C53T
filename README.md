@@ -1,5 +1,7 @@
 # OpenScope 2C53T
 
+> **main-backports** · [Experimental instrument and streaming guest](docs/design/main-backports.md). Offline validation only. The guest overlaps the resident OpenScope and SDR layout.
+
 **Open-source firmware for the FNIRSI 2C53T, a $76 handheld oscilloscope, multimeter and signal generator.**
 
 | Scope | Spectrum | Multimeter |

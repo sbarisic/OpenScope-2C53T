@@ -1,5 +1,10 @@
 # Our own FPGA design for the 2C53T
 
+## Backport designs
+
+[Build and validation notes](../docs/design/main-backports.md) cover the dual-image guest. Operation 0x0E returns 53 01 at bytes 14–15 and D2 01 (instrument) or D2 3F (streaming) at 18–19, counting the opcode byte as zero. On the instrument design, byte 30 is C1, bytes 20 and 31 bracket a 24-bit big-endian CH1 rising-edge total in bytes 21–23. Reject a torn stamp, missing clock lock or unsupported rate. A gate lasts 2^20 oscillator cycles. The caller must handle counter wrap and invalidate old measurements on a settings change.
+
+
 The 2C53T's FPGA (a Gowin GW1N-2) is loaded by the firmware at every boot. This
 folder holds a design we wrote ourselves and the open-source build for it. It
 replaces FNIRSI's bitstream, and it does things stock's doesn't:
