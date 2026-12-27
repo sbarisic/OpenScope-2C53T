@@ -745,13 +745,27 @@ test-redraw-gate: $(BUILD_DIR)/test_redraw_gate
 # Font drawing against counting LCD stubs: right-aligned edge labels keep
 # their last glyph, opaque strings own the gaps between glyphs. Each with a
 # negative control. See tests/test_font.c.
-$(BUILD_DIR)/test_font: tests/test_font.c src/fonts/font.c src/fonts/font.h \
+$(BUILD_DIR)/test_font: tests/test_font.c src/fonts/font.c src/fonts/font.h src/fonts/font_blend.h \
                         src/fonts/font_small.c src/fonts/font_medium.c \
                         src/fonts/font_large.c src/fonts/font_xlarge.c \
                         src/fonts/font_huge.c src/fonts/font_unit.c | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/fonts -Isrc/drivers $< src/fonts/font.c \
 		src/fonts/font_small.c src/fonts/font_medium.c src/fonts/font_large.c \
 		src/fonts/font_xlarge.c src/fonts/font_huge.c src/fonts/font_unit.c -o $@
+
+TRIM_SIZES := small medium large
+ORIG_FONTS := $(addprefix $(BUILD_DIR)/original_,$(addsuffix .o,$(TRIM_SIZES)))
+TRIM_FONTS := $(addprefix $(BUILD_DIR)/trimmed_font_,$(addsuffix .c,$(TRIM_SIZES)))
+
+$(BUILD_DIR)/original_%.o: src/fonts/font_%.c src/fonts/font.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Dfont_$*=original_$* -c $< -o $@
+
+.PHONY: test-font-trim
+test-font-trim: $(TRIM_FONTS) $(ORIG_FONTS)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -DFONT_CROP -Isrc/fonts -Isrc/drivers \
+		tests/test_font.c src/fonts/font.c src/fonts/font_xlarge.c src/fonts/font_huge.c \
+		src/fonts/font_unit.c $^ -o $(BUILD_DIR)/test_font_trim
+	$(BUILD_DIR)/test_font_trim
 
 test-font: $(BUILD_DIR)/test_font
 	$<
@@ -1728,3 +1742,11 @@ test-fft-compact: $(BUILD_DIR)/fft_quarter.h
 	    $(addprefix CMSIS-DSP/Source/TransformFunctions/,arm_cfft_f32.c arm_cfft_init_f32.c arm_cfft_radix8_f32.c arm_rfft_fast_f32.c arm_rfft_fast_init_f32.c) \
 	    CMSIS-DSP/Source/CommonTables/arm_common_tables.c CMSIS-DSP/Source/CommonTables/arm_const_structs.c -lm -o $(BUILD_DIR)/test_fft_compact
 	$(BUILD_DIR)/test_fft_compact
+
+ifeq ($(BACKPORTS),1)
+$(BUILD_DIR)/font.o: CFLAGS += -DFONT_CROP
+$(addprefix $(BUILD_DIR)/,font_small.o font_medium.o font_large.o): $(BUILD_DIR)/%.o: $(BUILD_DIR)/trimmed_%.c Makefile
+	$(CC) -c $(CFLAGS) $< -o $@
+endif
+$(BUILD_DIR)/trimmed_font_%.c: src/fonts/font_%.c ../scripts/trim_font.py | $(BUILD_DIR)
+	python3 ../scripts/trim_font.py $< $@
