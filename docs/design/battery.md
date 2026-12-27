@@ -18,11 +18,14 @@ A USB host connection and charger activity are independent indicators. USB means
 
 ## Estimated runtime
 
-[Three discharge runs, 97 samples and a replay tool](../validation/battery/README.md) show how the estimates vary with the load history and cell model.
+[Four discharge runs, 149 averages and replay instructions](../validation/battery/README.md) show how the estimates vary with the load history and cell model.
 
-The streaming instrument tracks battery discharge in the background. Open
-**Toolset → Battery Diagnostics** to see the estimate above the 60-second
-graph. **Run 3/10 min** shows progress toward the first estimate.
+The streaming instrument tracks battery discharge in the background.
+The meter, generator and settings headers show the percentage and estimated
+time remaining together, for example **63% 1h30min**. The oscilloscope keeps
+its compact percentage beside the trigger readout.
+Open **Toolset → Battery Diagnostics** to see the estimate above the
+60-second graph. **Run 35/60 s** shows progress toward the first estimate.
 **Run ~3h 05m** gives a projection at the recent load, rounded to five
 minutes. **Unsteady** means there is no consistent downward trend.
 **Run --** means there is no usable discharge history or the device is
@@ -41,7 +44,7 @@ The references differ by about 33 percentage points near 3.70 V.
 Neither characterizes this particular cell, load or ADC divider.
 
 Every 30 seconds the instrument maps the mean voltage to capacity. It fits
-capacity against time over the most recent 20–60 half-minute points.
+capacity against time over the most recent 2–60 half-minute points.
 The inferred current is the fractional loss per hour times 3,000 mAh.
 Usable charge is the fraction left above the raw shutdown threshold
 converted at the current ADC reference, times the same nominal capacity.
@@ -49,8 +52,11 @@ Dividing usable charge by current gives hours. The assumed cell size cancels
 in this ratio. Changes in load, settling after unplugging and errors in the
 shape of the curve can still dominate the prediction.
 
-The fit needs at least 8 mV of fitted decline, a falling trend in both
-halves and capacity R² of at least two thirds. A step over 18 mV between
+The first estimate uses two 30-second averages. It is provisional and can
+change sharply as the voltage settles. The minimum fitted decline rises from
+1 mV at one minute to 8 mV at ten minutes. From ten minutes onward the fit
+also requires a falling trend in both halves. Capacity R² must be at least
+two thirds throughout. A step over 18 mV between
 points starts a new fit. USB, charger activity, profile changes, missed
 seconds, invalid readings and low voltage also break the fit.
 

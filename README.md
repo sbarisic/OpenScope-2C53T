@@ -124,16 +124,16 @@ On the resident build, open **MENU → Toolset → Battery Diagnostics**. The gr
 
 Tap **SELECT** once to wake the dark display in Deep charge. The charger status and USB host indicator are separate. A charging indication alone cannot tell you whether the battery is gaining charge under load.
 
-- **Time remaining** — After at least ten minutes on battery, **Run** estimates how long the remaining capacity will last at the recent consumption rate. The gauge uses a provisional nonlinear discharge curve. **Unsteady** means the voltage trend is too flat or noisy. Connecting USB or changing profiles resets the live estimate.
+- **Time remaining** — After 60 seconds of steady discharge, the meter, generator and settings headers can show **63% 1h30min**. The estimate updates every 30 seconds and can change sharply in the first few minutes. Battery Diagnostics shows **Unsteady** when the voltage trend is too flat or noisy. Connecting USB or changing power profiles resets the live estimate.
 - **Full-charge reference** — When the battery is full and the reading has settled, press **RIGHT** or open **Settings → Reset charged**. Choose **Set current voltage to 100%** and confirm with **OK**. A higher reading later can take the gauge above 100%. **Restore default scale** clears the saved reference. This setting only changes the gauge.
 - **Research log** — Reconnect USB without restarting and send `battery history` to read up to **60 one-minute averages** from RAM. The log survives USB reconnection. Restarting or switching applications clears it.
 
 <details>
-<summary>Discharge measurements from three runs in Normal</summary>
+<summary>Battery discharge over four runs in Normal mode</summary>
 
-The earlier 30-second logger recorded [97 averages](docs/validation/battery/curve-3runs.csv) over **48 minutes 30 seconds** on battery. The estimated voltage fell from **4.020 V to 3.895 V**. The initial drop slowed after about ten minutes. These runs cover only the upper part of the curve, so total runtime remains a projection.
+The [149 averages](docs/validation/battery/discharge-4runs.csv) cover **1 h 40 min 30 s** on battery, excluding three USB breaks. During the latest [52-minute run](docs/validation/battery/run4-minutes.csv), the estimated voltage fell from **3.909 V to 3.837 V**. The scope has yet to reach shutdown in these tests, so total runtime remains a projection.
 
-![Three discharge runs with USB intervals excluded, showing the initial steep drop and slower decline](docs/validation/battery/battery-discharge-three-runs.png)
+![Four discharge runs with USB breaks marked. The fourth run adds 52 minutes of one-minute averages.](docs/validation/battery/discharge-4runs.png)
 
 See the [bench results and limitations](docs/validation/battery/README.md) and [how the gauge estimates capacity and consumption](docs/design/battery.md#capacity-and-consumption).
 
