@@ -61,7 +61,7 @@ C_SOURCES += src/drivers/flash_regions.c
 C_SOURCES += src/drivers/flash_regions_w25q.c
 C_SOURCES += src/drivers/esp_comm.c
 C_SOURCES += src/drivers/watchdog.c
-C_SOURCES += src/drivers/button_scan.c
+C_SOURCES += src/drivers/button_scan.c src/tasks/keys.c
 C_SOURCES += src/drivers/continuity_buzzer.c
 C_SOURCES += src/drivers/buzzer_pwm.c
 C_SOURCES += src/drivers/dfu_boot.c
@@ -1628,3 +1628,8 @@ guest-rtt: clean all
 guest-faulttest: CFLAGS += -DGUEST_BUILD -DFAULT_SELFTEST=1
 guest-faulttest: LDSCRIPT = ld/at32f403a_guest.ld
 guest-faulttest: clean all
+
+.PHONY: test-keys
+test-keys: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/tasks -Isrc/ui tests/test_keys.c src/tasks/keys.c -o $(BUILD_DIR)/test_keys
+	$(BUILD_DIR)/test_keys

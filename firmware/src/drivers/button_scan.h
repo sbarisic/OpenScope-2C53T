@@ -1,9 +1,9 @@
 /*
  * OpenScope 2C53T - Button Matrix Scan Driver
  *
- * Hardware-verified bidirectional 4x3 GPIO matrix scan for the
- * FNIRSI 2C53T's 15 physical buttons. Runs in TMR3 ISR at 500Hz
- * with 70-tick (140ms) debounce, matching stock firmware exactly.
+ * Sequential open-drain 4x3 GPIO matrix scan for the
+ * FNIRSI 2C53T's 15 physical buttons. Runs in TMR3 ISR at nominal 1 kHz
+ * with 10-sample debounce.
  *
  * Matrix pins:
  *   Rows: PA7, PB0, PC5, PE2
@@ -25,7 +25,7 @@
 #include "ui.h"  /* for button_id_t */
 
 /*
- * Initialize TMR3 at 500Hz and configure GPIO for matrix scanning.
+ * Initialize TMR3 at nominal 1 kHz and configure GPIO for matrix scanning.
  * Confirmed button presses are sent as button_id_t values to the
  * provided FreeRTOS queue.
  */
@@ -40,6 +40,7 @@ bool button_scan_inject(uint8_t id);
  * Get the raw 15-bit scan state (for debug display).
  * Each bit corresponds to a button position (see button_map_confirmed.md).
  */
+bool button_scan_power_pair(void);
 uint16_t button_scan_get_raw(void);
 
 #endif /* BUTTON_SCAN_H */

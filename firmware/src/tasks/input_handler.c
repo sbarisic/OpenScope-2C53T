@@ -1411,7 +1411,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
              * POWER alone hit the shutdown countdown and MENU+POWER froze.
              * The bootloader draws its own "firmware upgrade" screen, so no
              * delay/message here — reset immediately while MENU is still down. */
-            if (button_scan_get_raw() & BTN_SCAN_MENU_MASK) {
+            if (button_scan_power_pair()) {
                 /* Reboot boundary — same reasoning as the DFU entry above. */
                 (void)settings_store_flush(settings_now_ms());
                 __DSB();
