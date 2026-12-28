@@ -1,5 +1,6 @@
 #pragma once
 #include "audio_service.h"
+#include "menu_prefs.h"
 #include "meter_interlock.h"
 #include "battery.h"
 #include <string.h>
@@ -61,11 +62,19 @@ static inline uint32_t battery_commit(uint16_t mv)
 {
     return mv | ((uint32_t)(uint16_t)~mv << 16);
 }
-static inline unsigned pref_decode_all(bool *enabled,const volatile uint32_t *p,unsigned words,
+static inline unsigned pref_decode_page(uint32_t *menus,bool *enabled,const volatile uint32_t *p,unsigned words,
                                        audio_config_t *out,guard_limits_t *limits,uint16_t *full)
 {
     unsigned i=6;
     while (i<words && p[i]!=UINT32_MAX) {
+        unsigned id=p[i]-MENU_V1;
+        if (id<PREF_COUNT && i+3<=words) {
+            uint32_t v=p[i+1];
+            if (!menu_valid(id,v) || p[i+2]!=menu_check(id,v)) return 0;
+            if (menus) menus[id]=v;
+            i+=3;
+            continue;
+        }
         if (p[i]==BATTERY_V1 && i+2<=words) {
             uint16_t mv=(uint16_t)p[i+1];
             if (p[i+1]!=battery_commit(mv) || (mv && !battery_full_valid(mv))) return 0;
@@ -97,6 +106,11 @@ static inline unsigned pref_decode_all(bool *enabled,const volatile uint32_t *p,
     }
     for (unsigned j=i;j<words;j++) if (p[j]!=UINT32_MAX) return 0;
     return i;
+}
+static inline unsigned pref_decode_all(bool *enabled,const volatile uint32_t *p,unsigned words,
+                                       audio_config_t *out,guard_limits_t *limits,uint16_t *full)
+{
+    return pref_decode_page(NULL,enabled,p,words,out,limits,full);
 }
 static inline unsigned pref_decode(bool *enabled,const volatile uint32_t *p,unsigned words,audio_config_t *out,guard_limits_t *limits)
 {

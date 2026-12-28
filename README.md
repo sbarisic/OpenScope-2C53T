@@ -88,11 +88,23 @@ Press **MENU** to choose a mode, move with the arrows and press **OK** to open i
 
 | Select mode | Toolset | Power off |
 |---|---|---|
-| ![Eight modes on the resident build with Toolset highlighted](docs/screenshots/readme-modes.png) | ![Toolset with CH1 Probe, CH2 Probe and Battery Diagnostics](docs/screenshots/readme-toolset.png) | ![Power off prompt with Cancel selected and a four-second hold option](docs/screenshots/readme-power.png) |
+| ![Eight instrument icons with Multimeter highlighted](docs/screenshots/readme-modes.png) | ![Toolset with probe icons for CH1 and CH2 and a battery icon for diagnostics](docs/screenshots/readme-toolset.png) | ![Power off prompt with Cancel selected and a four-second hold option](docs/screenshots/readme-power.png) |
 
 *The mode picker and Toolset were captured on the 2C53T over USB. The shutdown prompt is from the firmware simulator.*
 
 In both OpenScope and SDR, tapping **POWER** opens the prompt with **Cancel** selected. Press **RIGHT → OK** to shut down, or **MENU** to return. To shut down without selecting **OK**, hold **POWER** continuously for **4 seconds**.
+
+### Settings
+
+| OpenScope settings | Choose a value | Save and tools |
+|---|---|---|
+| ![Oscilloscope, sound, shutdown, display, math, startup and rendering settings](docs/screenshots/readme-settings.png) | ![Display mode menu with Dark Blue active and Classic Green highlighted](docs/screenshots/readme-theme.png) | ![Save highlighted above the divider separating settings from tools](docs/screenshots/readme-save.png) |
+
+Both apps use the same controls. Press **OK** to open the choices, use the arrows to browse, then press **OK** to apply or **MENU** to cancel. The square marks the active value. In the middle screenshot, Dark Blue stays active while you browse Classic Green.
+
+On the resident build, choose **Save** in each app to keep its preferences after power-off. Tools and actions appear below the divider. See [what gets saved and when](docs/design/resident.md#saving-preferences) before switching to an older build.
+
+### Instruments
 
 | CH1 / CH2 · acquisition | SELECT · measurements | Toolset · probe compensation |
 |---|---|---|
@@ -105,6 +117,16 @@ In both OpenScope and SDR, tapping **POWER** opens the prompt with **Cancel** se
 - **[Signal generator](docs/button_manual.md#signal-generator-mode)** — SELECT cycles waveforms. OK toggles the GEN output. On resident builds, MOVE opens the [programmable generator](docs/programmable_generator.md) for custom points, bursts, sequences and saved presets.
 - **[Passive CAN monitor](docs/design/can_monitor.md)** — Switch between live IDs and rolling history, filter frames and inspect bytes in hex, decimal or binary. The dedicated resident FPGA design passed isolated Classical CAN tests from 10 kbit/s to 1 Mbit/s. The SWCAN preset adds high-voltage wake detection and a GMLAN ID breakdown. SWCAN and CAN FD have passed simulation and still need physical bus testing.
 - **[Multimeter](docs/button_manual.md#multimeter-mode)** — Press **MOVE**, **LEFT** or **RIGHT** on the main meter screen to open the function picker. Choose an icon and press **OK** to apply it. **PRM** opens Big, Graph, Stats, Limits, Fuse and Audio. Fuse is available in DC voltage. Fast continuity follows the meter chip’s dedicated contact signal and counts brief interruptions.
+
+### Radio
+
+| SDR apps | Spectrum and waterfall | Radio settings |
+|---|---|---|
+| ![Radio menu with icons for Spectrum, AM Radio, Band Scan, Clock, FM Radio, Settings and OpenScope](docs/screenshots/readme-sdr-home.png) | ![Simulated spectrum with three peaks continuing into the waterfall at matching colors](docs/screenshots/readme-sdr-spectrum.png) | ![CH1 range, peak snap, AM filter and volume above Save, with Diagnostics below](docs/screenshots/readme-sdr-settings.png) |
+
+Choose **MENU → SDR** and confirm the restart. In **Spectrum**, the live plot and waterfall use the same signal-strength colors. The bottom row shows what **MOVE**, **SELECT**, **TRIGGER** and **PRM** do in the current view. See the [receiver controls](docs/design/sdr.md#operating-the-receiver) for tuning, scanning and listening.
+
+*The menus are USB captures from the handheld. The center image uses simulated signals to show the full LCD palette.*
 
 ## Battery diagnostics
 
@@ -153,11 +175,11 @@ Press **MOVE**, select **DC Volts**, **AC Volts** or **Resistance** and confirm 
 - **Resistance** uses a higher pitch for lower readings. Choose a logarithmic scale or a fixed span from 10 Ω to 1 MΩ. Open probes are silent. A valid reading above the pitch span produces one warning.
 - **Alerts** work independently of pitch. Set high and low limits, a repeat interval and peak sensitivity. Alerts can only catch values the meter chip reports.
 
-| Settings → Sound and Light | Preview |
+| Settings → Sound and light | Preview |
 |---|---|
 | ![Separate levels for interface sounds, notifications and continuity](docs/screenshots/readme-sound.png) | ![Sound preview list with key click, confirm, back, function, hold, release and startup](docs/screenshots/readme-preview.png) |
 
-*Simulator captures. In [Preview](docs/button_manual.md#sound-and-light), use the arrows to browse 20 examples and OK to hear one.*
+*USB captures from the handheld. In [Preview](docs/button_manual.md#sound-and-light), use the arrows to browse 20 examples and **OK** to hear one.*
 
 The [audio controller](firmware/src/drivers/audio_service.c) gives continuity priority over every effect. [TMR11 drives the piezo on PB9](firmware/src/drivers/buzzer_pwm.c) for both steady tones and sampled effects. TMR6 runs at 8 kHz only during a sampled cue. The separate [Doom branch](https://github.com/sbarisic/OpenScope-2C53T/tree/doom#architecture) uses the same piezo for music and effects.
 

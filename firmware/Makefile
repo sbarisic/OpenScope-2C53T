@@ -267,6 +267,11 @@ endif
 comma := ,
 override BUILD_DIR := $(if $(filter guest-sdr,$(MAKECMDGOALS)),build-radio,build-resident)
 CFLAGS += -DRESIDENT
+# Both resident apps use the same losslessly cropped antialiased glyphs.
+$(BUILD_DIR)/font.o: Makefile
+$(BUILD_DIR)/font.o: CFLAGS += -DFONT_CROP
+$(addprefix $(BUILD_DIR)/,font_small.o font_medium.o font_large.o): $(BUILD_DIR)/%.o: $(BUILD_DIR)/trimmed_%.c Makefile
+	$(CC) -c $(CFLAGS) $< -o $@
 ifneq (,$(filter guest-instrument,$(MAKECMDGOALS)))
 C_SOURCES += src/drivers/boot_asset.c
 C_SOURCES += src/dsp/probe_comp.c src/ui/probe_tool.c
@@ -280,10 +285,6 @@ $(BUILD_DIR)/awg_ui.o: CFLAGS += -O2
 $(BUILD_DIR)/dac_output.o: src/drivers/awg_output.inc
 $(BUILD_DIR)/fpga.o: src/drivers/awg_edge.inc
 CFLAGS += -I$(BUILD_DIR) -DBOOT_ASSETS
-$(BUILD_DIR)/font.o: Makefile
-$(BUILD_DIR)/font.o: CFLAGS += -DFONT_CROP
-$(addprefix $(BUILD_DIR)/,font_small.o font_medium.o font_large.o): $(BUILD_DIR)/%.o: $(BUILD_DIR)/trimmed_%.c Makefile
-	$(CC) -c $(CFLAGS) $< -o $@
 $(BUILD_DIR)/fft.o: CFLAGS += -DFFT_COMPACT
 $(BUILD_DIR)/fft.o: src/dsp/fft_compact.h $(BUILD_DIR)/fft_quarter.h
 ifneq (,$(wildcard src/ui/splash_image.h))
@@ -949,6 +950,17 @@ TRIM_FONTS := $(addprefix $(BUILD_DIR)/trimmed_font_,$(addsuffix .c,$(TRIM_SIZES
 $(BUILD_DIR)/original_%.o: src/fonts/font_%.c src/fonts/font.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Dfont_$*=original_$* -c $< -o $@
 
+.PHONY: test-radio-ui
+test-radio-ui: | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/drivers -Isrc/ui tests/test_menu_store.c -o $(BUILD_DIR)/test_menu_store
+	$(BUILD_DIR)/test_menu_store
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -DSDR_GUEST -DRESIDENT \
+		-Isrc/drivers -Isrc/sdr -Isrc/ui -Isrc/fonts tests/test_radio_ui.c \
+		src/ui/softkey.c src/ui/theme.c src/fonts/font.c src/fonts/font_small.c \
+		src/fonts/font_medium.c src/fonts/font_large.c src/sdr/als162.c \
+		src/sdr/receiver.c src/sdr/fm.c src/sdr/hga22.c -lm -o $(BUILD_DIR)/test_radio_ui
+	$(BUILD_DIR)/test_radio_ui
+
 .PHONY: test-font-trim
 test-font-trim: $(TRIM_FONTS) $(ORIG_FONTS)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -DFONT_CROP -Isrc/fonts -Isrc/drivers \
@@ -972,8 +984,8 @@ test-keys: $(BUILD_DIR)/teapot_packed.h | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD_DIR) -Isrc/tasks -Isrc/ui -Isrc/dsp tests/test_keys.c \
 	    src/tasks/keys.c src/ui/theme.c src/ui/pulse_flight.c src/ui/utah_teapot.c src/dsp/shared_mem.c -lm -o $(BUILD_DIR)/test_keys
 	$(BUILD_DIR)/test_keys
-	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -DEMULATOR_BUILD -Isrc/drivers -Isrc/ui -Isrc/fonts -Isrc/dsp \
-	    tests/test_ui_buttons.c src/ui/theme.c src/fonts/font.c src/fonts/font_small.c src/fonts/font_medium.c -o $(BUILD_DIR)/test_ui_buttons
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -DEMULATOR_BUILD -DAWG -DRESIDENT -DCH1_STREAM -DDISPLAY_PIPELINE -DCAN_LISTEN \
+	    -Isrc/drivers -Isrc/ui -Isrc/fonts -Isrc/dsp -Isrc/util tests/test_ui_buttons.c src/util/auto_off.c src/ui/theme.c src/fonts/font.c src/fonts/font_small.c src/fonts/font_medium.c -o $(BUILD_DIR)/test_ui_buttons
 	$(BUILD_DIR)/test_ui_buttons
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -I$(BUILD_DIR) -Isrc/ui tests/test_teapot.c src/ui/theme.c -lm -o $(BUILD_DIR)/test_teapot
 	$(BUILD_DIR)/test_teapot

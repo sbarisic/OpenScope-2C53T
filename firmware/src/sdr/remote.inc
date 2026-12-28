@@ -97,6 +97,12 @@ static void service_remote(uint32_t now,uint16_t held_keys)
         complete("Power dialog open");
         return;
     }
+    // Keep diagnostics and listening live. Never commit a stale local
+    // selection over a tuning change from the PC.
+    if((picker || pref_choice) && ((op>=R_HOME && op<=R_SEEK) || op==R_RETURN)) {
+        complete("Close radio picker");
+        return;
+    }
     remote.bytes=remote.first=remote.rate=0;
     remote.epoch=generation;
     remote.hz=center;
@@ -136,7 +142,7 @@ static void service_remote(uint32_t now,uint16_t held_keys)
                 complete("idle home and resident scope required");return;
             }
             mute();
-            textrow(195,"Starting OpenScope...",ACCENT);
+            tile(6,7,"Starting OpenScope...",true);
             describe(now);
             complete(NULL);
             (void)app_switch();
@@ -255,7 +261,13 @@ static void service_remote(uint32_t now,uint16_t held_keys)
             action(BTN_OK,now);break;
         default: complete("unknown");return;
         }
-        if(!remote.bytes) last_draw=now-1000;
+        if(!remote.bytes) {
+            if(page==SETTINGS && op>=R_HOME && op<=R_SEEK) {
+                radio_list.title=NULL;
+                pref_notice=SAVE_NONE;
+            }
+            last_draw=now-1000;
+        }
     }
     if(!remote.bytes) describe(now);
     complete(NULL);

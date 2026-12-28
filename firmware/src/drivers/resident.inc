@@ -24,6 +24,8 @@ static const uint8_t *rs_internal(unsigned id) {return (const void*)bases[id];}
 #define COOKIE 0x52423240u
 static unsigned boot;
 static bool software;
+static bool session_theme;
+bool rs_session_theme(void) {return session_theme;}
 unsigned rs_request(void) {return boot;}
 void rs_reset(unsigned request)
 {
@@ -42,6 +44,7 @@ void rs_dispatch(uint32_t cause)
     software=(cause & (POWER_RSTF_SW|POWER_RSTF_POR|POWER_RSTF_WDT|POWER_RSTF_WWDT|POWER_RSTF_LP))==POWER_RSTF_SW;
     if(!software || word!=~inverse || word-COOKIE>RS_CAN_RETURN) return;
     boot=word-COOKIE;
+    session_theme=TOKEN[3]-THEME_TAG<THEME_COUNT;
     if (TOKEN[3]-THEME_TAG<THEME_COUNT) theme_set((theme_id_t)(TOKEN[3]-THEME_TAG));
     if(boot!=RS_RADIO_BOOT && boot!=RS_TRIAL) return;
     if(!rs_valid(RS_SCOPE) || !rs_valid(RS_RADIO) || !rs_valid(RS_SDR)) {

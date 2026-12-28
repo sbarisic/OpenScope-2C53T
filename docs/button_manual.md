@@ -92,7 +92,7 @@ the gauge. It does not control charging or change the low-battery cutoff.
 
 **Settings → Display Mode** selects the palette. On the resident build it
 travels with you through CAN, Streaming and Radio restarts for this session.
-A cold boot uses the default theme.
+Choose **Save** in OpenScope Settings to keep the theme after a cold boot.
 
 ### CAN Monitor and USB Streaming
 
@@ -343,7 +343,7 @@ Fuse and in-view editors keep their own controls.
 - Cold start uses DC voltage. Returning from another instrument restores
   AC or DC voltage only. **AUTO** cancels a pending check and scans voltage.
 - **Settings → Voltage Interlock** sets separate AC and DC limits. Select
-  with UP/DOWN and change with LEFT/RIGHT. OK on Reset limits sets
+  with UP/DOWN, press OK, choose a value and confirm with OK. Reset limits sets
   both to 100 mV. These are experimental trip levels.
 - With checks on, the meter checks the V/Ω input independently of HOLD and Relative.
   After the live check it measures AC first and DC second. While the AC
@@ -531,8 +531,8 @@ Sine -> Square -> Triangle -> Sawtooth -> Full-Rect Sine -> Half-Rect Sine -> Pu
 
 ### Sound and Light
 
-Select **Interface**, **Alerts / pitch** or **Continuity**. LEFT/RIGHT
-adjust the level in 10% steps. OK plays an example. The initial levels
+Select **Interface**, **Alerts / pitch** or **Continuity**. Press OK and
+choose a level in 10% steps. Confirm a change to hear it. The initial levels
 are 50%, 50% and 80% respectively. The last setting preserves the existing
 2.7 kHz continuity tone at 40% duty.
 
@@ -548,25 +548,43 @@ mode but may refuse changes to that page after audio preferences are saved.
 
 ### Top-Level Menu
 
+Use **UP/DOWN** to browse the list. **OK** opens a submenu, a list of
+values or the selected action. In a value menu the square marks the current
+value. All four arrows move the highlight. **OK** applies the highlighted
+value and **MENU** cancels. Press **MENU** again to go back one level.
+
+On the resident build, select **Save** to keep your OpenScope preferences
+after a cold boot. Check for **Saved** beside the row. Startup and rendering
+retain their immediate save behavior. Audio and interlock settings also
+retain their existing automatic saves. See [settings storage](design/resident.md#saving-preferences)
+before downgrading.
+
 ```
-> Oscilloscope Settings    [sub-menu]
-  Sound and Light          [sub-menu]
-  Auto Shutdown            [Off / 5 / 10 / 15 / 30 / 60 min]
-  Display Mode             [cycles theme]
-  Math / Persist           [sub-menu]
-  Component Tester         [sub-menu]
-  Bode Plot                [sub-menu]
-  Startup on Boot
-  About                    [info screen]
-  FPGA SPI Scanner
-  Firmware Update          [USB HID bootloader]
-  Factory Reset
-  USB Streaming            [stream builds]
-  CAN Monitor              [CAN builds]
-  Rendering                [display pipeline builds]
-  Pulse Flight
-  Utah Teapot
+  Oscilloscope            >
+  Sound and light         >
+  Auto shutdown           30 min
+  Display mode            Dark Blue
+  Math and persistence    >
+  Startup on boot         Scope
+  Rendering               Performance
+  Voltage interlock       >
+  Save
+  -----------------------------
+  Component tester        >
+  Bode plot               >
+  Reset charged           >
+  USB Streaming           >
+  CAN Monitor             >
+  Pulse Flight            >
+  Utah Teapot             >
+  About                   >
+  FPGA SPI scanner        >
+  Firmware update         DFU
+  Factory reset           n/a
 ```
+
+The line separates preferences from tools and actions. Feature availability
+depends on the build. Items marked **n/a** have no hardware action.
 
 ### Pulse Flight
 
@@ -591,17 +609,14 @@ repository root to reproduce the checked-in table and license notice.
 
 | Button | Action |
 |--------|--------|
-| **UP** | Move selection up |
-| **DOWN** | Move selection down |
-| **OK** | Enter sub-menu or toggle selected option |
-| **LEFT / RIGHT** | Change the value (Auto Shutdown, Display Mode, Startup on Boot) |
-| **MENU** | Back one level or open Select mode at the top level |
+| **UP / DOWN** | Browse settings or choices |
+| **OK** | Open, apply or run the selected action |
+| **LEFT / RIGHT** | Browse choices while a value menu is open |
+| **MENU** | Cancel, go back or open Select mode at the top level |
 
-### Auto Shutdown (OK/LEFT/RIGHT to cycle)
+### Auto Shutdown
 
-```
-Off -> 5 min -> 10 min -> 15 min -> 30 min -> 60 min -> Off
-```
+Choose Off or 5, 10, 15, 30 or 60 minutes.
 
 Default `30 min`. After that long without a key press the unit counts down
 from 30 in a box (`Auto power-off`, `Press any key to stay on`) and then
@@ -613,17 +628,13 @@ bench session never times out; unplugging starts a fresh interval. A USB
 charger alone does not pause it, so on a charger the unit times out to the
 charge screen.
 
-### Display Mode (OK to cycle)
+### Display Mode
 
-```
-Dark Blue -> Classic Green -> High Contrast -> Night Red -> Dark Blue
-```
+Choose Dark Blue, Classic Green, High Contrast or Night Red.
 
-### Startup on Boot (OK/LEFT/RIGHT to cycle)
+### Startup on Boot
 
-```
-Scope <-> Meter
-```
+Choose Scope or Meter.
 
 The saved choice decides the first screen after power-on. With nothing
 saved (a new or erased unit) the release image (`guest-coldtrace`) starts in
@@ -633,29 +644,23 @@ saved (a new or erased unit) the release image (`guest-coldtrace`) starts in
 ### Oscilloscope Settings Sub-menu (depth 1)
 
 ```
-> CH1 Coupling      [DC / AC / GND]
+> CH1 Coupling      [DC / AC]
   CH1 Probe         [1X / 10X]
-  CH1 20M Limit     [ON / OFF]
-  CH2 Coupling      [DC / AC / GND]
+  CH1 20M Limit     [n/a]
+  CH2 Coupling      [DC / AC]
   CH2 Probe         [1X / 10X]
-  CH2 20M Limit     [ON / OFF]
+  CH2 20M Limit     [n/a]
   Trigger Mode      [Auto / Normal / Single]
   Trigger Edge      [Rising / Falling]
   Softkeys          [Always / Auto-hide / Off]
 ```
 
-Press **OK** on any item to cycle its value. **MENU** to go back.
+Press **OK** to open a list of values. Confirm with **OK** or cancel with **MENU**.
 
-### Math / Persist Sub-menu (depth 3)
+### Math and persistence
 
-```
-> Math Channel      [Off / A+B / A-B / A*B / A/B / Max / Min]
-  Persistence       [On / Off]
-  Back
-```
-
-- **Math Channel**: OK cycles through math operations, then back to Off
-- **Persistence**: OK toggles on/off. Enabling persistence claims the shared memory pool (evicts FFT if active)
+- **Math channel** offers Off, A + B, A - B, A x B, -A and -B.
+- **Trace** offers Normal, Persistence and Envelope on the display pipeline build.
 
 ### Component Tester (depth 4)
 
@@ -694,9 +699,9 @@ Shows device info, pool status, heap free, license. **MENU** or **OK** to go bac
 | CH2    | Channel menu     |        -         |        -         |        -         |
 | UP     | V/div up         |        -         | Amplitude up     | Selection up     |
 | DOWN   | V/div down       |        -         | Amplitude down   | Selection down   |
-| LEFT   | Timebase down    | Browse previous  | Duty cycle down  |        -         |
-| RIGHT  | Timebase up      | Browse next      | Duty cycle up    |        -         |
-| OK     | Run/Stop         | Hold             | Output on/off    | Enter / Toggle   |
+| LEFT   | Timebase down    | Browse previous  | Duty cycle down  | Previous choice  |
+| RIGHT  | Timebase up      | Browse next      | Duty cycle up    | Next choice      |
+| OK     | Run/Stop         | Hold             | Output on/off    | Open / Apply     |
 | PRM    | View menu        | Softkey: View    | Freq presets     |        -         |
 | SELECT | Measure / Window | Softkey (Reset)  | Cycle waveform   | Cycle comp type  |
 | MOVE   | Arrows / Span    | Softkey (Func.)  |        -         |        -         |

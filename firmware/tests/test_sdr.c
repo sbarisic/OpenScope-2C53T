@@ -59,11 +59,11 @@ static void test_fm(void)
 
 int main(void)
 {
-    for(unsigned i=0;i<7;i++) {
-        assert(radio_menu_tiles(7,i)==0x7fu);
-        assert(!radio_menu_tiles(i,i));
-        for(unsigned j=0;j<7;j++) if(i!=j)
-            assert(radio_menu_tiles(i,j)==((1u<<i)|(1u<<j)));
+    for(unsigned n=2;n<=11;n++) for(unsigned i=0;i<n;i++) {
+        assert(radio_menu_tiles(n,i,n)==(1u<<n)-1);
+        assert(!radio_menu_tiles(i,i,n));
+        for(unsigned j=0;j<n;j++) if(i!=j)
+            assert(radio_menu_tiles(i,j,n)==((1u<<i)|(1u<<j)));
     }
     test_fm();
     unsigned v;

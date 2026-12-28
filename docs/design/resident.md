@@ -8,6 +8,19 @@ Use **MENU → SDR → OK**, release, then confirm with OK. Return with **Radio 
 
 The [receiver guide](sdr.md) describes the screens. The [meter interlock](live_voltage_interlock.md) is off by default. Local current and capacitance confirmations remain mandatory. Enabling experimental voltage checks inhibits entry into protected functions until qualification. This build has no independent reference validation.
 
+## Saving preferences
+
+OpenScope and Radio each have a **Save** row in Settings. A square marks the active value in a choice menu. Press **OK** to apply or **MENU** to cancel. The divider below Save separates tools and actions from preferences.
+
+- OpenScope saves the theme, auto shutdown, softkey behavior, math, trace, both channels' coupling and probe ratios, trigger mode and trigger edge. Startup and rendering still save immediately. Sound and interlock retain their automatic saves.
+- Radio saves CH1 range, peak snap, AM filter and volume. The tuning frequency, live receiver state and clock are temporary.
+
+Both apps share the existing 2 KiB OSC2 page. Each new menu record has a tag, a packed value and a final check word. Save reads back each programmed word. Radio can initialize a completely erased page and append records. Only OpenScope compacts a full page. An armed voltage interlock prevents compaction and reserves space for turning it off.
+
+If Radio reports **Save failed** because the page is full, use Save in OpenScope and retry in Radio. A damaged or unrecognized page blocks writes. Do not erase the page to clear an error.
+
+**Version compatibility.** Update both applications together before using Save. Older builds can reject the new record tags, block further preference writes and report an interlock configuration fault. Keep a backup of the settings page before downgrading.
+
 ## Internal layout
 
 All sizes include the 128-byte component header. End addresses are exclusive. The header starts 512 bytes into each application and at byte zero in an FPGA package.

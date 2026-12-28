@@ -127,26 +127,29 @@ extern volatile bool          persist_enabled;
 void scope_pan(int dx, int dy, bool reset);
 bool scope_pan_pending(void);
 enum {
-    SET_OSC, SET_SOUND, SET_SHUTDOWN, SET_THEME, SET_MATH, SET_COMPONENT,
-    SET_BODE, SET_STARTUP, SET_ABOUT, SET_SPI, SET_UPDATE, SET_RESET,
+    SET_OSC, SET_SOUND, SET_SHUTDOWN, SET_THEME, SET_MATH, SET_STARTUP,
+#ifdef DISPLAY_PIPELINE
+    SET_RENDER,
+#endif
 #ifdef CH1_STREAM
-    SET_STREAM,
+    SET_INTERLOCK,
+#endif
+    SET_SAVE, SET_COMPONENT, SET_BODE,
+#ifdef CH1_STREAM
+    SET_CHARGED, SET_STREAM,
 #ifdef CAN_LISTEN
     SET_CAN,
 #endif
 #endif
-#ifdef DISPLAY_PIPELINE
-    SET_RENDER,
-#endif
-    SET_FLIGHT, SET_TEAPOT, SET_INTERLOCK,
-#ifdef CH1_STREAM
-    SET_CHARGED,
+    SET_FLIGHT, SET_TEAPOT, SET_ABOUT, SET_SPI, SET_UPDATE, SET_RESET,
     SETTINGS_ITEM_COUNT
-#else
-    SETTINGS_ITEM_COUNT=SET_INTERLOCK
-#endif
 };
 enum { DEPTH_FLIGHT = 7, DEPTH_TEAPOT };
+bool settings_edit_key(button_id_t key);
+void settings_edit_cancel(void);
+bool settings_edit_open(void);
+void settings_save_now(void);
+void settings_menu_restore(void);
 #define SETTINGS_OSC_ITEM_COUNT 9
 #define SETTINGS_ABOUT_LINES    5
 #define METER_SUBMODE_COUNT     11

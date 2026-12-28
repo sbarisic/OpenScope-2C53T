@@ -1,4 +1,5 @@
 #include "instrument_menu.h"
+#include "mode_picker.h"
 #include "battery.h"
 #include "battery_profile.h"
 #include "scope_state.h"
@@ -58,17 +59,10 @@ typedef struct {
     const char *labels[8];
     uint8_t children[8];
 } panel_t;
-#ifdef AWG
-#define MODE_COUNT 8
-#elif defined(PAIRED_APPS)
-#define MODE_COUNT 7
-#else
-#define MODE_COUNT 6
-#endif
 static const panel_t panels[] = {
-    [IM_MODES] = {"Select mode",MODE_COUNT,{"Oscilloscope","Multimeter","Signal Generator","CAN Monitor","USB Streaming","Settings","SDR","Toolset"},{[DEST_TOOLSET]=IM_TOOLSET}},
-    [IM_RETURN] = {"Select mode",MODE_COUNT,{"Oscilloscope","Multimeter","Signal Generator","CAN Monitor","USB Streaming","Settings","SDR","Toolset"},{[DEST_TOOLSET]=IM_TOOLSET}},
-    [IM_TOOLSET] = {"Toolset",3,{"CH1 Probe","CH2 Probe","Battery Diagnostics"}},
+    [IM_MODES] = {"Select mode",MODE_TILE_COUNT,MODE_LABELS,{[DEST_TOOLSET]=IM_TOOLSET}},
+    [IM_RETURN] = {"Select mode",MODE_TILE_COUNT,MODE_LABELS,{[DEST_TOOLSET]=IM_TOOLSET}},
+    [IM_TOOLSET] = {"Toolset",3,TOOL_LABELS},
     [IM_ARROWS] = {"Arrows",4,{"V/div & time","Trigger level","Position","Mask tolerance"}},
     [IM_MEASURE] = {"Measure",3,{"Cursors","Mask","Readout"},{IM_CURSOR,IM_MASK,IM_READOUT}},
     [IM_TRIGGER] = {"Trigger",3,{"Mode","Source / edge","Level"},{IM_MODE,IM_EDGE,IM_LEVEL}},
@@ -173,10 +167,6 @@ static unsigned tile(unsigned right,unsigned row)
 {
     return right ? row+3 : row==3 ? DEST_TOOLSET : row;
 }
-static bool right_tile(unsigned i) { return i>=3 && i<DEST_TOOLSET; }
-static unsigned tile_row(unsigned i) { return right_tile(i)?i-3:i==DEST_TOOLSET?3:i; }
-static unsigned height(unsigned right) { return right ? (MODE_COUNT==6?3:4) : (MODE_COUNT==8?4:3); }
-
 void menu_modes(unsigned returning)
 {
     meter_picker_cancel();
@@ -247,9 +237,9 @@ bool menu_key(button_id_t k)
         else if (s.root!=IM_RETURN) s=(menu_state_t){0};
     } else if (modes(id) && (k==BTN_LEFT || k==BTN_RIGHT || k==BTN_UP || k==BTN_DOWN)) {
         bool across=k==BTN_LEFT || k==BTN_RIGHT;
-        bool right=right_tile(*row)!=across;
-        n=height(right);
-        unsigned i=tile_row(*row)+(across?0:k==BTN_UP?n-1:1);
+        bool right=mode_right_tile(*row)!=across;
+        n=mode_column_height(right);
+        unsigned i=mode_tile_row(*row)+(across?0:k==BTN_UP?n-1:1);
         for (unsigned j=0;j<n;j++,i+=k==BTN_UP?n-1:1) {
             unsigned dest=tile(right,i%n);
             if (enabled(id,dest)) { *row=dest; break; }
@@ -518,43 +508,17 @@ bool menu_draw(void)
     if (!fresh && m.row==drawn.row && m.sub==drawn.sub) return false;
     lcd_protect(0,0,0,0);
     if (m.child==IM_TOOLSET) {
-        if (fresh) {
-            lcd_fill_rect(0,18,320,222,t->background);
-            font_draw_string(8,25,"Toolset",t->highlight,t->background,&font_medium);
-            lcd_fill_rect(0,210,320,30,t->status_bar_bg);
-            font_draw_string_center(160,218,"MENU  Back     Up / Down     OK  Open",t->text_primary,t->status_bar_bg,&font_small);
-        }
-        font_draw_string_box(0,183,320,m.sub==2?"Voltage history and charger status":"10x probe compensation  /  Built-in GEN",
-                             t->text_secondary,t->background,&font_small,FONT_ALIGN_CENTER);
+        tool_header(m.sub,fresh,t);
         for (unsigned i=0;i<3;i++) {
-            unsigned y=48+44*i;
-            uint16_t bg=m.sub==i?t->highlight:t->status_bar_bg;
-            lcd_fill_rect(8,y,304,11,bg);
-            lcd_fill_rect(8,y+27,304,11,bg);
-            font_draw_string_box(8,y+11,304,panels[IM_TOOLSET].labels[i],
-                m.sub==i?t->background:t->text_primary,bg,&font_medium,FONT_ALIGN_CENTER);
+            if (!fresh && m.sub!=i && drawn.sub!=i) continue;
+            tool_tile(i,panels[IM_TOOLSET].labels[i],m.sub==i,t);
         }
         lcd_protect(0,18,320,222);
     } else if (modes(m.root)) {
-        if (fresh) {
-            lcd_fill_rect(0,18,320,222,t->background);
-            font_draw_string(7,21,"Select mode",t->text_primary,t->background,&font_medium);
-            int i=menu_checked(m.root,0);
-            font_draw_string_right(313,23,i<0?"Choose next":panels[IM_MODES].labels[i],
-                                   t->highlight,t->background,&font_small);
-            lcd_fill_rect(0,210,320,30,t->status_bar_bg);
-            font_draw_string_center(160,218,i<0?"Arrows  Navigate      OK  Select":
-                "MENU  Back     Arrows  Navigate     OK  Select",t->text_primary,t->status_bar_bg,&font_small);
-        }
-        for (unsigned i=0;i<MODE_COUNT;i++) {
+        if (fresh) mode_header(menu_checked(m.root,0),panels[m.root].labels,t);
+        for (unsigned i=0;i<MODE_TILE_COUNT;i++) {
             if (!fresh && i!=m.row && i!=drawn.row) continue;
-            unsigned x=right_tile(i)?164:6, h=height(right_tile(i))==4?41:55;
-            unsigned y=44+tile_row(i)*h;
-            uint16_t bg=m.row==i?t->highlight:t->status_bar_bg;
-            uint16_t fg=m.row==i?t->background:enabled(m.root,i)?t->text_primary:t->text_secondary;
-            lcd_fill_rect(x,y,150,(h-19)/2,bg);
-            lcd_fill_rect(x,y+(h-19)/2+16,150,(h-19)/2,bg);
-            font_draw_string_box(x,y+(h-19)/2,150,panels[m.root].labels[i],fg,bg,&font_medium,FONT_ALIGN_CENTER);
+            mode_tile(i,panels[m.root].labels[i],m.row==i,!enabled(m.root,i),t);
         }
         lcd_protect(0,18,320,222);
     } else {

@@ -19,10 +19,6 @@ static void changed(void)
 }
 static unsigned wrap(int v,int n) { return (v+n)%n; }
 static const char *on(bool yes) { return yes?"On":"Off"; }
-static unsigned level(unsigned row)
-{
-    return row==0 ? audio_config.ui : row==1 ? audio_config.alerts : audio_config.contact;
-}
 static unsigned rows(int depth)
 {
     return depth==SOUND_MENU ? 5 : depth==SOUND_EFFECTS ? FX_SPAN : FX_COUNT;
@@ -42,45 +38,47 @@ static void row(unsigned y,bool selected,const char *name,const char *value)
     font_draw_string(14,y+2,name,t->text_primary,bg,&font_medium);
     font_draw_string_right(304,y+2,value,t->highlight,bg,&font_medium);
 }
+void sound_apply(int d,unsigned i,unsigned n)
+{
 #ifdef CH1_STREAM
-void guard_settings_draw(void)
-{
-    char v[20];
-    heading("Voltage Interlock","Left/Right adjust   MENU back");
-    for (int i=0;i<2;i++) {
-        snprintf(v,sizeof v,"%u mV",i ? guard_limits.ac : guard_limits.dc);
-        row(72+26*i,settings_sub_selected==i+1,i?"AC limit":"DC limit",v);
-    }
-    row(46,settings_sub_selected==0,"Auto checks (OK)",guard_config_fault?"Fault":guard_enabled?"On":"Off");
-    row(124,settings_sub_selected==3,"Reset limits","100 mV");
-    row(145,false,"On blocks","non-voltage");
-    row(166,false,"Off skips","voltage tests");
-}
-static bool guard_settings_key(button_id_t b)
-{
-    int sel=settings_sub_selected;
-    if (b==BTN_MENU) {settings_depth=0; save_audio(true);}
-    else if (b==BTN_UP || b==BTN_DOWN) settings_sub_selected=wrap(sel+(b==BTN_UP?-1:1),4);
-    else if (b==BTN_OK && sel==0 && !guard_config_fault) {
-        guard_policy(!guard_enabled); changed(); save_audio(true);
-    } else if (b==BTN_OK && sel==3) {
-        guard_limits=(guard_limits_t){GI_DEFAULT,GI_DEFAULT}; changed();
-    } else if (sel>=1 && sel<=2 && (b==BTN_LEFT || b==BTN_RIGHT)) {
-        uint16_t *value=sel==2 ? &guard_limits.ac : &guard_limits.dc;
-        int n=*value+(b==BTN_LEFT?-GI_STEP:GI_STEP);
-        if (n>=GI_MIN && n<=GI_MAX) {*value=n;changed();}
-    }
-    return true;
-}
+    if (d==INTERLOCK_MENU) {
+        if (guard_config_fault) return;
+        if (!i) {
+            guard_policy(n!=0);
+            changed();
+            save_audio(true);
+            return;
+        }
+        if (i==1) guard_limits.dc=GI_MIN+n*GI_STEP;
+        else guard_limits.ac=GI_MIN+n*GI_STEP;
+    } else
 #endif
+    if (d==SOUND_EFFECTS) {
+        audio_config.enabled=(audio_config.enabled & ~(1u<<i)) | (n<<i);
+    } else {
+        uint8_t *v=i==0?&audio_config.ui:i==1?&audio_config.alerts:&audio_config.contact;
+        *v=n;
+        audio_preview(i==0?FX_ACCEPT:i==1?FX_PEAK:FX_CONTACT);
+    }
+    changed();
+}
+
 bool sound_key(button_id_t b)
 {
-    int d=settings_depth;
+    int d=settings_depth, i=settings_sub_selected;
+    if (b==BTN_POWER) return false;
 #ifdef CH1_STREAM
-    if (d==INTERLOCK_MENU && b!=BTN_POWER) return guard_settings_key(b);
+    if (d==INTERLOCK_MENU) {
+        if (b==BTN_MENU) {settings_depth=0; save_audio(true);}
+        else if (b==BTN_UP || b==BTN_DOWN) settings_sub_selected=wrap(i+(b==BTN_UP?-1:1),4);
+        else if (b==BTN_OK && i==3 && !guard_config_fault) {
+            guard_limits=(guard_limits_t){GI_DEFAULT,GI_DEFAULT};
+            changed();
+        }
+        return true;
+    }
 #endif
-    if (d<SOUND_MENU || d>SOUND_PREVIEW || b==BTN_POWER) return false;
-    int i=settings_sub_selected;
+    if (d<SOUND_MENU || d>SOUND_PREVIEW) return false;
     audio_cancel_preview();
     if (b==BTN_MENU) {
         settings_depth=d==SOUND_MENU ? 0 : SOUND_MENU;
@@ -89,46 +87,11 @@ bool sound_key(button_id_t b)
         settings_sub_selected=wrap(i+(b==BTN_UP?-1:1),rows(d));
     } else if (b==BTN_OK && d==SOUND_PREVIEW) {
         audio_preview(i);
-    } else if (b==BTN_OK && d==SOUND_EFFECTS) {
-        audio_config.enabled^=1u<<i;
-        changed();
-    } else if (d==SOUND_MENU) {
-        if (i<3 && (b==BTN_RIGHT || b==BTN_LEFT)) {
-            uint8_t *v=i==0?&audio_config.ui:i==1?&audio_config.alerts:&audio_config.contact;
-            if ((b==BTN_LEFT && *v) || (b==BTN_RIGHT && *v<10)) {
-                *v+=b==BTN_LEFT?-1:1;
-                changed();
-            }
-        } else if (b==BTN_OK) {
-            if (i<3) audio_preview(i==0?FX_ACCEPT:i==1?FX_PEAK:FX_CONTACT);
-            else {
-                settings_depth=i==3?SOUND_EFFECTS:SOUND_PREVIEW;
-                settings_sub_selected=0;
-            }
-        }
+    } else if (b==BTN_OK && d==SOUND_MENU && i>=3) {
+        settings_depth=i==3?SOUND_EFFECTS:SOUND_PREVIEW;
+        settings_sub_selected=0;
     }
     return true;
-}
-void sound_draw(void)
-{
-    static const char *const labels[]={"Interface","Alerts / pitch","Continuity","Effects","Preview"};
-    int d=settings_depth;
-    unsigned sel=settings_sub_selected;
-    heading(d==SOUND_MENU?"Sound and Light":d==SOUND_EFFECTS?"Effects":"Preview",
-            d==SOUND_MENU?"Left/Right volume   OK test/open":
-            d==SOUND_PREVIEW?"OK play   MENU stop/back":"OK toggle   MENU back");
-    unsigned first=sel>6?sel-6:0;
-    for (unsigned i=first;i<first+7 && i<rows(d);i++) {
-        char txt[12];
-        const char *v;
-        if (d==SOUND_MENU) {
-            snprintf(txt,sizeof txt,"%u%%",level(i)*10);
-            v=i>=3?">":level(i)?txt:"Muted";
-        } else if (d==SOUND_EFFECTS) v=on(audio_config.enabled&(1u<<i));
-        else v=!(i<FX_BATTERY?audio_config.ui:i==FX_CONTACT?audio_config.contact:audio_config.alerts)
-                    ?"Muted":"Play";
-        row(42+(i-first)*21,i==sel,d==SOUND_MENU?labels[i]:cue_names[i],v);
-    }
 }
 
 static const char *span_name(unsigned m,unsigned i)

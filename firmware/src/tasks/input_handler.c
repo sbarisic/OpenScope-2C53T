@@ -80,56 +80,8 @@ static uint32_t settings_now_ms(void)
 #include "fft_test_signals.h"
 #endif
 
-/* ═══════════════════════════════════════════════════════════════════
- * Oscilloscope settings Left/Right handler
- * ═══════════════════════════════════════════════════════════════════ */
-
-static void channel_cycle_coupling(uint8_t ch, channel_state_t *c, const char *name,
-                                   char *pb, size_t n);
-
-static void osc_settings_adjust(int dir)
-{
-    scope_state_t *ss = scope_state_get();
-    switch (settings_sub_selected) {
-    case 0: /* CH1 Coupling -- the relay, DC <-> AC; two states, so dir is moot */
-        { char t[24]; channel_cycle_coupling(0, &ss->ch1, "CH1", t, sizeof(t)); }
-        break;
-    case 1: /* CH1 Probe */
-        ss->ch1.probe = (probe_t)((ss->ch1.probe + PROBE_COUNT + dir) % PROBE_COUNT);
-        break;
-    case 2: /* CH1 20M Limit -- no hardware path known; see the menu row */
-        ss->ch1.bw_limit = false;
-        break;
-    case 3: /* CH2 Coupling -- the relay, DC <-> AC; two states, so dir is moot */
-        { char t[24]; channel_cycle_coupling(1, &ss->ch2, "CH2", t, sizeof(t)); }
-        break;
-    case 4: /* CH2 Probe */
-        ss->ch2.probe = (probe_t)((ss->ch2.probe + PROBE_COUNT + dir) % PROBE_COUNT);
-        break;
-    case 5: /* CH2 20M Limit -- no hardware path known; see the menu row */
-        ss->ch2.bw_limit = false;
-        break;
-    case 6: /* Trigger Mode */
-        ss->trigger.mode = (trigger_mode_t)((ss->trigger.mode + TRIG_COUNT + dir) % TRIG_COUNT);
-        break;
-    case 7: /* Trigger Edge */
-        ss->trigger.edge = (trigger_edge_t)((ss->trigger.edge + TRIG_EDGE_COUNT + dir) % TRIG_EDGE_COUNT);
-        break;
-    case 8: /* Softkeys: Always / Auto-hide / Off (scope_layout.h) */
-        scope_bars_mode_set((scope_bars_mode_t)((scope_bars_mode_get() + SCOPE_BARS_MODE_COUNT + dir)
-                                                % SCOPE_BARS_MODE_COUNT));
-        break;
-    }
-}
-
-/* ═══════════════════════════════════════════════════════════════════
- * Settings OK handler
- * ═══════════════════════════════════════════════════════════════════ */
-
 void input_handle_settings_ok(void)
 {
-    scope_state_t *ss = scope_state_get();
-
     if (settings_depth == 0) {
         switch (settings_selected) {
         case SET_OSC: /* Oscilloscope Settings -- enter sub-menu */
@@ -140,23 +92,16 @@ void input_handle_settings_ok(void)
         case SET_CHARGED:
             menu_reset_charged();
             break;
-#endif
         case SET_INTERLOCK:
-#ifdef CH1_STREAM
             settings_depth=INTERLOCK_MENU;
             settings_sub_selected=0;
-#endif
             break;
+#endif
         case SET_SOUND:
             settings_depth=SOUND_MENU;
             settings_sub_selected=0;
             break;
-        case SET_SHUTDOWN: /* Auto Shutdown -- cycle Off/5/10/15/30/60 min */
-            auto_off_step(1);
-            break;
-        case SET_THEME: /* Display Mode -- cycle theme */
-            theme_cycle();
-            break;
+        case SET_SAVE: settings_save_now(); break;
         case SET_MATH: /* Math Channel -- enter math sub-menu */
             settings_depth = 3;
             settings_sub_selected = 0;
@@ -167,9 +112,6 @@ void input_handle_settings_ok(void)
             break;
         case SET_BODE: /* Bode Plot -- enter bode screen */
             settings_depth = 6;
-            break;
-        case SET_STARTUP: /* Startup on Boot -- cycle target mode */
-            startup_mode_adjust(1);
             break;
         case SET_ABOUT: /* About -- display info screen */
             settings_depth = 2;
@@ -190,11 +132,6 @@ void input_handle_settings_ok(void)
             stream_enter();
             break;
 #endif
-#ifdef DISPLAY_PIPELINE
-        case SET_RENDER:
-            display_change_profile();
-            break;
-#endif
         case SET_UPDATE: /* Firmware Update -- reboot into DFU bootloader */
             {
                 extern void dfu_request_reboot(void);
@@ -213,46 +150,12 @@ void input_handle_settings_ok(void)
         default:
             break;
         }
-    } else if (settings_depth == 1) {
-        /* Oscilloscope settings sub-menu */
-        switch (settings_sub_selected) {
-        /* Coupling through the relay, as on the CH1/CH2 buttons; the popup
-         * text is discarded here -- the menu redraw shows the label, which
-         * only changes when the relay did. */
-        case 0: { char t[24]; channel_cycle_coupling(0, &ss->ch1, "CH1", t, sizeof(t)); } break;
-        case 1: scope_cycle_probe(&ss->ch1); break;
-        /* 20M limit: refused. Its only consumer was an unobeyed USART bit,
-         * so it was label-only in every build (EXP-70 audit). */
-        case 2: ss->ch1.bw_limit = false; break;
-        case 3: { char t[24]; channel_cycle_coupling(1, &ss->ch2, "CH2", t, sizeof(t)); } break;
-        case 4: scope_cycle_probe(&ss->ch2); break;
-        case 5: ss->ch2.bw_limit = false; break;
-        case 6: scope_cycle_trigger_mode(ss); break;
-        case 7: scope_cycle_trigger_edge(ss); break;
-        case 8: osc_settings_adjust(1); break;
-        default: break;
-        }
     } else if (settings_depth == 2) {
         /* About screen -- OK goes back */
         settings_depth = 0;
     } else if (settings_depth == 3) {
-        /* Math channel sub-menu */
-        if (settings_sub_selected == 0) {
-            /* Math Channel: cycle Off -> A+B -> A-B -> A*B -> ... -> Off */
-            if (!math_enabled) {
-                math_enabled = true;
-                math_op = 0;
-            } else if (math_op < MATH_COUNT - 1) {
-                math_op++;
-            } else {
-                math_enabled = false;
-                math_op = 0;
-            }
-        } else if (settings_sub_selected == 1) {
-#ifdef DISPLAY_PIPELINE
-            display_trace=(display_trace+1)%3;
-            persist_enabled=display_trace==TRACE_PERSIST;
-#else
+#ifndef DISPLAY_PIPELINE
+        if (settings_sub_selected == 1) {
             /* Persistence: toggle on/off with pool lifecycle */
             persist_enabled = !persist_enabled;
             if (persist_enabled) {
@@ -264,8 +167,9 @@ void input_handle_settings_ok(void)
             } else {
                 persist_deinit();
             }
+        }
 #endif
-        } else if (settings_sub_selected == 2) {
+        if (settings_sub_selected == 2) {
             /* Back */
             settings_depth = 0;
         }
@@ -314,23 +218,6 @@ static void trig_position_move(int dir, char *pb, size_t n)
     scope_trig_x_set(trig_pos_step(scope_trig_x(), dir, fpga_acq_pos_supported()));
     trig_pos_label(scope_trig_x(), scope_timebase_seconds_per_sample(scope_state_get()->timebase_idx),
                    pb, (uint32_t)n);
-}
-
-/* CH1/CH2: DC <-> AC on the real relay. The label changes only if the relay
- * did (fpga_apply_coupling verifies by readback), so the popup and the info
- * bar can no longer say "AC" over a DC-coupled input -- which they did, on
- * every build, until 2026-10-03. GND is out of the cycle: no hardware ground
- * path is known, and a GND label over a live input would be the same lie. */
-static void channel_cycle_coupling(uint8_t ch, channel_state_t *c, const char *name,
-                                   char *pb, size_t n)
-{
-    coupling_t next = (c->coupling == COUPLING_DC) ? COUPLING_AC : COUPLING_DC;
-    if (fpga_apply_coupling(ch, (uint8_t)next)) {
-        c->coupling = next;
-        snprintf(pb, n, "%s %s", name, coupling_labels[next]);
-    } else {
-        snprintf(pb, n, "%s %s NOT SET", name, coupling_labels[next]);
-    }
 }
 
 /* ── Mask pass/fail from the buttons (docs/specs/scope/mask-pass-fail.md) ──
@@ -721,6 +608,7 @@ static void enter_destination(unsigned dest)
 #endif
     meter_picker_cancel();
     scope_bars_hide();
+    settings_edit_cancel();
     settings_depth=settings_sub_selected=0;
     (void)settings_store_flush(settings_now_ms());
 #ifdef AWG
@@ -858,6 +746,7 @@ void menu_apply(menu_id_t id,unsigned item,unsigned channel)
 
 static void show_modes(QueueHandle_t dq)
 {
+    settings_edit_cancel();
     settings_depth=settings_sub_selected=0;
     menu_modes(0);
     send_cmd(dq,DCMD_MENU_CHANGED);
@@ -940,6 +829,11 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         cmd=open?DCMD_MENU_CHANGED:DCMD_REDRAW_ALL;
         send_cmd(dq,cmd);
         return cmd;
+    }
+    if (current_mode==MODE_SETTINGS && settings_edit_key(button)) {
+        settings_store_note_change(settings_now_ms());
+        send_cmd(dq,DCMD_DRAW_SETTINGS);
+        return DCMD_DRAW_SETTINGS;
     }
     if (current_mode==MODE_SETTINGS && sound_key(button)) {
         send_cmd(dq,DCMD_DRAW_SETTINGS);
@@ -1336,24 +1230,7 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     /* -- LEFT / RIGHT --------------------------------------------- */
 
     case BTN_LEFT:
-        if (current_mode == MODE_SETTINGS && settings_depth == 0 &&
-            (settings_selected == 2 || settings_selected == 3 ||
-             settings_selected == 7)) {
-            if (settings_selected == 2)
-                auto_off_step(-1);
-            else if (settings_selected == 3)
-                theme_cycle_reverse();
-            else
-                startup_mode_adjust(-1);
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
-        else if (current_mode == MODE_SETTINGS && settings_depth == 1) {
-            osc_settings_adjust(-1);
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
-        else if (current_mode == MODE_SETTINGS && settings_depth == 5) {
+        if (current_mode == MODE_SETTINGS && settings_depth == 5) {
             resistor_calc_move_band(-1);
             cmd = DCMD_DRAW_SETTINGS;
             send_cmd(dq, cmd);
@@ -1405,24 +1282,7 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         break;
 
     case BTN_RIGHT:
-        if (current_mode == MODE_SETTINGS && settings_depth == 0 &&
-            (settings_selected == 2 || settings_selected == 3 ||
-             settings_selected == 7)) {
-            if (settings_selected == 2)
-                auto_off_step(1);
-            else if (settings_selected == 3)
-                theme_cycle();
-            else
-                startup_mode_adjust(1);
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
-        else if (current_mode == MODE_SETTINGS && settings_depth == 1) {
-            osc_settings_adjust(+1);
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
-        else if (current_mode == MODE_SETTINGS && settings_depth == 5) {
+        if (current_mode == MODE_SETTINGS && settings_depth == 5) {
             resistor_calc_move_band(1);
             cmd = DCMD_DRAW_SETTINGS;
             send_cmd(dq, cmd);
@@ -1477,10 +1337,7 @@ static uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 
     case BTN_OK:
         if (current_mode == MODE_SETTINGS) {
-#ifdef DISPLAY_PIPELINE
-            if (!settings_depth && settings_selected==SET_RENDER)
-                cmd=DCMD_DRAW_SETTINGS;
-#endif
+            if (!settings_depth && settings_selected==SET_SAVE) cmd=DCMD_DRAW_SETTINGS;
             input_handle_settings_ok();
             send_cmd(dq, cmd);
         } else if (current_mode == MODE_SIGNAL_GEN) {
@@ -1605,7 +1462,10 @@ static key_policy_t key_policy(void)
         }
         context |= (uint32_t)active_channel << 13;
     }
-    if (current_mode == MODE_SETTINGS) context |= (uint32_t)settings_depth << 4;
+    if (current_mode == MODE_SETTINGS) {
+        context |= (uint32_t)settings_depth << 4;
+        if (settings_edit_open()) context |= KEY_MENU_BACK | (1u<<14);
+    }
     p.context = context | ((uint32_t)p.layer << 20) |
                 ((uint32_t)p.horizontal << 24) | ((uint32_t)p.vertical << 28);
     return p;

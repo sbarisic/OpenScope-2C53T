@@ -96,6 +96,22 @@ static void settings(void)
     page[i+6]=battery_commit(0);
     assert(pref_decode_all(&enabled,page,64,NULL,&out,&full)==i+7 && !full && enabled);
     assert(audio_scan(page,64,NULL)==i+7 && out.ac==50 && out.dc==100);
+    uint32_t menus[PREF_COUNT]={UINT32_MAX,UINT32_MAX};
+    unsigned j=i+7;
+    assert(j+9<64);
+    for (unsigned k=0;k<3;k++,j+=3) {
+        unsigned id=k%2;
+        page[j]=MENU_V1+id;page[j+1]=k;
+        assert(!pref_decode_page(menus,&enabled,page,64,NULL,&out,&full));
+        page[j+2]=menu_check(id,k);
+        assert(pref_decode_page(menus,&enabled,page,64,NULL,&out,&full)==j+3);
+        assert(enabled && out.ac==50 && out.dc==100 && !full && menus[id]==k);
+    }
+    assert(menus[PREF_SCOPE]==2 && menus[PREF_RADIO]==1);
+    page[j-1]^=1;
+    assert(!pref_decode_page(menus,&enabled,page,64,NULL,&out,&full));
+    memset(page+i+7,255,(j-i-7)*sizeof *page);
+    assert(!menu_valid(PREF_RADIO,10) && !menu_valid(PREF_SCOPE,7<<2));
     for (unsigned j=i+3;j<i+7;j++) page[j]=UINT32_MAX;
     page[i+1]^=0x80000000u;
     assert(!pref_decode(&enabled,page,64,NULL,&out));

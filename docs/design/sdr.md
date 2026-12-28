@@ -8,7 +8,7 @@ The receiver runs on the handheld. CH1 feeds a dedicated FPGA downconverter. The
 | --- | --- |
 | ![Full sweep from 0 to 6.25 MHz](../screenshots/sdr-scan.png) | ![ALS162 seconds and HGA22 date and time](../screenshots/sdr-clock-dual.png) |
 
-These are USB screenshots of the handheld. The screenshot palette approximates the LCD colors.
+These USB screenshots show the earlier control layout. The screenshot palette approximates the LCD colors.
 
 ## Operating the receiver
 
@@ -16,14 +16,21 @@ For a resident installation follow the [resident switching guide](resident.md). 
 
 Once Radio reports **CH1 / AC coupled**, connect a passive receiving antenna to CH1. The input is AC coupled. Arrow keys move the highlight, OK opens a view and MENU goes back.
 
-| View | Controls |
-| --- | --- |
-| Spectrum and waterfall | Left/right tune. OK cycles 1, 10, 100, 1,000, 9,000, 10,000 and 100,000 Hz steps. Up/down choose 50, 10 or 2 kHz span. PRM opens AM. |
-| AM Radio | Left/right tune, OK changes step, up/down change volume, PRM cycles narrow, medium and wide filters. Zero volume mutes. |
-| FM Radio | Left/right tune the nominal 87.50–108.00 MHz dial. OK cycles 100, 50 and 10 kHz steps. Up/down adjust volume. PRM seeks the next stereo pilot. Press PRM again to cancel. |
-| Band Scan | Left/right move the cursor. Up/down zoom and rescan around the cursor. SELECT repeats the scan. OK opens the selected frequency in Spectrum. MENU returns to the survey. |
-| Clock | Listen to ALS162 and HGA22 together. Leave the screen open for at least 30 seconds for HGA22 and several minutes for ALS162. |
-| Settings | Left/right adjust the CH1 hardware range. OK toggles peak snapping. Lost blocks and audio misses are cumulative. |
+The four cells along the bottom line up with the buttons below the screen. Press a button to open its choices or run its action. In a picker, the top right shows the current value. Move the highlight with the arrows, press **OK** to apply or **MENU** to cancel. Browsing choices leaves reception running. Close the picker before changing settings from USB. Status, screenshots and FM audio remain available.
+
+| Screen | MOVE | SELECT | TRIGGER | PRM |
+| --- | --- | --- | --- | --- |
+| Spectrum and waterfall | Tune step | Span | CH1 range | Listen in AM |
+| AM Radio | Tune step | Volume | Filter | View spectrum |
+| FM Radio | Tune step | Volume | CH1 range | Seek or cancel |
+| Band Scan | Zoom | Repeat sweep | Peak snap | Tune in Spectrum |
+| Clock | Time or details | — | — | Radio menu |
+
+- **Spectrum and AM** share a frequency. Left/right tune and OK cycles steps from 1 Hz to 100 kHz, including 9 and 10 kHz. Up/down changes Spectrum span (50, 10 or 2 kHz) or AM volume. The spectrum edges show offsets from the center frequency.
+- **FM** uses a nominal 87.50–108.00 MHz dial. Left/right tune, OK cycles 100, 50 and 10 kHz steps, and up/down adjusts USB audio volume. Seek looks for the next stereo pilot. Cancel returns to the starting frequency.
+- **Band Scan** uses left/right to move the cursor and up/down to zoom and rescan. OK also tunes the selected frequency. MENU returns from Spectrum or AM to the survey.
+- **Clock** listens to ALS162 and HGA22 together. Switching between Time and Details preserves decoding progress. Allow at least 30 seconds for HGA22 and several minutes for ALS162.
+- **Settings** uses the same controls as OpenScope. Select CH1 range, peak snap, AM filter or volume with UP/DOWN. Press OK to open the choices, use the arrows to browse and press OK to apply or MENU to cancel. Choose **Save** to keep these four values on the [resident build](resident.md#saving-preferences). Open **Diagnostics** below the divider for counters including cumulative lost blocks and audio misses.
 
 The baseband tuning ceiling is 6.25 MHz. This is the digital Nyquist limit. The analog passband still needs measurement. Strong signals outside the band can alias. Levels are relative. A sweep combines successive windows, so a short burst can be missed. The scan currently takes one transform per window. The 4,096 buckets cover the entire range even when zoomed, so high zoom exposes empty columns. Peak snapping selects the strongest nearby bin and can select noise. Increasing the ADC rate and qualifying reception up to 31.25 MHz are future work.
 

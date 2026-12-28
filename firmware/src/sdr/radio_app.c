@@ -6,6 +6,8 @@
 // Optimize the sampling path for speed and the UI for space.
 #define RADIO_HOT SDR_HOT __attribute__((optimize("O2")))
 #include "menu_paint.h"
+#include "softkey.h"
+#ifndef RADIO_UI_TEST
 #include "shared_mem.h"
 #include "app_pair.h"
 #ifdef RESIDENT
@@ -32,31 +34,44 @@
 #include <math.h>
 
 _Static_assert(sizeof(radio_storage)<=SHMEM_POOL_SIZE,"SDR exceeds shared arena");
+#endif
 enum {HOME, SPECTRUM, AM, SCAN, CLOCK, SETTINGS, RETURN, REFUSED, FM};
 static const unsigned menu[]={SPECTRUM,AM,SCAN,CLOCK,FM,SETTINGS,RETURN};
 static const char *const names[]={"Radio","Spectrum","AM Radio","Band Scan",
     "Clock","Settings","OpenScope","Switch refused","FM Radio"};
 static const unsigned spans[]={50000,10000,2000},steps[]={1,10,100,1000,9000,10000,100000};
 static radio_storage *ram;
+#ifndef RADIO_UI_TEST
 static QueueHandle_t buttons;
 static arm_cfft_instance_f32 fft;
 static uint8_t scratch[FW_LOADER_SCRATCH_MIN];
-static volatile unsigned wr,rd,pout,pin,dropped,starved,produced;
+static volatile unsigned wr,rd,pout,pin,dropped,produced;
 static volatile unsigned peak_queue;
 static unsigned peak_step;
-static volatile bool sound,online,failed,parked,priming;
+static volatile bool sound;
+static power_prompt_t shutdown;
+static unsigned audio_head,audio_tail,audio_run;
+#endif
+static volatile unsigned starved;
+static volatile bool online,failed,parked,priming;
 static volatile uint32_t request,applied;
 static unsigned page,selection,frequency=162000,span,step=3,range=2,volume=4,filter=1;
 static unsigned dial=105400,fm_step,seek_left,seek_start;
 static const unsigned fm_steps[]={100,50,10};
-static unsigned audio_head,audio_tail,audio_run;
+static unsigned picker;
+static bool details;
+static uint8_t pref_row,pref_choice,pref_notice;
 static unsigned cursor=162000,zoom,scan_left,scan_right,center;
 static bool snap=true,done,from_scan,redraw,clipped;
-static unsigned expect,loss,generation,fft_count,divider;
-static power_prompt_t shutdown;
+static unsigned loss;
 static uint32_t last_draw,confirm_ms;
 static als_status saved;
 static hga_result hungary;
+static uint16_t palette[256];
+static uint8_t lookup[256];
+static bool plot_dirty;
+#ifndef RADIO_UI_TEST
+static unsigned expect,generation,fft_count,divider;
 static detector am;
 static float stages[2][4];
 static uint32_t clock_samples, recent_count, recent_pos, sample_seq, clip_count, trace_epoch;
@@ -79,9 +94,6 @@ static void clock_sample(float i,float q,unsigned flags)
     if(had_estimate && !s->estimated && !s->verified && !saved.verified)
         memset(&saved,0,sizeof saved);
 }
-static uint16_t palette[256];
-static uint8_t lookup[256];
-static bool plot_dirty;
 static void capture_snapshot(const radio_block *b, unsigned gap);
 static uint64_t integ[2][3],delay[2][3];
 
@@ -205,6 +217,7 @@ static void tune(unsigned hz)
     expect=0;
 }
 
+#endif
 static void tune_fm(void)
 {
     unsigned hz=fm_alias(dial);
@@ -227,6 +240,8 @@ static void seek_toggle(void)
 
 static void view(unsigned dest)
 {
+    redraw|=picker!=0;
+    picker=0;
     if(page==CLOCK && (ram->clock.out.estimated || ram->clock.out.verified))
         saved=ram->clock.out;
     /* Start the new generation after the expensive full-page paint. */
@@ -235,6 +250,11 @@ static void view(unsigned dest)
     redraw|=page!=dest;
     seek_left=0;
     if(dest==FM && page!=FM) fm_init(&ram->fm);
+    if(page!=dest || dest==SETTINGS) {
+        details=false;
+        pref_row=pref_choice=pref_notice=0;
+        redraw=true;
+    }
     page=dest; plot_dirty=true;
     if(dest==CLOCK) {
         als_init(&ram->clock);
@@ -257,6 +277,7 @@ static void view(unsigned dest)
     } else if(dest==FM && radio_wide()) tune_fm();
     else tune(dest==AM?frequency:0);
 }
+#ifndef RADIO_UI_TEST
 static void plot_bin(plot_data *p,unsigned k,unsigned width,uint8_t *row)
 {
     float i=p->fft[2*k],q=p->fft[2*k+1];
@@ -388,6 +409,7 @@ static RADIO_HOT void consume(radio_block *b)
     }
 }
 
+#endif
 // Illustrate live data on a fixed 320 by 240 grid, using opaque text boxes
 // and one RGB565 scanline of scratch rather than a second framebuffer.
 #include "theme.h"
@@ -423,11 +445,19 @@ static void frequency_row(unsigned hz) {
     snprintf(b,sizeof b,"%lu.%03lu kHz",(unsigned long)(hz/1000),(unsigned long)(hz%1000));
     label(30,b,INK,&font_large);
 }
+/* 0..120 are the FFT's plotted levels. Reserve a second ramp
+ * for a thin trace edge so low peaks remain visible in every theme. */
+enum { P_GRID=121, P_BG, P_CENTER, P_CURSOR, P_EDGE };
 static void init_palette(void)
 {
-    for(unsigned v=0;v<=120;v++)
-        palette[v]=theme_heat(v*255u/120u);
-    palette[121]=PANEL; palette[122]=BG; palette[123]=radio_theme->ch1; palette[124]=ACCENT;
+    for(unsigned v=0;v<=120;v++) {
+        uint16_t heat=theme_heat(v*255u/120u);
+        palette[v]=heat;
+        /* Average RGB565 channels independently, with no carry between them. */
+        palette[P_EDGE+v]=(heat & INK)+(((heat ^ INK) & 0xf7deu)>>1);
+    }
+    palette[P_GRID]=PANEL; palette[P_BG]=BG;
+    palette[P_CENTER]=radio_theme->grid_center; palette[P_CURSOR]=ACCENT;
     lcd_index_palette(palette,lookup);
 }
 static RADIO_HOT void graph(void)
@@ -446,18 +476,27 @@ static RADIO_HOT void graph(void)
             }
         }
     } else memcpy(heights,p->rows[(p->row+55)%56],320);
+    unsigned height=page==SCAN?120:64;
     unsigned mark=page==SCAN?(cursor-scan_left)*319u/(scan_right-scan_left):160;
-    for(unsigned y=0;y<120;y++) {
-        for(int x=0;x<320;x++) {
-            unsigned c=(x%40==0||y%20==0)?121:122;
-            if(page==SPECTRUM && y>=64) {
-                unsigned v=p->rows[(p->row+55-(y-64))%56][x];
-                c=v;
-            } else if((page==SCAN?119-y:63-y)*120<(unsigned)heights[x]*(page==SCAN?120:64)) c=123;
-            row[x]=(unsigned)x==mark?124:c;
+    for(unsigned y=0;y<height;y++) {
+        unsigned threshold=(height-1-y)*120;
+        for(unsigned x=0;x<320;x++) {
+            unsigned level=heights[x],scaled=level*height;
+            unsigned c=(x%40==0||y%20==0)?P_GRID:P_BG;
+            if(x==mark && (y&4)) c=P_CENTER;
+            if(!threshold || scaled>threshold) {
+                /* The base of each column meets the newest waterfall row
+                 * at precisely the same color, even under the center line. */
+                c=level;
+                if(threshold && scaled<=threshold+120) c+=P_EDGE;
+            }
+            row[x]=c;
         }
+        if(page==SCAN) row[mark]=P_CURSOR;
         lcd_index_rows(y+60,1,row,palette,lookup);
     }
+    if(page==SPECTRUM) for(unsigned y=0;y<56;y++)
+        lcd_index_rows(124+y,1,p->rows[(p->row+55-y)%56],palette,lookup);
 }
 /* A missing field never becomes a zero. Do not extrapolate an hour
  * through unknown minutes, or a date through an unknown midnight. */
@@ -532,6 +571,39 @@ static void show_clock(uint32_t now)
     label(157,b,!hungary.accepted?INK:fresh?LIVE:ACCENT,&font_large);
     textrow(187,hungary.accepted?(hungary.date.summer?"CEST":"CET"):"",DIM);
 }
+#include "radio_controls.inc"
+#include "radio_settings.inc"
+
+/* Static scale ticks, moving pointer on its own strip. Only the pointer
+ * changes while seeking. AM ticks are 250 kHz, FM ticks are 500 kHz. */
+static unsigned painted_volume,painted_dial;
+static void tuning_scale(void)
+{
+    bool fm=page==FM;
+    unsigned ticks=fm?41:25;
+    unsigned pos=14+(fm?(dial-FM_MIN)*292/(FM_MAX-FM_MIN):frequency*292/RF_LIMIT);
+    if(painted_dial==pos) return;
+    if(!painted_dial) {
+        lcd_fill_rect(14,72,293,1,DIM);
+        for(unsigned i=0;i<=ticks;i++) {
+            unsigned h=i==ticks || i%5==0?10:5;
+            lcd_fill_rect(14+i*292/ticks,72-h,1,h,DIM);
+        }
+        font_draw_string(12,82,fm?"87.5 MHz":"0 kHz",DIM,BG,&font_small);
+        font_draw_string_right(308,82,fm?"108 MHz":"6250 kHz",DIM,BG,&font_small);
+    } else lcd_fill_rect(painted_dial-4,73,9,6,BG);
+    for(unsigned i=0;i<5;i++) lcd_fill_rect(pos-i,73+i,2*i+1,1,ACCENT);
+    painted_dial=pos;
+}
+
+static void volume_meter(void)
+{
+    if(painted_volume==volume) return;
+    if(painted_volume==255) font_draw_string(14,180,"Volume",INK,BG,&font_small);
+    for(unsigned i=0;i<10;i++)
+        lcd_fill_rect(69+24*i,182,21,9,i<volume?ACCENT:radio_theme->grid);
+    painted_volume=volume;
+}
 static void show_fm(void)
 {
     fm_state *f=&ram->fm;
@@ -539,105 +611,139 @@ static void show_fm(void)
     snprintf(b,sizeof b,"%u.%02u MHz",dial/1000,dial/10%100);
     label(30,b,INK,&font_large);
     snprintf(b,sizeof b,"Alias %u kHz   /   CH1",fm_alias(dial)/1000);
-    textrow(74,b,DIM);
+    textrow(99,b,DIM);
     bool edge=center<100000 || center>RF_LIMIT-100000;
-    textrow(100,seek_left?"Seeking stereo pilot...":edge?"Band fold / overlap":
+    textrow(122,seek_left?"Seeking stereo pilot...":edge?"Band fold / overlap":
         f->quality>=5?"Stereo pilot  /  USB mono":"USB mono  /  No pilot",
         seek_left?ACCENT:edge?WARN:f->quality>=5?LIVE:ACCENT);
     if(f->pi) snprintf(b,sizeof b,"PI %04X    %s",f->pi,f->confirmed==15?f->ps:"RDS");
     else snprintf(b,sizeof b,"Level %u    %s",f->level,clipped?"Clip!":"");
-    textrow(127,b,f->pi?LIVE:clipped?WARN:INK);
-    snprintf(b,sizeof b,"Volume %u / 10     Step %u kHz",volume,fm_steps[fm_step]);
-    textrow(158,b,INK);
-    textrow(187,seek_left?"PRM   Cancel search":"OK   Step       PRM   Seek",ACCENT);
+    textrow(145,b,f->pi?LIVE:clipped?WARN:INK);
+    tuning_scale();
+    volume_meter();
+}
+
+static void header(void)
+{
+    lcd_fill_rect(0,0,LCD_WIDTH,17,PANEL);
+    font_draw_string(5,2,"OpenScope",ACCENT,PANEL,&font_small);
+    font_draw_string_center(160,2,"SDR",LIVE,PANEL,&font_small);
+    font_draw_string_right(314,2,names[page],INK,PANEL,&font_small);
+}
+
+static void navigation(const char *left,const char *right)
+{
+    lcd_fill_rect(0,SOFTKEY_BAR_Y,320,SOFTKEY_BAR_H,PANEL);
+    if(page==HOME) font_draw_string(14,219,"Arrows   Navigate",INK,PANEL,&font_small);
+    else font_draw_string(14,219,left,INK,PANEL,&font_small);
+    if(picker)
+        font_draw_string_center(160,219,"Arrows   Navigate",INK,PANEL,&font_small);
+    font_draw_string_right(306,219,right,INK,PANEL,&font_small);
 }
 
 static void render(uint32_t now)
 {
-    static unsigned painted=7;
     char b[64];
     if(redraw) {
-        painted=7;
+        radio_list.title=NULL;
+        tiles_drawn=painted_volume=255;
+        bar_state=painted_dial=0;
         clock_icons[0]=clock_icons[1]=0;
         memset(labels,0,sizeof labels);
-        lcd_fill_rect(0,0,320,240,BG);
-        lcd_fill_rect(0,0,320,22,PANEL);
-        if(page==CLOCK) lcd_fill_rect(10,115,300,1,PANEL);
-        font_draw_string(6,3,names[page],ACCENT,PANEL,&font_medium);
-        font_draw_string_right(313,4,"OpenScope SDR",DIM,PANEL,&font_small);
+        lcd_fill_rect(0,17,320,SOFTKEY_BAR_Y-17,BG);
+        header();
+        if(picker || page==HOME) {
+            font_draw_string(6,21,picker?titles[picker]:"Select app",INK,BG,&font_medium);
+            navigation(picker?"MENU   Cancel":"","OK   Select");
+            if(picker) font_draw_string_right(313,23,
+                value_text(picker,setting(picker),b),ACCENT,BG,&font_small);
+        } else if(page==RETURN) {
+            navigation("MENU   Cancel","OK   Confirm");
+        } else if(page==CLOCK && !details) lcd_fill_rect(10,115,300,1,PANEL);
         redraw=false;
     }
-    const char *help="MENU   Back";
-    if(page==HOME) {
-        unsigned mask=radio_menu_tiles(painted,selection);
-        for(unsigned k=0;k<7;k++) {
-            if(!(mask & (1u<<k))) continue;
-            unsigned x=6+k%2*157,y=26+k/2*41,w=k==6?308:151;
-            unsigned bg=selection==k?ACCENT:PANEL;
-            /* The opaque text box owns the middle band. Never blank a
-             * label before replacing it with the highlighted version. */
-            unsigned bottom=9+font_medium.height;
-            lcd_fill_rect(x,y,w,9,bg);
-            lcd_fill_rect(x,y+bottom,w,37-bottom,bg);
-            font_draw_string_box(x,y+9,w,names[menu[k]],selection==k?BG:INK,bg,&font_medium,FONT_ALIGN_CENTER);
+    if(picker || page==HOME) {
+        draw_tiles();
+        if(!picker) {
+            static unsigned status;
+            unsigned state=failed?3:online?2:1;
+            if(state!=status || !bar_state) {
+                font_draw_string_box(126,23,187,failed?"FPGA offline":online?"CH1   /   AC coupled":"Checking receiver...",
+                    failed?WARN:online?LIVE:DIM,BG,&font_small,FONT_ALIGN_RIGHT);
+                status=state; bar_state=1;
+            }
         }
-        painted=selection;
-        textrow(193,failed?"FPGA offline / return available":online?"CH1   /   AC coupled":"Checking receiver...",failed?WARN:LIVE);
-        help="Arrows   Navigate        OK   Open";
-    } else if(page==RETURN || page==REFUSED) {
+        return;
+    }
+    if(page==SETTINGS && !details) {
+        settings_list(&radio_list,"Radio settings",radio_row,RADIO_ROWS,pref_row,
+                      RADIO_SAVE,pref_choice,pref_notice);
+        return;
+    }
+    if(page!=RETURN && page!=SETTINGS) radio_bar();
+    if(page==RETURN || page==REFUSED) {
 #ifdef RESIDENT
         textrow(58,page==RETURN?"Start OpenScope?":"OpenScope unavailable",ACCENT);
         textrow(98,"Remove antenna and all leads",INK);
         textrow(127,"Restarts into OpenScope",INK);
-        if(page==RETURN) help="MENU   Cancel       OK   Start";
 #else
         textrow(58,page==RETURN?"Install OpenScope?":"Check both firmware caches",ACCENT);
         textrow(98,"Remove antenna and all leads",INK);
         textrow(127,"Rewrites flash and restarts",INK);
         textrow(156,"Keep power connected",ACCENT);
-        if(page==RETURN) help="MENU   Cancel       OK   Install";
 #endif
     } else if(page==CLOCK) {
-        show_clock(xTaskGetTickCount());
-        help="Local time      /      MENU   Back";
+        if(!details) show_clock(now);
+        else {
+            als_status *s=&ram->clock.out;
+            textrow(34,"ALS162    /    162 kHz",ACCENT);
+            snprintf(b,sizeof b,"Frames %u     Parity errors %u",s->frames,s->parity_errors);
+            textrow(62,b,INK);
+            textrow(106,"HGA22    /    135.6 kHz",ACCENT);
+            snprintf(b,sizeof b,"Bursts %u     Accepted %u",hungary.bursts,hungary.accepted);
+            textrow(134,b,INK);
+            snprintf(b,sizeof b,"Lost blocks   %u",loss);
+            textrow(176,b,DIM);
+        }
     } else if(page==FM) {
-        if(radio_wide()) {
-            show_fm();
-            help="L/R   Tune      U/D   Vol      MENU   Back";
-        } else textrow(90,"Update SDR FPGA for FM",WARN);
+        if(radio_wide()) show_fm();
+        else textrow(90,"Update SDR FPGA for FM",WARN);
     } else if(page==SETTINGS) {
-        snprintf(b,sizeof b,"CH1 range   %u / 9",range);
-        textrow(52,b,INK); textrow(87,"LEFT / RIGHT   Input range",DIM);
-        textrow(124,snap?"Peak snap   ON":"Peak snap   OFF",ACCENT);
-        textrow(151,"OK   Toggle snapping",DIM);
-        snprintf(b,sizeof b,"Lost blocks %u   Audio misses %u",loss,starved);
-        textrow(186,b,DIM);
+        textrow(42,"CH1   /   AC coupled",ACCENT);
+        snprintf(b,sizeof b,"Lost blocks    %u",loss);
+        textrow(92,b,INK);
+        snprintf(b,sizeof b,"Audio misses    %u",starved);
+        textrow(122,b,INK);
+        textrow(185,"MENU    Back",DIM);
     } else {
         frequency_row(page==SCAN?cursor:frequency);
         if(page==AM) {
-            textrow(81,"AM   /   CH1",ACCENT);
-            snprintf(b,sizeof b,"Volume   %u / 10",volume); textrow(120,b,INK);
-            snprintf(b,sizeof b,"Filter   %s",filter==0?"Narrow":filter==1?"Medium":"Wide");
-            textrow(150,b,LIVE);
-            help="L/R Tune   U/D Vol   OK Step   PRM Filter";
-        } else if(plot_dirty) {graph();plot_dirty=false;}
-        if(page==SCAN) {
-            snprintf(b,sizeof b,"%s   %u - %u kHz",done?"Done":"Sweep",scan_left/1000,scan_right/1000);
-            help="L/R Cursor    U/D Zoom    OK Tune";
+            tuning_scale();
+            snprintf(b,sizeof b,"CH1    /    %s filter",filters[filter]);
+            textrow(108,b,ACCENT);
+            textrow(138,clipped?"Input clipped":volume?"Speaker on":"Muted",clipped?WARN:INK);
+            volume_meter();
         } else {
-            snprintf(b,sizeof b,"%sStep %u Hz   %s",clipped?"Clip!  ":"",steps[step],
-                page==AM?"":span==0?"50 kHz":span==1?"10 kHz":"2 kHz");
-            if(page==SPECTRUM) help="L/R Tune   U/D Span   OK Step   PRM AM";
+            if(plot_dirty) {graph();plot_dirty=false;}
+            if(page==SCAN)
+                snprintf(b,sizeof b,"%s   %u - %u kHz",done?"Done":"Sweep",scan_left/1000,scan_right/1000);
+            else {
+                unsigned half=spans[span]/2000;
+                snprintf(b,sizeof b,"-%u kHz       %s       +%u kHz",half,clipped?"Clip!":"CH1",half);
+            }
+            textrow(187,b,clipped?WARN:INK);
         }
-        textrow(191,b,clipped?WARN:INK);
     }
-    label(218,help,DIM,&font_small);
 }
 static unsigned clamp(int n,int max) {return n<0?0:n>max?max:n;}
 static void action(unsigned key,uint32_t now)
 {
     int dx=(key==BTN_RIGHT)-(key==BTN_LEFT),dy=(key==BTN_UP)-(key==BTN_DOWN);
-    if(key==BTN_MENU) {
+    int slot=softkey_slot_for_button(key);
+    if(page==SETTINGS) radio_settings_key(key,dy);
+    else if(picker) picker_key(key,dx,dy);
+    else if(slot>=0 && page!=HOME && page!=RETURN) panel_key(key_at(slot));
+    else if(key==BTN_MENU) {
         if(from_scan && (page==SPECTRUM||page==AM)) {from_scan=false;view(SCAN);}
         else view(HOME);
     } else if(page==HOME) {
@@ -658,31 +764,23 @@ static void action(unsigned key,uint32_t now)
         if(parked && (applied==request || failed)) {
 #ifdef RESIDENT
             mute();
-            textrow(195,"Starting OpenScope...",ACCENT);
+            textrow(186,"Starting OpenScope...",ACCENT);
 #else
-            textrow(195,"Checking images...",ACCENT);
+            textrow(186,"Checking images...",ACCENT);
 #endif
             (void)app_switch();
             view(REFUSED);
         }
-    } else if(page==SETTINGS) {
-        range=clamp((int)range+dx,9);
-        if(key==BTN_OK) snap=!snap;
     } else if(page==SCAN) {
         if(dx) {
             unsigned step_hz=(scan_right-scan_left)/320;
             int x=(int)cursor+dx*(int)step_hz;
             cursor=x<(int)scan_left?scan_left:x>=(int)scan_right?scan_right-1:(unsigned)x;
         }
-        if(dy || key==BTN_SELECT) {zoom=clamp((int)zoom+dy,7);done=false;view(SCAN);}
-        if(key==BTN_OK) {
-            frequency=snap?survey_snap(ram->survey,cursor,scan_right-scan_left):cursor;
-            if(!frequency) frequency=1;
-            from_scan=done=true; view(SPECTRUM);
-        }
+        if(dy) {zoom=clamp((int)zoom+dy,7);done=false;view(SCAN);}
+        if(key==BTN_OK) tune_cursor();
     } else if(page==FM && radio_wide()) {
         if(key==BTN_OK) fm_step=(fm_step+1)%3;
-        if(key==BTN_PRM) seek_toggle();
         if(dx) {
             int next=(int)dial+dx*(int)fm_steps[fm_step];
             dial=next<FM_MIN?FM_MAX:next>FM_MAX?FM_MIN:next;
@@ -699,13 +797,13 @@ static void action(unsigned key,uint32_t now)
         if(page==AM) {
             volume=clamp((int)volume+dy,10);
             if(!volume) mute();
-            if(key==BTN_PRM) filter=(filter+1)%3;
         } else if(dy) {span=clamp((int)span+dy,2);view(page);}
-        else if(key==BTN_PRM) view(AM);
+
     }
     plot_dirty=true; last_draw=now-1000;
 }
 
+#ifndef RADIO_UI_TEST
 #include "remote.inc"
 static void display(void *unused)
 {
@@ -751,7 +849,7 @@ static void display(void *unused)
         }
         service_remote(now,held);
         if(page==RETURN && now-confirm_ms>=30000) view(HOME);
-        if(!shutdown.open && (int32_t)(now-due)>=0 && page!=HOME &&
+        if(!shutdown.open && !picker && (int32_t)(now-due)>=0 && page!=HOME && page!=SETTINGS &&
            (held==KEY(BTN_LEFT)||held==KEY(BTN_RIGHT))) {
             action(__builtin_ctz(held),now); due=now+80;
         }
@@ -760,7 +858,7 @@ static void display(void *unused)
             __DMB(); consume(bank(index));
             if(seq==generation && rd==index) {__DMB();rd=advance(index);}
         }
-        bool plot=page==SPECTRUM||page==SCAN;
+        bool plot=!picker && (page==SPECTRUM||page==SCAN);
         bool snapshot=remote.state==READY && remote.bytes;
         unsigned prompt=power_prompt_view(&shutdown,now);
         if(prompt!=painted_power) {
@@ -770,7 +868,7 @@ static void display(void *unused)
         }
         if(!prompt && (priming || redraw || (!snapshot && ((plot && plot_dirty && now-last_draw>=40u &&
                    ((wr-rd)&31)<12) || now-last_draw>=(page==FM?600u:250u))))) {
-            render(now); last_draw=xTaskGetTickCount(); priming=false;
+            render(xTaskGetTickCount()); last_draw=xTaskGetTickCount(); priming=false;
         }
         /* A busy spectrum can keep the ring populated indefinitely. Give
          * CDC a bounded turn even before it has parsed the next command. */
@@ -783,6 +881,7 @@ static void display(void *unused)
 
 void radio_start(void)
 {
+    radio_preferences_load();
     radio_theme=theme_get();
 #ifdef RESIDENT
     if(rs_request()==RS_TRIAL) watchdog_init();
@@ -809,3 +908,4 @@ void radio_start(void)
     }
     vTaskStartScheduler();
 }
+#endif

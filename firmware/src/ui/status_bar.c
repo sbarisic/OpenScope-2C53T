@@ -260,16 +260,13 @@ void draw_info_bar(void)
         scope_status_draw();
         return;
     }
+    /* Settings owns its full 30-pixel footer, including modal actions. */
+    if (current_mode == MODE_SETTINGS) return;
     lcd_fill_rect(0, LCD_HEIGHT - 16, LCD_WIDTH, 16, th->status_bar_bg);
 
-    uint16_t ib = th->status_bar_bg;
     switch (current_mode) {
     case MODE_SIGNAL_GEN:
         draw_siggen_hints();
-        break;
-    case MODE_SETTINGS:
-        font_draw_string(4, LCD_HEIGHT - 14, "MENU/SELECT to navigate",
-                         th->text_secondary, ib, &font_small);
         break;
     default:
         break;

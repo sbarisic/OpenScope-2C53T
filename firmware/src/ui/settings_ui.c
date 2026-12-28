@@ -1,12 +1,4 @@
-/*
- * OpenScope 2C53T - Settings UI
- *
- * Multi-level navigable menu system:
- *   depth 0: Top-level settings (7 items)
- *   depth 1: Oscilloscope settings sub-menu (CH1/CH2/trigger config)
- *   depth 2: About screen (device info)
- */
-
+/* OpenScope Settings and instrument utilities. */
 #include "ui.h"
 #include "audio_ui.h"
 #include "presenter.h"
@@ -23,228 +15,9 @@
 #include "auto_off.h"
 #include <stdio.h>
 
-/* Top-level menu items */
-static const char *settings_items[SETTINGS_ITEM_COUNT] = {
-    "Oscilloscope Settings",
-    "Sound and Light",
-    "Auto Shutdown",
-    "Display Mode",
-    "Math / Persist",
-    "Component Tester",
-    "Bode Plot",
-    "Startup on Boot",
-    "About",
-    "FPGA SPI Scanner",
-    "Firmware Update",
-    "Factory Reset",
-#ifdef CH1_STREAM
-    "USB Streaming",
-#ifdef CAN_LISTEN
-    "CAN Monitor",
-#endif
-#endif
-#ifdef DISPLAY_PIPELINE
-    "Rendering",
-#endif
-    "Pulse Flight",
-    "Utah Teapot",
-#ifdef CH1_STREAM
-    "Voltage Interlock",
-    "Reset charged",
-#endif
-};
+#include "settings_options.h"
 
-/* Math / Persistence sub-menu items */
-#define MATH_SUB_ITEMS  3
-static const char *math_sub_labels[MATH_SUB_ITEMS] = {
-    "Math Channel",
-#ifdef DISPLAY_PIPELINE
-    "Trace",
-#else
-    "Persistence",
-#endif
-    "Back",
-};
-
-/* Layout constants */
-#define MENU_TOP        42
-#define MENU_ITEM_H     24
-#define MENU_LEFT       16
-#define MENU_WIDTH      288
-
-/* ═══════════════════════════════════════════════════════════════════
- * Helper: draw a generic menu list
- * ═══════════════════════════════════════════════════════════════════ */
-
-/* Maximum visible items given screen geometry */
-#define MENU_VISIBLE    ((LCD_HEIGHT - 20 - MENU_TOP) / MENU_ITEM_H)
-
-static void draw_menu_item(int i, int scroll_offset, int selected_idx,
-                           const char *label, const char *value,
-                           const theme_t *th)
-{
-    int row = i - scroll_offset;
-    if (row < 0 || row >= MENU_VISIBLE) return;
-
-    uint16_t y = MENU_TOP + row * MENU_ITEM_H;
-    bool selected = (i == selected_idx);
-
-    uint16_t bg = selected ? th->menu_selected_bg : th->background;
-
-    if (selected)
-        lcd_fill_rect(MENU_LEFT - 4, y, MENU_WIDTH + 8, MENU_ITEM_H - 2, bg);
-
-    if (selected)
-        font_draw_string(MENU_LEFT, y + 4, ">",
-                         th->highlight, bg, &font_medium);
-
-    uint16_t fg = selected ? th->text_primary : th->text_secondary;
-    font_draw_string(MENU_LEFT + 16, y + 4, label, fg, bg, &font_medium);
-
-    if (value)
-        font_draw_string_right(MENU_LEFT + MENU_WIDTH - 8, y + 4,
-                               value, th->highlight, bg, &font_medium);
-}
-
-/* ═══════════════════════════════════════════════════════════════════
- * Top-level settings screen (depth 0)
- * ═══════════════════════════════════════════════════════════════════ */
-
-/* ═══════════════════════════════════════════════════════════════════
- * Math / Persistence sub-menu (depth 3)
- * ═══════════════════════════════════════════════════════════════════ */
-
-static void draw_settings_math(void)
-{
-    const theme_t *th = theme_get();
-
-    lcd_fill_rect(0, 16, LCD_WIDTH, LCD_HEIGHT - 32, th->background);
-
-    font_draw_string_center(LCD_WIDTH / 2, 20, "Math / Persist",
-                            th->text_primary, th->background, &font_large);
-
-    for (int i = 0; i < MATH_SUB_ITEMS; i++) {
-        const char *val = NULL;
-
-        if (i == 0) {
-            if (math_enabled) {
-                val = math_channel_name((math_op_t)math_op);
-            } else {
-                val = "Off";
-            }
-        }
-        if (i == 1) {
-#ifdef DISPLAY_PIPELINE
-            val = display_trace==TRACE_PERSIST ? "Persistence" :
-                  display_trace==TRACE_ENVELOPE ? "Envelope" : "Normal";
-#else
-            val = persist_enabled ? "On" : "Off";
-#endif
-        }
-
-        draw_menu_item(i, 0, settings_sub_selected, math_sub_labels[i], val, th);
-    }
-}
-
-#ifdef DISPLAY_PIPELINE
-static present_view_t list_view;
-static bool stream_valid;
-void settings_display_invalidate(void) { list_view.valid=false; stream_valid=false; }
-#endif
-
-static void draw_settings_top(void)
-{
-    const theme_t *th=theme_get();
-    int selected=settings_selected;
-    int scroll=selected>=MENU_VISIBLE ? selected-MENU_VISIBLE+1 : 0;
-    uint32_t rows=UINT32_MAX;
-#ifdef DISPLAY_PIPELINE
-    rows=present_rows(&list_view,(uint32_t)theme_get_id(),scroll,selected);
-#endif
-    if (rows==UINT32_MAX) {
-        lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-32,th->background);
-        font_draw_string_center(LCD_WIDTH/2,20,"Settings",
-                                th->text_primary,th->background,&font_large);
-    }
-    for (int i = 0; i < SETTINGS_ITEM_COUNT; i++) {
-        if (!(rows & (1u<<i))) continue;
-        if (rows!=UINT32_MAX && i!=selected)
-            lcd_fill_rect(MENU_LEFT-4,MENU_TOP+(i-scroll)*MENU_ITEM_H,
-                          MENU_WIDTH+8,MENU_ITEM_H-2,th->background);
-        const char *value = NULL;
-
-        /* Dynamic values for certain items */
-#ifdef DISPLAY_PIPELINE
-        if (i==SET_RENDER) value=display_quality ? "Quality" : "Performance";
-#endif
-        if (i == 0 || i == SET_SOUND) value = ">";        /* Has sub-menu */
-        if (i == 2) value = auto_off_label();  /* Auto Shutdown */
-        if (i == 3) value = th->name;   /* Display Mode: theme name */
-        if (i == 4) value = ">";        /* Math/Persist: sub-menu */
-        if (i == 5) value = ">";        /* Component Tester */
-        if (i == 6) value = ">";        /* Bode Plot */
-        if (i == 7) value = startup_mode_name(startup_mode);
-        if (i == 8) value = ">";        /* About: has detail screen */
-        if (i == 10) value = "DFU";     /* Firmware Update: reboot to bootloader */
-
-        if (i == SET_FLIGHT || i == SET_TEAPOT || i == SET_INTERLOCK) value = ">";
-#ifdef CH1_STREAM
-        if (i == SET_CHARGED) value = ">";
-#endif
-        draw_menu_item(i, scroll, selected, settings_items[i], value, th);
-    }
-}
-
-/* ═══════════════════════════════════════════════════════════════════
- * Oscilloscope settings sub-menu (depth 1)
- * ═══════════════════════════════════════════════════════════════════ */
-
-static void draw_settings_osc(void)
-{
-    const theme_t *th = theme_get();
-    const scope_state_t *ss = scope_state_get();
-
-    lcd_fill_rect(0, 16, LCD_WIDTH, LCD_HEIGHT - 32, th->background);
-
-    font_draw_string_center(LCD_WIDTH / 2, 20, "Oscilloscope",
-                            th->text_primary, th->background, &font_large);
-
-    /* 7 rows fit. Until 2026-12-18 this list did not scroll, and its 8th
-     * row (Trigger Edge) could be selected but never seen. */
-    int scroll = 0;
-    if (settings_sub_selected >= MENU_VISIBLE)
-        scroll = settings_sub_selected - MENU_VISIBLE + 1;
-
-    /* CH1 section */
-    draw_menu_item(0, scroll, settings_sub_selected,
-                   "CH1 Coupling", coupling_labels[ss->ch1.coupling], th);
-    draw_menu_item(1, scroll, settings_sub_selected,
-                   "CH1 Probe", probe_labels[ss->ch1.probe], th);
-    draw_menu_item(2, scroll, settings_sub_selected,
-                   "CH1 20M Limit", "n/a", th);   /* no hardware path known (EXP-70) */
-
-    /* CH2 section */
-    draw_menu_item(3, scroll, settings_sub_selected,
-                   "CH2 Coupling", coupling_labels[ss->ch2.coupling], th);
-    draw_menu_item(4, scroll, settings_sub_selected,
-                   "CH2 Probe", probe_labels[ss->ch2.probe], th);
-    draw_menu_item(5, scroll, settings_sub_selected,
-                   "CH2 20M Limit", "n/a", th);   /* no hardware path known (EXP-70) */
-
-    /* Trigger section */
-    draw_menu_item(6, scroll, settings_sub_selected,
-                   "Trigger Mode", trigger_mode_labels[ss->trigger.mode], th);
-    draw_menu_item(7, scroll, settings_sub_selected,
-                   "Trigger Edge", trigger_edge_labels[ss->trigger.edge], th);
-
-    draw_menu_item(8, scroll, settings_sub_selected,
-                   "Softkeys", scope_bars_mode_name(), th);
-}
-
-/* ═══════════════════════════════════════════════════════════════════
- * About screen (depth 2)
- * ═══════════════════════════════════════════════════════════════════ */
-
+#define MENU_LEFT 16
 static void draw_settings_about(void)
 {
     const theme_t *th = theme_get();
@@ -302,8 +75,7 @@ static void draw_settings_about(void)
 void draw_settings_screen(void)
 {
 #ifdef DISPLAY_PIPELINE
-    if (settings_depth) settings_display_invalidate();
-    if (stream_active()) list_view.valid=false;
+    if (stream_active()) paint.title=NULL;
     else stream_valid=false;
 #endif
 #ifdef CH1_STREAM
@@ -325,7 +97,7 @@ void draw_settings_screen(void)
         prev=v;
         if (fresh)
 #endif
-            lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-32,th->background);
+            lcd_fill_rect(0,16,LCD_WIDTH,LCD_HEIGHT-16,th->background);
         font_draw_string_center(160,28,"USB STREAMING",th->text_primary,th->background,&font_large);
         const char *status=v.mode==STR_LOADING?"Loading streaming FPGA":
             v.mode==STR_RESTORING?"Restoring instrument FPGA":
@@ -349,18 +121,16 @@ void draw_settings_screen(void)
         return;
     }
 #endif
-    switch (settings_depth) {
-#ifdef CH1_STREAM
-    case INTERLOCK_MENU: guard_settings_draw(); break;
-#endif
-    case SOUND_MENU: case SOUND_EFFECTS: case SOUND_PREVIEW: sound_draw(); break;
-    case 1:  draw_settings_osc();              break;
+    unsigned d=settings_depth;
+    const page_t *page=page_at(d);
+    if (page) {draw_page(page,d);return;}
+    paint.title=NULL;
+    lcd_fill_rect(0,210,320,30,theme_get()->background);
+    switch (d) {
     case 2:  draw_settings_about();            break;
-    case 3:  draw_settings_math();             break;
     case 4:  draw_component_test_screen();     break;
     case 5:  draw_resistor_calc_screen();      break;
     case 6:  draw_bode_screen();              break;
-    default: draw_settings_top();              break;
     }
 }
 

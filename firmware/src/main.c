@@ -204,6 +204,7 @@ static bool program_audio(unsigned i)
     audio_written=true;
     return true;
 }
+static bool program_menu(unsigned i,unsigned id,uint32_t v);
 static bool startup_mode_save(startup_mode_t mode)
 {
 #ifdef DISPLAY_PIPELINE
@@ -216,11 +217,12 @@ static bool startup_mode_save(startup_mode_t mode)
                                QUALITY_V1, ~QUALITY_V1 };
     /* Never erase unrecognized data. Skip erasure entirely on first use.
      * A partial v1 write may be retried if it stopped between words. */
+    uint32_t menus[PREF_COUNT]={UINT32_MAX,UINT32_MAX};
     unsigned used = 0;
     while (used < 4 && startup_page[used] != UINT32_MAX) ++used;
 #ifdef DISPLAY_PIPELINE
     if (used==4 && (!profile_writable(startup_page,6) ||
-                    !audio_scan(startup_page,STARTUP_PAGE_WORDS,NULL))) return false;
+                    !pref_decode_page(menus,NULL,startup_page,STARTUP_PAGE_WORDS,NULL,NULL,NULL))) return false;
     for (unsigned i = used==4 ? STARTUP_PAGE_WORDS : used; i < STARTUP_PAGE_WORDS; ++i)
 #else
     for (unsigned i = used; i < STARTUP_PAGE_WORDS; ++i)
@@ -248,12 +250,20 @@ static bool startup_mode_save(startup_mode_t mode)
         ok=program_audio(next);
         next+=PREF_WORDS;
     }
+    for (unsigned id=0;ok && id<PREF_COUNT;id++) if (menus[id]!=UINT32_MAX) {
+        ok=program_menu(next,id,menus[id]);
+        next+=3;
+    }
     if (ok && battery_full_mv) ok=program_full(next,battery_full_mv);
     flash_bank2_lock();
     return ok && startup_record_valid() && startup_page[2] == (uint32_t)mode &&
            (quality ? profile_quality(startup_page) :
             (startup_page[4]==UINT32_MAX && startup_page[5]==UINT32_MAX));
 }
+#endif
+
+#if defined(STARTUP_SETTINGS_ADDR)
+#include "menu_store.inc"
 #endif
 
 static void startup_mode_load(void)
@@ -1513,6 +1523,9 @@ static void vDisplayTask(void *pvParameters)
                     redraw_gate_mark(&siggen_gate, drawn,
                                      frame, REDRAW_FULL);
                 } else if (current_mode == MODE_SETTINGS) {
+#ifdef DISPLAY_PIPELINE
+                    settings_display_invalidate();
+#endif
                     draw_settings_screen();
                 }
             }
@@ -1945,6 +1958,7 @@ int main(void)
      * And BEFORE the fpga_request_meter_mode(meter_submode) call below, which
      * consumes the restored meter submode, and before the display task exists. */
     settings_store_init();
+    settings_menu_restore();
 #ifdef CH1_STREAM
     /* Never restore an old selector from persistent settings on boot. */
     meter_submode=0;

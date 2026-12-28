@@ -13,6 +13,7 @@ enum { RS_NORMAL,RS_USB,RS_RETURN,RS_RADIO_BOOT,RS_SERVICE,RS_TRIAL,RS_PASSED,RS
 void rs_dispatch(uint32_t cause);
 void rs_reset(unsigned request);
 unsigned rs_request(void);
+bool rs_session_theme(void);
 bool rs_can_write(void);
 void rs_prepare(void);
 void rs_park(void);

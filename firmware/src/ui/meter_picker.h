@@ -1,8 +1,8 @@
 /* OpenScope 2C53T - handheld meter picker. */
 #pragma once
+#include <stddef.h>
 #include "softkey.h"
-#include "font.h"
-#include "theme.h"
+#include "picker_tile.h"
 
 /* Keep the longer USB and interlock descriptions independent of the tiles. */
 static const char *const picker_names[] = {
@@ -49,40 +49,9 @@ static const uint16_t picker_icons[][16] = {
 _Static_assert(sizeof picker_names / sizeof *picker_names == METER_SUBMODE_COUNT, "Missing meter label");
 _Static_assert(sizeof picker_icons / sizeof *picker_icons == METER_SUBMODE_COUNT, "Missing meter icon");
 
-static void picker_icon(unsigned x, unsigned y, unsigned m, uint16_t fg, uint16_t bg)
-{
-    /* Expand four rows at a time to bound display task stack usage. */
-    uint16_t pixels[4 * 16];
-    for (unsigned row = 0; row < 16; row += 4) {
-        for (unsigned i = 0; i < 64; ++i)
-            pixels[i] = (picker_icons[m][row + i / 16] & (0x8000u >> (i % 16))) ? fg : bg;
-        lcd_blit_rect(x, y + row, 16, 4, pixels);
-    }
-}
-
-/* A view label selects a plain tile. Function tiles include the schematic
- * symbol in the centered width. Only paint each area once on selection. */
 static void picker_tile(unsigned x, unsigned y, unsigned w, unsigned h, unsigned m,
                         const char *view_label, bool selected, bool disabled, const theme_t *th)
 {
-    const char *label = view_label ? view_label : picker_names[m];
-    uint16_t bg = selected ? th->highlight : th->status_bar_bg;
-    uint16_t fg = disabled ? th->text_secondary : selected ? th->background : th->text_primary;
-    unsigned width = font_string_width(label, &font_medium) + (view_label ? 0 : 22);
-    unsigned left = width < w ? (w - width) / 2 : 0;
-    if (left) lcd_fill_rect(x, y, left, h, bg);
-    if (!view_label) {
-        unsigned pad = (h - 16) / 2;
-        lcd_fill_rect(x + left, y, 16, pad, bg);
-        picker_icon(x + left, y + pad, m, selected ? fg : th->highlight, bg);
-        lcd_fill_rect(x + left, y + pad + 16, 16, h - pad - 16, bg);
-        lcd_fill_rect(x + left + 16, y, 6, h, bg);
-        left += 22;
-    }
-    /* Medium capitals occupy the upper 12 pixels of their 16-pixel cell. */
-    unsigned top = (h - 12) / 2;
-    lcd_fill_rect(x + left, y, w - left, top, bg);
-    font_draw_string_box(x + left, y + top, w - left, label, fg, bg, &font_medium, FONT_ALIGN_LEFT);
-    unsigned used = top + font_medium.height;
-    if (used < h) lcd_fill_rect(x + left, y + used, w - left, h - used, bg);
+    draw_picker_tile(x, y, w, h, view_label ? view_label : picker_names[m],
+                     view_label ? NULL : picker_icons[m], selected, disabled, th);
 }
