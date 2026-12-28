@@ -21,12 +21,13 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<count;i++) {
         unsigned initial=seed;
         race_init(&r);
+        r.model=i%3;
         r.mode=pick(6)==0?PAUSED:RACING;
         r.course=pick(2);
         r.quality=pick(3);
         r.rate=i%2?386:0;
         r.steer=pick(101)*.02f-1;
-        r.impact=pick(2);
+        r.impact=pick(2);r.braking=i%7==0;
         r.guide=i%2;
         r.cars[0].s=pick(148000)*.01f;
         r.cars[0].x=pick(1171)*.01f-5.85f;
@@ -34,6 +35,17 @@ int main(int argc,char **argv)
         for (int j=1;j<=3;j++) {
             r.cars[j].x=(j-2)*2.1f+pick(180)*.01f-.9f;
             r.cars[j].s=r.cars[0].s+g+pick(120)*.01f;
+        }
+        if (argc>2) {
+            static const unsigned edge[]={0,240,570,573,796,810,980,1479};
+            float shift=(int)(i%31)-15;
+            r.cars[0].s=edge[i%8]+shift*.03f+TRACK;
+            r.pitch=shift*.08f;r.cars[0].v=i%60;
+            r.load=r.steer;r.follow=r.cars[0].x;
+            for (int j=1;j<=3;j++) {
+                r.cars[j].s=r.cars[0].s+(j==1?11.25f:j==2?27.25f:44.25f)+shift*.14f;
+                r.lod[j]=j-(i%2);
+            }
         }
         race_scene(&s,&r,i);
         for (unsigned y=0;y<240;y++) {

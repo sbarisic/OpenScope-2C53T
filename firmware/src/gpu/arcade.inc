@@ -32,7 +32,8 @@ static void arcade_trial(void)
     run.hz=HZ;
     bool ok=!fault && begin_bus();
     if (ok) {
-        ok=draw(76800);
+        extern bool gpu_v2_probe(void);
+        ok=gpu_v2_probe() && draw(76800);
         release_bus();
     }
     unsigned start=xTaskGetTickCount();

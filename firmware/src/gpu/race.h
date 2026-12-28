@@ -26,7 +26,15 @@ typedef struct {
     unsigned mode,position,elapsed,lap_start,best,lap,record;
     unsigned countdown,impact,skid,wall_hits,contacts,passes,recoveries,lock,quality;
     unsigned course,other_record,rate;
-    float steer;
+    // Camera, wheel load and particles are visual only. Integrate on the
+    // same 100 Hz tick as physics, independent of presentation cadence.
+    float steer,follow,pitch,load;
+    unsigned model,showcase,finish_view;
+    uint8_t lod[4];
+    bool braking;
+    struct { float x,s; unsigned age; } rubber[16];
+    struct { float x,s; unsigned age,kind; } spray[24];
+    unsigned marks,drops;
     bool battery_warning,guide;
 } race;
 void race_init(race *r);

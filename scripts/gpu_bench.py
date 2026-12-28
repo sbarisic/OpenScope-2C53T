@@ -38,7 +38,7 @@ def profile(port, frames):
     if header != 'GPUST1' or not frames:
         raise ValueError('missing profile')
     values = {k: int(v) for k, v in (x.split('=') for x in fields)}
-    if (not 121*frames <= values['packets'] <= 245*frames or values['peak'] > 316
+    if (not 121*frames <= values['packets'] <= 259*frames or values['peak'] > 316
             or values['words'] > 316*240*frames or values['quality'] > 2):
         raise ValueError('inconsistent scanline profile')
     return dict(values, payload_per_frame=values['words']*2/frames,

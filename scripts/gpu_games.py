@@ -73,6 +73,8 @@ def run(port, folder, speed, seconds, busy):
         p = r['profile']
         packets = p['packets']/r['frames']
         expected = {'race192': 204, 'race120': 147}.get(path, 241)
+        if path.startswith('race') and 'gpu2' in query(port,'?').split():
+            expected = (expected*r['frames']+18)/r['frames']
         if not (121 <= packets < 241 if path == 'islandfast' else packets == expected):
             raise RuntimeError('unexpected packet count')
         rows.append(dict(scene=name, fps=r['fps'], p50_ms=r['p50_ms'], p99_ms=r['p99_ms'],

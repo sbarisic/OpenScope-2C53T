@@ -2,12 +2,14 @@
 // a screen-space span for each visible row. Cars use the same camera.
 #include <stdio.h>
 #include <stdlib.h>
-typedef struct { int16_t x,w; uint16_t at; } road_line;
+#include "gpu_road_art.inc"
+typedef struct { float x,w,at; } road_line;
 static struct {
     road_line rows[240];
     int skyline,drift,delta;
+    float lens,horizon;
     char split[16];
-    int direction;
+    int direction,route[22];
     bool brake;
     char approach[12];
     char speed[8],lap[12],position[8],time[16],best[18],count[4];
@@ -18,99 +20,58 @@ static void clock_text(char *dst,unsigned ticks)
     snprintf(dst,16,"%u:%02u.%02u",ticks/6000,ticks/100%60,ticks%100);
 }
 
-// Two parallax layers of sandstone buttes. Their width and terraced
-// faces are functions of height, so no panorama needs to live in flash.
-static void desert(scene *s,packet *p,int y)
+// Reserve an otherwise unused RGB565 sky color for the Arcade compositor.
+// The FPGA still depth-tests all near objects. Both RGB and indexed rows
+// take this pass after comparison and before panel DMA, including snapshots.
+enum { SKY_KEY=0xf81e };
+static void composite(const scene *s,uint16_t *pixels,unsigned y)
 {
-    if (y<24 || y>=106) return;
-    int dy=y-53;
-    if (dy>=-22 && dy<=22) {
-        int dx=sqrtf(484-dy*dy);
-        bar(s,p,72-dx,73+dx,1,0xfffc);
-    }
-    if ((y>=39 && y<=41) || (y>=43 && y<=45)) {
-        int x=210+(road.drift/3)%80;
-        bar(s,p,x-(y<42?13:43),x+38,2,0xd7bf);
-    }
-    for (int level=0;level<2;level++) {
-        int shift=(road.drift+2048)/(2-level);
-        for (int i=0;i<6;i++) {
-            unsigned h=(unsigned)(i+(shift>>6)+level*31)*2654435761u;
-            int x=i*64+32-(shift&63);
-            int top=level?58+(h>>27):48+(h>>28);
-            int d=y-top;
-            if (d<0) continue;
-            int w=7+(int)(h&7)+d/6+(d>16?d-16:0);
-            unsigned color=level?(d<3?0xff07:(d/6&1)?0xd30a:0xc2aa):0xcd13;
-            bar(s,p,x-w,x+w,2+level,color);
-            if (level && d>2) bar(s,p,x+w/3,x+w,4,0x912a);
-        }
+    if (y<24 || y>=105 || !road.skyline) return;
+    const race *r=s->user;
+    const uint16_t *strip=panorama[r->course];
+    int dy=(int)y-49;
+    unsigned base=r->course?tint(0xff70,0x04be,y*32/106):tint(0xb193,0x0846,y*32/119);
+    unsigned offset=(unsigned)(road.drift/2+512);
+    for (unsigned x=0;x<320;x++) if (pixels[x]==SKY_KEY) {
+        unsigned u=(x+offset)&511;
+        unsigned n=dy<0?0:(strip[16+dy*128+(u>>2)]>>(4*(u&3)))&15;
+        pixels[x]=n?strip[n]:base;
     }
 }
 
 static void horizon(scene *s,packet *p,int y)
 {
-    if (((race*)s->user)->course) { desert(s,p,y);return; }
-    if (!road.skyline) return;
     const race *r=s->user;
-    if (y<67 && r->quality==2) {
-        for (int i=0;i<3;i++) {
+    if (!road.skyline || y<24 || y>=105) return;
+    // The distant sun and stars remain behind the rolling skyline.
+    int dy=y-49,dx=dy*dy;
+    if (dx<529 && (r->course || dy<0 || dy%5<3)) {
+        int x=r->course?72:213,w=(int)sqrtf(529-dx);
+        bar(s,p,x-w,x+w+1,1,r->course?0xfffc:tint(0xff47,0xf86e,(23-dy)*32/46));
+    }
+    if (r->course) {
+        if (y==32 || y==33 || y==38) {
+            int x=210+(road.drift/3)%80;
+            bar(s,p,x-(y==38?45:13),x+38,2,0xd7bf);
+        }
+    } else {
+        for (int i=0;i<3 && y<64;i++) {
             unsigned seed=(unsigned)(y*13+i*733)*2654435761u;
-            seed^=seed>>13;seed*=2246822519u;
-            if ((seed>>18)%3) continue;
+            if (seed%3) continue;
             int x=(int)((seed>>12)+road.drift)%320;
             bar(s,p,x,x+1+(int)(seed%5==1),1,0xacef);
         }
     }
-    int dy=y-54;
-    if (dy>=-25 && dy<=25 && (dy<0 || (dy%5)<3)) {
-        int dx=sqrtf(625-dy*dy);
-        bar(s,p,212-dx,213+dx,1,tint(0xff47,0xf86e,(25-dy)*32/50));
-    }
-    if (y<49 || y>124 || (y>=91 && road.rows[y].w>=166)) return;
-    // Below the windows the towers form a single sea wall. This
-    // frees command slots for the portal and traffic at the horizon.
-    if (y>=88) {
-        bar(s,p,0,320,2,y<92?0x282e:0x182b);
-        return;
-    }
-    // Distant towers move at half the speed of the waterfront.
-    if (r->quality==2 && y<78 && (r->mode==RACING || r->mode==COUNTDOWN)) {
-        int drift=(road.drift+2048)/2;
-        for (int i=0;i<12;i++) {
-            int x=i*29-drift%29;
-            unsigned h=(unsigned)(i+drift/29)*2654435761u;
-            int roof=45+(h>>27);
-            if (y>=roof) bar(s,p,x,x+23,1,y==roof?0xb1b5:0x50f1);
-            if (y<roof && y>=roof-6 && (h&1))
-                bar(s,p,x+7,x+9,1,y==roof-6?0xffba:0x70b0);
-        }
-    }
-    for (int i=0;i<16;i++) {
-        unsigned h=(unsigned)(i+((road.drift+2048)>>5))*2654435761u;
-        int x=i*32-((road.drift+2048)&31);
-        if (x>=320) break;
-        int top=53+(h>>27);
-        if (y>=top) {
-            bar(s,p,x,x+31,2,(h&4)?0x182b:0x10ac);
-            if (r->quality==2 && y<81) {
-                bar(s,p,x,x+4,3,(h&1)?0x30ef:0x28cf);
-                if (y>top+1 && (y%4==0) && (h&1))
-                    bar(s,p,x+20,x+27,3,(h&4)?0xfad1:0x44bc);
-            }
-            if (y==top && (h&8)) bar(s,p,x,x+28,3,0xe98e);
-            if (r->quality && y>top+3 && y<90 && y%6<2 && h&2)
-                bar(s,p,x+3,x+11+(h&8),3,(h&4)?0x454f:0x98b1);
-        }
-    }
 }
-
 static void asphalt(scene *s,packet *p,int y)
 {
     road_line line=road.rows[y];
     int x=line.x,w=line.w,d=line.at;
     if (!w) return;
-    int a=x-w,b=x+w;
+    // A bank changes the left and right intersections with the scanline.
+    // Approximate the cross-slope with two strips meeting on the centre.
+    float grade=curvature(s->user,line.at)*3.f;
+    int a=x-(int)(line.w/(1+grade*1.67f)),b=x+(int)(line.w/(1-grade*1.67f));
     int kerb=1+w/15;
     int stripe=1+w/45;
     bool mesa=((race*)s->user)->course;
@@ -128,29 +89,42 @@ static void asphalt(scene *s,packet *p,int y)
     unsigned border=(d/4&1)?(mesa?0xd142:0xf94e):0xf75d;
     bar(s,p,a-kerb,a,7,border);
     bar(s,p,b,b+kerb,7,border);
-    bar(s,p,a,b,8,mesa?((d/4&1)?0x52ad:0x5ace):tunnel?0x10e9:(d/4&1)?0x294e:0x292d);
-    // Reflected kerb lights wash the edges of the asphalt. In the
-    // desert the same perspective bands read as darker wheel tracks.
-    if (((race*)s->user)->quality && w>18) {
-        unsigned edge=mesa?0x4a6c:tunnel?0x2170:0x29b3;
-        for (int side=-1;side<=1;side+=2) {
-            int track=x+side*w*(mesa?6:8)/10;
-            bar(s,p,track-kerb*2,track+kerb*2,8,edge);
-            if (!mesa) {
-                int rail=x+side*(w-kerb);
-                bar(s,p,rail-kerb,rail+kerb,8,(d/4&1)?0x5994:0x2a97);
-            }
+    const race *r=s->user;
+    if (!s->cheap && w>=17) {
+        // One texture period across the road, one every eight metres
+        // longitudinally. Evaluate at pixel centers, including clipping.
+        int du=(int)(8192.f/(b-a)+.5f);
+        int u=du/2;
+        int v=(int)(line.at*1024);
+        int pool=(int)(line.at*16)&255;
+        int light=tunnel?(pool<50?1:0):w<32?3:mesa?2:1+(pool<35);
+        if (d>=TRACK-3) light=2;
+        int section=(int)line.at/20;
+        if ((section==12 || section==49) && d%20<7) light=0;
+        // Interpolate across the crossfall. Keep the two edge strips
+        // phase-locked in world distance under cornering.
+        if (w>48 && fabsf(grade)>.012f) {
+            int ul=4096/(x-a),ur=4096/(b-x);
+            material_bar(s,p,a,x,8,0,ul/2,ul,v,light*256+128,0);
+            material_bar(s,p,x,b,8,0,4096+ur/2,ur,v,light*256+128,0);
+        } else {
+            int step=!mesa && w>40?256/(b-a):0;
+            material_bar(s,p,a,b,8,w<50,u,du,v,light*256+64,step);
         }
-    }
+        if (w>40 && r->quality) {
+            material_bar(s,p,0,a-3*kerb,5,mesa?3:2,-a*du,du,v,(mesa?6:4)*256,0);
+            material_bar(s,p,b+3*kerb,320,5,2,3*kerb*du,du,v,4*256,0);
+        }
+    } else bar(s,p,a,b,8,mesa?0x524c:tunnel?0x10e9:0x292d);
     bar(s,p,a,a+stripe,9,mesa?0xffce:0x37fb);
     bar(s,p,b-stripe,b,9,mesa?0xffce:0x37fb);
     if (mesa) {
         if ((d%10)<6) bar(s,p,x-stripe,x+stripe,10,0xffb3);
     } else if ((d%12)<6) {
-        bar(s,p,x-w/3,x-w/3+stripe,10,0x9538);
-        bar(s,p,x+w/3,x+w/3+stripe,10,0x9538);
+        bar(s,p,x-(x-a)/3,x-(x-a)/3+stripe,10,0xb61a);
+        bar(s,p,x+(b-x)/3,x+(b-x)/3+stripe,10,0xb61a);
     }
-    if (d>=TRACK-3) {
+    if (d>=TRACK-3 && !s->cheap) {
         for (int k=-6;k<6;k++)
             bar(s,p,x+w*k/6,x+w*(k+1)/6,11,((k+d)&1)?0xffff:0x0000);
     }
@@ -199,35 +173,32 @@ static void navigator(scene *s,packet *p,int y)
     caption(s,p,253,222,2,y,"KM/H",0xffff);
 }
 
+#include "cluster.inc"
+
 static void race_overlay(scene *s,packet *p,int y,int front)
 {
     race *r=s->user;
     if (!front) {
         if (y<s->top || y>=s->bottom) return;
-        horizon(s,p,y);
+        if (!s->cheap) horizon(s,p,y);
         asphalt(s,p,y);
         return;
     }
     unsigned cyan=r->course?0xff06:0x57ff,hot=r->course?0x6fff:0xfb48,white=0xffff;
+    if (r->mode==READY) {selector(s,p,y);return;}
     if (r->battery_warning) show_low_battery(s,p,y);
-    if (r->mode==READY || r->mode==PAUSED || r->mode==FINISHED) {
-        const char *label=r->mode==READY?(r->course?"RED MESA":"NIGHT RUN"):r->mode==PAUSED?"PAUSED":"FINISH";
+    if (r->mode==PAUSED || r->mode==FINISHED) {
+        const char *label=r->mode==PAUSED?"PAUSED":"FINISH";
         int start=163-(int)strlen(label)*15;
         if (y>=34 && y<90) bar(s,p,10,310,65535,0x0846);
         if (y==34 || y==89) bar(s,p,10,310,65535,hot);
         caption(s,p,start+2,49,6,y,label,0xa011);
         caption(s,p,start,46,6,y,label,white);
         if (y>=204 && y<232) bar(s,p,10,310,65535,0x0846);
-        if (r->mode==READY && r->ghosts) {
+        if (r->ghosts && r->mode==PAUSED) {
             if (y>=91 && y<111) bar(s,p,10,310,65535,0x0846);
-            caption(s,p,42,96,2,y,"TRIGGER",cyan);
-            caption(s,p,135,96,2,y,r->trial?"TIME TRIAL":"ARCADE RACE",hot);
-        }
-        if (r->ghosts && (r->mode==READY || r->mode==PAUSED)) {
-            int top=r->mode==READY?112:91;
-            if (y>=top && y<top+20) bar(s,p,10,310,65535,0x0846);
-            caption(s,p,42,top+5,2,y,"SELECT",cyan);
-            caption(s,p,135,top+5,2,y,r->detail==2?"HALF ROWS":r->detail?"4/5 ROWS":"NATIVE",white);
+            caption(s,p,42,96,2,y,"SELECT",cyan);
+            caption(s,p,135,96,2,y,r->detail==2?"HALF ROWS":r->detail?"4/5 ROWS":"NATIVE",white);
         }
         if (r->mode==FINISHED) {
             if (r->trial) caption(s,p,22,207,2,y,"TRIAL",cyan);
@@ -240,10 +211,6 @@ static void race_overlay(scene *s,packet *p,int y,int front)
             caption(s,p,22,220,2,y,"TIME",cyan);
             caption(s,p,72,220,2,y,road.time,white);
             caption(s,p,200,220,2,y,"OK RETRY",hot);
-        } else if (r->mode==READY) {
-            caption(s,p,40,207,2,y,"LEFT / RIGHT   COURSE ",white);
-            caption(s,p,258,207,2,y,r->course?"2/2":"1/2",hot);
-            caption(s,p,81,220,2,y,"OK START  3 LAPS",cyan);
         } else {
             caption(s,p,76,207,2,y,r->guide?"MOVE   GUIDE   ON":"MOVE   GUIDE  OFF",white);
             caption(s,p,115,220,2,y,"OK RESUME",cyan);
@@ -260,13 +227,7 @@ static void race_overlay(scene *s,packet *p,int y,int front)
     caption(s,p,112,7,2,y,road.time,white);
     caption(s,p,231,7,2,y,"LAP",hot);
     caption(s,p,273,7,2,y,road.lap,white);
-    caption(s,p,12,219,3,y,road.speed,white);
-    caption(s,p,62,224,2,y,"KM/H",cyan);
-    if (r->guide) navigator(s,p,y);
-    else if (y>=223 && y<231) {
-        bar(s,p,117,306,65535,0x294d);
-        bar(s,p,117,117+(int)(r->cars[0].v*3.2f),65535,r->skid?0xf9a8:hot);
-    }
+    instruments(s,p,y);
     if (r->mode==COUNTDOWN) caption(s,p,143,75,8,y,road.count,white);
     if (r->impact && y>=24 && y<213) {
         bar(s,p,0,5,65535,0xf903);
@@ -328,10 +289,10 @@ static void landmark(scene *s,float x,float y,float z,float heading,int side,int
         float inset=rock?(i==0?-1.4f:i==1?0:i==4?1.6f:1):0;
         float left=side*(8+inset);
         float dy=y-height*h;
-        float u=168/z,v=168/(z+reach);
-        screen l={160+(x+left)*u,96+dy*u,depth+1};
+        float u=road.lens/z,v=road.lens/(z+reach);
+        screen l={160+(x+left)*u,road.horizon+dy*u,depth+1};
         screen m={l.x+side*(width-2*inset)*u,l.y,depth+1};
-        screen t={160+(x+left+heading*reach)*v,96+dy*v,depth};
+        screen t={160+(x+left+heading*reach)*v,road.horizon+dy*v,depth};
         if (i) {
             unsigned front=rock?(i==2?0xef28:i==4?0xfe8a:0xc2a8):0x18ad;
             unsigned flank=rock?(i==2?0xd328:i==4?0xb209:0x8946):0x1028;
@@ -358,8 +319,8 @@ static void landmark(scene *s,float x,float y,float z,float heading,int side,int
 // of the uprights. The transverse spacing stays fixed in world units.
 static void gantry(scene *s,float x,float y,float z)
 {
-    float u=168/z,v=168/(z+1.6f);
-    float top=96+(y-4.8f)*u,back=96+(y-4.8f)*v;
+    float u=road.lens/z,v=road.lens/(z+1.6f);
+    float top=road.horizon+(y-4.8f)*u,back=road.horizon+(y-4.8f)*v;
     unsigned trim=((race*)s->user)->course?0xff06:0x47ff;
     panel(s,(screen){160+(x-6)*u,top,1600},(screen){160+(x+6)*u,top,1600},
           (screen){160+(x+6)*v,back,1600},(screen){160+(x-6)*v,back,1600},0x18a9);
@@ -369,8 +330,8 @@ static void gantry(scene *s,float x,float y,float z)
     for (int k=-1;k<=1;k+=2) {
         float a=mid+k*5.5f*u,b=160+(x+k*5.5f)*v;
         panel(s,(screen){a,top,1603},(screen){b,back,1603},
-              (screen){b,96+y*v,1603},(screen){a,96+y*u,1603},0x290e);
-        rect(s,a,top,a+k*.5f*u,96+y*u,trim,1604,0);
+              (screen){b,road.horizon+y*v,1603},(screen){a,road.horizon+y*u,1603},0x290e);
+        rect(s,a,top,a+k*.5f*u,road.horizon+y*u,trim,1604,0);
         for (int i=0;i<5;i++) {
             float l=mid+k*(.35f+i*1.1f)*u;
             rect(s,l,top-.69f*u,l+k*.55f*u,top-.24f*u,0xffff,1602,0);
@@ -379,6 +340,7 @@ static void gantry(scene *s,float x,float y,float z)
 }
 
 #include "coupe.inc"
+#include "world.inc"
 
 void race_scene(scene *s,race *r,unsigned frame)
 {
@@ -393,15 +355,27 @@ void race_scene(scene *s,race *r,unsigned frame)
         for (int y=0;y<24;y++) s->sky[y]=0x0845;
         for (int y=213;y<240;y++) s->sky[y]=0x0845;
     }
+    s->materials=road_art[r->course];
     s->layer=race_overlay;
     s->user=r;
     car *p=r->cars;
     if (r->guide) pace_note(r);
     float base=ground(r,p->s);
     float bend=curvature(r,p->s+12);
-    float cam=p->x*.74f+r->steer*.28f;
-    road.skyline=loop(p->s)<573 || loop(p->s)>796;
-    road.drift=(int)(p->s*.14f+bend*2600);
+    float sway=(p->x-r->follow)*clamp(p->v*.012f,0,.45f);
+    float cam=p->x*.74f+r->steer*.28f-sway;
+    if (r->impact && p->v>3) cam+=.004f*r->impact*gpu_sin(r->elapsed*2.f);
+    float focal=168-clamp((p->v-22)*.23f,0,8);
+    road.lens=focal;road.horizon=96+2*r->pitch;
+    float route=0;
+    for (int i=0;i<22;i++) {
+        route+=curvature(r,p->s+5*i)*62;
+        road.route[i]=295+(int)clamp(route,-16,16);
+    }
+    road.skyline=r->course || loop(p->s)<573 || loop(p->s)>796;
+    s->composite=composite;
+    if (road.skyline) for (int j=24;j<105;j++) s->sky[j]=SKY_KEY;
+    road.drift=(int)(p->s*(1024.f/TRACK)+bend*2600);
     memset(road.rows,0,sizeof road.rows);
     float prevx=160-cam*42,prevw=210,prevy=221;
     float gap_to_best=-1,ghost_x=0;
@@ -415,14 +389,15 @@ void race_scene(scene *s,race *r,unsigned frame)
     }
     float offset=0,heading=0;
     float last_x=0,last_y=0,last_w=0;
+    rail_joint previous={0};
     for (int k=0;k<=124;k++) {
         float z=4+k;
         float at=p->s+z-6;
         heading+=curvature(r,at);
         offset+=heading;
-        float x=160+(offset-cam)*168/z;
-        float w=5*168/z;
-        float y=96+(3.0f+base-ground(r,at))*168/z;
+        float x=160+(offset-cam)*focal/z;
+        float w=5*focal/z;
+        float y=road.horizon+(3.0f+base-ground(r,at))*focal/z;
         if (k && y<prevy) {
             for (int j=(int)y;j<(int)prevy && j<240;j++) if (j>=0 && !road.rows[j].w) {
                 float t=clamp((j+.5f-y)/(prevy-y),0,1);
@@ -445,18 +420,35 @@ void race_scene(scene *s,race *r,unsigned frame)
                 }
             }
         }
+        if (!enclosed && r->quality && z<56 && s->num<540) {
+            float t=d-(int)d;
+            float anchor=z-t;
+            float ax=160+(offset-cam-t*heading)*focal/anchor;
+            float ay=road.horizon+(3+base-ground(r,at-t))*focal/anchor;
+            int turn=signs[r->course][(int)d/20];
+            if (turn && (int)d%20==0 && anchor<40)
+                chevron(s,offset-cam-t*heading,3+base-ground(r,at-t),anchor,focal,turn);
+            if ((int)d==240 || (int)d==980)
+                overpass(s,offset-cam-t*heading,3+base-ground(r,at-t),anchor);
+            if ((int)d%5==0) {
+                rail_joint here={ax,ay,5*focal/anchor,600-k};
+                if (previous.w) for (int side=-1;side<=1;side+=2)
+                    railing(s,previous,here,side,(int)d);
+                previous=here;
+            }
+        }
         if (z<60 && ((int)d==34 || (int)d==1040)) {
             float t=d-(int)d;
             gantry(s,offset-cam-t*heading,3+base-ground(r,at-t),z-t);
         }
-        if (!enclosed && r->quality && (int)d%40==12 && z<(r->quality==2?58:36)
+        if (!enclosed && r->quality && s->num<560 && (int)d%40==12 && z<(r->quality==2?58:36)
             && (r->course || d<550 || d>815)) {
             int sector=(int)d/40;
             float t=d-(int)d;
             landmark(s,offset-cam-t*heading,3+base-ground(r,at-t),z-t,
                      heading,sector&1?1:-1,sector);
         }
-        if (!enclosed && ((int)d%18)==0 && z>5 && z<(r->quality==2?68:r->quality?46:32)) {
+        if (!enclosed && s->num<595 && ((int)d%18)==0 && z>5 && z<(r->quality==2?68:r->quality?46:32)) {
             for (int side=-1;side<=1;side+=2) {
                 int lx=x+side*w*1.22f;
                 if (r->course) {
@@ -485,9 +477,9 @@ void race_scene(scene *s,race *r,unsigned frame)
         }
         if (r->trial && gap_to_best>1 && k==(int)gap_to_best+2) {
             float t=gap_to_best-(k-2);
-            float scale=168/(z+t);
+            float scale=road.lens/(z+t);
             float cx=160+(offset+heading*t-cam+ghost_x)*scale;
-            float cy=96+(3.0f+base-ground(r,at+t))*scale;
+            float cy=road.horizon+(3.0f+base-ground(r,at+t))*scale;
             pace_car(s,cx,cy,scale,2000+(125-k)*40);
         }
         if (!r->trial && k<=64) for (int i=1;i<4;i++) {
@@ -500,8 +492,23 @@ void race_scene(scene *s,race *r,unsigned frame)
         }
         prevx=x;prevw=w;prevy=y;
     }
-    float bounce=p->v>20 && (r->elapsed/11&1)?.022f:0;
-    vehicle(s,p->x-cam,3-bounce,4.75f,r->steer*.36f+bend*6,0);
+    float bounce=p->v>20?.012f*gpu_sin(p->s*1.6f):0;
+    float yaw=r->steer*.36f+bend*6;
+    float dz=4.75f,dx=p->x-cam;
+    if (r->showcase) {
+        float a=(240-r->showcase)*.01309f;
+        yaw=.99f*gpu_sin(2*a);
+        dx=-1.42f*gpu_sin(yaw);
+        dz=4.75f+.65f*gpu_sin(a);
+    } else if (r->mode==COUNTDOWN && r->countdown>175) {
+        float k=(r->countdown-175)*.008f;
+        dz+=1.3f*k;dx-=.9f*k;yaw+=.61f*k;
+    } else if (r->finish_view) {
+        float k=(170-r->finish_view)/170.f;
+        dz+=k*8;dx+=k*3;yaw=-.48f*k;
+    }
+    vehicle(s,dx,3-bounce,dz,yaw,0);
+    trail(s,cam,focal);
     snprintf(road.speed,sizeof road.speed,"%3u",(unsigned)(p->v*3.6f));
     snprintf(road.position,sizeof road.position,"%u/4",r->position);
     snprintf(road.lap,sizeof road.lap,"%u/3",r->lap);

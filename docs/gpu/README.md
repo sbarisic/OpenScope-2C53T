@@ -4,26 +4,26 @@ The `gamedev` branch runs a dedicated gaming guest on the AT32F403A and a custom
 
 | Night Run | Beacon Isle |
 | --- | --- |
-| ![Night Run with the player in third place approaching a left bend](night.png) | ![Beacon Isle with two of five gems collected](gem.png) |
+| ![Night Run with the player in third place approaching a left bend](gpu2/bend.png) | ![Beacon Isle with two of five gems collected](gem.png) |
 | Race three opponents over three laps. Brake for the tight bend after the tunnel. | Collect the five gold beacons. Dig out blocks and use them to build steps. |
 
 These frames came from the FPGA via the SPI receive buffer on one 2C53T. The capture command checks each row against the software reference before sending it over USB. A capture reproduces the pixel data, without measuring the physical panel's scanout or tearing.
 
 ## Preview the current build
 
-The player and all three opponents use a common projected mesh. In a turn you can see the side panels, wheels and rear wing change perspective. Night Run has illuminated towers and Red Mesa has layered rock formations. The road follows the existing projected cross sections and the far skyline remains procedural. Both courses have checkpoint gantries. Beacon Isle shades the ground around tall blocks, updates shadows after edits and draws sunlight on the ocean.
+The [GPU 2.0 racer](gpu-2-results.md) has three selectable car bodies with shared wheel and suspension geometry. In a turn you can see the side panels, wheels and rear wing change perspective. Night Run has illuminated towers and Red Mesa has layered rock formations. The asphalt follows the banked road sections. The two panoramic backdrops are generated offline. Both courses have checkpoint gantries. Beacon Isle shades the ground around tall blocks, updates shadows after edits and draws sunlight on the ocean.
 
-The racing frames and first island below are handheld captures. The alternate islands, launcher and cube illustrate the reference renderer. The translucent Time Trial ghost keeps its simpler silhouette. See [3D racing measurements](benchmark.md#3d-racing-at-60-mhz) for frame timing and test conditions.
+The racing frames and first island below are handheld captures. The alternate islands, launcher and cube illustrate the reference renderer. The translucent Time Trial ghost keeps its simpler silhouette. See [GPU 2.0 measurements](gpu-2-results.md) for frame timing and test conditions.
 
 | Checkpoint at dusk | Canyon bend |
 | --- | --- |
-| ![Night Run with a rival passing under the checkpoint](gantry.png) | ![Car turning past sandstone on Red Mesa](rocks.png) |
+| ![Night Run with a rival passing under the checkpoint](gpu2/night.png) | ![Car turning past sandstone on Red Mesa](gpu2/canyon.png) |
 
 | Racing | Beacon Isle |
 | --- | --- |
-| ![Projected coupe in the illuminated tunnel](tunnel.png) | ![Gold beacon on the first island](island.png) |
-| ![Red Mesa course with cacti and three rivals](mesa.png) | ![Snowy second island](snow.png) |
-| ![Last lap at dusk](finish.png) | ![Volcanic third island at sunset](sunset.png) |
+| ![Projected coupe in the illuminated tunnel](gpu2/tunnel.png) | ![Gold beacon on the first island](island.png) |
+| ![Red Mesa course with cacti and three rivals](gpu2/mesa.png) | ![Snowy second island](snow.png) |
+| ![Choose a car on the grid](gpu2/grid.png) | ![Volcanic third island at sunset](sunset.png) |
 
 | Launcher | GPU demo |
 | --- | --- |
@@ -68,9 +68,9 @@ LEFT and RIGHT select a game. OK launches it. CH1 and CH2 are direct shortcuts. 
 
 | Control | Night Run | Beacon Isle |
 | --- | --- | --- |
-| UP / DOWN | Throttle / brake | Forward / reverse |
+| UP / DOWN | Select car on the grid, throttle / brake on the road | Forward / reverse |
 | LEFT / RIGHT | Choose a course at the start or finish, steer during play | Turn |
-| OK | Start, pause, resume or retry | Jump, change camera while paused or replay after finishing |
+| OK | Start, skip countdown, pause, resume or retry | Jump, change camera while paused or replay after finishing |
 | AUTO | Return to the road | Pause or resume |
 | CH1 / CH2 | | Strafe |
 | MOVE / SELECT | Turn guide / cycle scene detail | Dig / place ahead |
@@ -90,16 +90,14 @@ Both games start at **60 MHz SPI** with the core at 240 MHz. This exceeds the SP
 
 ## Building
 
-For games that need more than the standalone build's 120 KiB limit, use the [dedicated Arcade updater](arcade-updater.md). Its `arcade` target builds a 436 KiB-capacity package and a fixed RS3-based manager. The `gpu-image` instructions below reproduce the standalone GPU1 firmware.
-
-The standard build uses the indexed FPGA. Race frames can mix indexed rows with RGB565 rows for effects like the translucent time-trial ghost. Beacon Isle keeps its compact RGB565 path. Set `INDEX_TEST=0` for both build steps to reproduce the RGB-only profile. This uses `firmware/build/gpu/` instead of `firmware/build/gpu-index/`. Pass that directory to the Python target checks when using the alternate build.
+GPU 2.0 uses the [dedicated Arcade updater](arcade-updater.md). The 120 KiB standalone build is too small. Use the managed package for ongoing updates. First-time provisioning also requires a manager and separate recovery checks. See [assets and rebuild steps](../../assets/racer/README.md).
 
 Use the repository's [FPGA toolchain](../../fpga/README.md), the stock-shaped configuration template, the board SDK and ARM GCC. The hardware builds used GCC 13 on Linux. Run from the repository root.
 
 ```sh
 SANITIZE=1 bash scripts/test_gpu.sh
 bash fpga/build_gpu.sh
-make -C firmware -f gpu.mk -j8 gpu-image
+make -C firmware -f gpu.mk -j8 MANAGED=1 build/arcade/arcade.arc3
 ```
 
 The test script checks the upload parser, sound buffer, geometry, controls, race, island and 8,880 crowded scenes across both courses and 3,000 close formations. It then runs SPI tests and compares two cube frames, both courses and one island scene in Icarus Verilog. Add `REPLAY=1` for full reference replays at five display rates. Set `STRESS_POSES=100000` with `SANITIZE=1` to extend both the racing and island memory checks. The build simulates the transport and span core before place and route. The generated header contains a compressed nonzero byte stream followed by its bitmap in one member. The FPGA build checks the firmware loader against every bit of the final SSPI file. The MCU checks the CRC of the complete expanded wire image before shifting it into volatile FPGA configuration memory.
@@ -109,14 +107,16 @@ The test script checks the upload parser, sound buffer, geometry, controls, race
 With a built guest, a Linux host with fused multiply-add, Python with Unicorn 2.1.4 and the FPGA toolchain, run these commands from the repository root. No hardware connection is needed.
 
 ```sh
-bash scripts/gpu_target.sh
-python3 scripts/test_gpu_target.py
-bash scripts/gpu_replay.sh --capture
+MANAGED=1 bash scripts/gpu_target.sh
+python3 scripts/test_gpu_target.py firmware/build/arcade
+bash scripts/gpu_replay.sh --capture firmware/build/arcade/target.capture
 ```
 
-The first command links a test entry point to symbols from the guest ELF and generates reference frames using native C. The second runs the ARM code in the firmware binary, compares state, commands and pixels, and saves the command stream in `firmware/build/gpu-index/target.capture`. The last drives both edges of the simulated SPI interface and checks the actual pixel response. Rerun all three after changes to the firmware. The test entry point and capture are host-only artifacts.
+The first command links a test entry point to symbols from the guest ELF and generates reference frames using native C. The second runs the ARM code in the firmware binary, compares state, commands and pixels, and saves the command stream in `firmware/build/arcade/target.capture`. The last drives both edges of the simulated SPI interface and checks the actual pixel response. Rerun all three after changes to the firmware. The test entry point and capture are host-only artifacts.
 
 ## Standalone GPU1 installation and recovery
+
+Historical reference for the older standalone branch state only. Use [ARC3](arcade-updater.md) for GPU 2.0.
 
 **This replaces the bootable instrument application.** Use a backed-up 2C53T with 224 KiB SRAM, the original factory updater, stable USB power and all leads removed. Keep access to MENU and RESET. The GPU guest cannot operate as an instrument. The instructions below describe the tested development layout. They do not cover a HID bootloader, Doom or a different device.
 

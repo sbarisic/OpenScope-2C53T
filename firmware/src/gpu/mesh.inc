@@ -8,7 +8,7 @@ bool texture(scene *s,const uint16_t *palette,const uint8_t *pixels)
         const uint8_t *p=pixels+4*i;
         s->atlas[64+i]=p[0]|(p[1]<<4)|(p[2]<<8)|(p[3]<<12);
     }
-    memcpy(s->atlas+320,palette,32);
+    memcpy(s->atlas+TEX_PALETTE,palette,32);
     s->indexed=true;
     return true;
 }
@@ -16,9 +16,15 @@ bool texture(scene *s,const uint16_t *palette,const uint8_t *pixels)
 void texture_packet(const scene *s,packet *p,unsigned chunk)
 {
     memset(p,0,sizeof *p);
+    if (s->materials && chunk<GPU_UPLOADS) {
+        for (unsigned i=chunk*64;i<(chunk+1)*64;i++)
+            emit(p,i<1024?0x1000:0x3100,i<1024?i:i-1024,s->materials[i],0);
+        p->check=wire_crc(p,p->used);
+        return;
+    }
     if (!s->indexed || chunk>=4) return;
     for (unsigned i=chunk*68;i<(chunk+1)*68;i++)
-        emit(p,i<256?0x1000:0x3000,i&255,s->atlas[64+i],0);
+        emit(p,i<256?0x1000:0x3000,i&255,s->atlas[i<256?64+i:TEX_PALETTE+i-256],0);
     p->check=wire_crc(p,p->used);
 }
 

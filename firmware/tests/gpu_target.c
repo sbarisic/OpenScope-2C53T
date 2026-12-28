@@ -9,7 +9,7 @@ struct output {
     unsigned ticks, progress, peak, commands;
     uint16_t pixels[HEIGHT][WIDTH];
     unsigned indexed;
-    uint16_t wire[4+HEIGHT+1][1+WIDTH];
+    uint16_t wire[GPU_UPLOADS+HEIGHT+1][1+WIDTH];
 };
 
 static void save(uint16_t *dst,const packet *p)
@@ -45,21 +45,21 @@ unsigned fixture(struct graphics *g,unsigned id,struct output *out)
         out->ticks=tick;
         out->progress=0;
     }
-    out->indexed=s->indexed;
-    if (s->indexed) {
-        for (unsigned i=0;i<4;i++) {
+    out->indexed=upload_count(s);
+    if (out->indexed) {
+        for (unsigned i=0;i<out->indexed;i++) {
             texture_packet(s,p,i);
-            save(out->wire[i],p);
+            save(out->wire[GPU_UPLOADS-out->indexed+i],p);
             if (!reference(p,g->ref,g->tex)) return 2;
         }
     }
     for (unsigned y=0;y<HEIGHT;y++) {
         encode_line(s,p,y);
-        save(out->wire[4+y],p);
+        save(out->wire[GPU_UPLOADS+y],p);
         if (s->skipped || !reference(p,out->pixels[y],g->tex)) return 3+y;
     }
     encode_line(s,p,HEIGHT);
-    save(out->wire[4+HEIGHT],p);
+    save(out->wire[GPU_UPLOADS+HEIGHT],p);
     out->peak=s->peak;
     out->commands=s->commands;
     return 0;

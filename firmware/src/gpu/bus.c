@@ -280,6 +280,17 @@ static bool header(unsigned y)
     return (reply[1]==0x4751 && reply[2]==1 && reply[3]==cmd[1]) || fail(17);
 }
 
+#ifdef GPU_MANAGED
+// Version query uses the normal SPI3 DMA path before ARC3 publication.
+bool gpu_v2_probe(void)
+{
+    uint16_t cmd[4]={0x4707,0,0,0},reply[4];
+    GPIOB->clr=CS;
+    bool ok=spi_words(cmd,reply,4,false);
+    GPIOB->scr=CS;
+    return ok && reply[1]==0x4751 && reply[2]==0x0204;
+}
+#endif
 #include "present.inc"
 
 bool draw(unsigned count)

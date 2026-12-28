@@ -166,7 +166,9 @@ def install(args):
         time.sleep(3)
     with connect(args.serial) as port:
         stage(port, image, ids, getattr(args, "resume", False))
-    time.sleep(6)
+    # Windows may still expose the stale manager port during re-enumeration.
+    # Give the trial image time to start. Never retry a write on a lost ACK.
+    time.sleep(9)
     with connect(args.serial) as port:
         actual = app(port)
         require(actual == expected, f"Arcade differs after trial, possible rollback {actual}")

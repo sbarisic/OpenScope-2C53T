@@ -50,14 +50,22 @@ static void exchange(Vgpu_test& dut,const packet& line,unsigned tag,unsigned& pr
 #ifdef GPU_INDEX_TEST
     static index_palette palette[2];
     static unsigned slot;
-    static bool prior_ids;
+    static bool prior_ids,prior_material;
     const bool output_ids=compare && prior_ids;
     if (output_ids && index_fits(&line)) {
         op=0x4705;
         count=160;
         crc=index_crc(crc);
     } else if (output_ids) op=0x4706;
-    if (last_row<240 && index_build(&line,&palette[slot])) flags=0x8000;
+    bool material=false;
+    if (last_row<240 && index_build(&line,&palette[slot])) {
+        flags=0x8000;
+        for (unsigned i=0;i<line.used;i+=4)
+            if (line.data[i]==0x7000) {
+                material=true;
+                std::memcpy(palette[slot].rgb+128,tex+TEX_PALETTE,256);
+            }
+    }
 #endif
     shift(dut,op);
     unsigned id=shift(dut,tag);
@@ -72,10 +80,17 @@ static void exchange(Vgpu_test& dut,const packet& line,unsigned tag,unsigned& pr
 #ifdef GPU_INDEX_TEST
     if (output_ids) {
         uint16_t decoded[320];
+        // Reject reserved IDs even if stale palette data happens to match.
+        for (unsigned x=0;x<320;x++) {
+            unsigned token=(wire[x>>1]>>(x&1?0:8))&255;
+            if ((token&127)>=79 && (token<128 || !prior_material))
+                fail("reserved token",x,token,78);
+        }
         index_expand(decoded,wire,&palette[slot^1]);
         std::memcpy(wire,decoded,sizeof wire);
     }
     prior_ids=flags!=0;
+    prior_material=material;
     slot^=1;
 #endif
     if (compare) for (unsigned i=0;i<320;i++)
@@ -90,10 +105,10 @@ static void frame(Vgpu_test& dut,unsigned mode)
     bool compact=mode==ISLAND_FAST || scaled_race(mode);
     unsigned prior=0;
     packet line;
-    if (drawing.indexed) {
-        for (unsigned i=0;i<4;i++) {
+    if (upload_count(&drawing)) {
+        for (unsigned i=0;i<upload_count(&drawing);i++) {
             texture_packet(&drawing,&line,i);
-            exchange(dut,line,250+i,prior,false);
+            exchange(dut,line,254-upload_count(&drawing)+i,prior,false);
         }
     }
     static scene full;
@@ -143,9 +158,9 @@ static int capture(const char *file)
     for (;frames<32;frames++) {
         uint32_t indexed;
         if (std::fread(expected,sizeof expected,1,f)!=1 ||
-            std::fread(&indexed,sizeof indexed,1,f)!=1 || indexed!=(frames>=24)) return 2;
+            std::fread(&indexed,sizeof indexed,1,f)!=1 || indexed!=(frames<16?18u:frames>=24?4u:0u)) return 2;
         unsigned prior=0;
-        for (int y=indexed?-4:0;y<=HEIGHT;y++) {
+        for (int y=-(int)indexed;y<=HEIGHT;y++) {
             packet p={};
             if (std::fread(&p.check,sizeof p.check,1,f)!=1 ||
                 std::fread(p.data,sizeof p.data,1,f)!=1) return 2;

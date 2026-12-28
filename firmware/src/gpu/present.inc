@@ -10,10 +10,22 @@ static void prepare_next(void)
     next_tagged=index_enabled && next_row<HEIGHT &&
                 index_build(&g->lines[next_slot],&palettes[next_palette]);
 #endif
+    // A v1 half-bright row can overwrite the high half of a palette.
+#ifdef GPU_INDEX_TEST
+    if (next_tagged && g->scene.materials)
+        for (unsigned i=0;i<g->lines[next_slot].used;i+=4)
+            if (g->lines[next_slot].data[i]==0x7000) {
+                memcpy(palettes[next_palette].rgb+128,g->scene.materials+1024,256);
+                break;
+            }
+#endif
     encode_cycles+=DWT->CYCCNT-tick;
     pending_line=false;
 }
 
+// Immutable packs may be reused only after a fully acknowledged frame.
+// Drop the binding on entry so every error forces a complete re-upload.
+static const uint16_t *resident_pack;
 static bool present(void)
 {
     struct graphics *g=&storage.gfx;
@@ -35,11 +47,17 @@ static bool present(void)
     run.scene_us+=(DWT->CYCCNT-tick)/US;
     bool compare=run.path==CUBE_CHECK || run.path==RACE_CHECK || run.path==ISLAND_CHECK;
     unsigned previous=0;
-    if (g->scene.indexed) {
-        for (unsigned i=0;i<4;i++) {
+    unsigned uploads=upload_count(&g->scene);
+    if (!compare && run.frames && resident_pack && resident_pack==g->scene.materials)
+        uploads=0;
+    resident_pack=NULL;
+    if (uploads) {
+        unsigned begin=DWT->CYCCNT;
+        run.uploads+=uploads;
+        for (unsigned i=0;i<uploads;i++) {
             packet *p=g->lines;
             texture_packet(&g->scene,p,i);
-            uint16_t cmd[]={0x4704,250+i,0,p->check},reply[4];
+            uint16_t cmd[]={0x4704,254-uploads+i,0,p->check},reply[4];
             GPIOB->clr=CS;
             if (!spi_words(cmd,reply,4,false)) return false;
             if (reply[1]!=0x4751 || (i && reply[2]!=previous) || reply[3]!=(0x9800|cmd[1])) return fail(25);
@@ -48,6 +66,7 @@ static bool present(void)
             GPIOB->scr=CS;
             if (compare && !reference(p,g->ref,g->tex)) return fail(21);
         }
+        run.upload_us+=(DWT->CYCCNT-begin)/US;
     }
     if (!compare) lcd_set_window(0,0,320,240);
 #ifdef GPU_INDEX_TEST
@@ -78,10 +97,10 @@ static bool present(void)
         read_tags=next_tagged;
         cmd[2]=read_tags?0x8000:0;
         unsigned words_out=half?160:320;
-        bool buffered=compact && !pipeline;
+        bool buffered=(compact || g->scene.composite) && !pipeline && !compare;
 #else
         unsigned words_out=320;
-        bool buffered=compact;
+        bool buffered=(compact || g->scene.composite) && !compare;
 #endif
         submitted++;
         GPIOB->clr=CS;
@@ -108,7 +127,7 @@ static bool present(void)
 #ifdef GPU_INDEX_TEST
         if (pipeline && y) {
             queued.copies=repeat;
-            queued.slot=slot;
+            queued.slot=slot;queued.source=y-repeat;
             queued.palette=expand?&palettes[prior_palette]:NULL;
         } else if (expand) {
             unsigned before=DWT->CYCCNT;
@@ -119,6 +138,7 @@ static bool present(void)
 #endif
         if (buffered && y) {
             uint16_t *line=g->repeat[slot];
+            if (g->scene.composite) g->scene.composite(&g->scene,line,y-repeat);
             if (repeat==2) memcpy(line+320,line,640);
             if (draining && !panel_finish(PANEL)) return false;
             panel_start_dma(PANEL,line,320*repeat);
@@ -134,6 +154,7 @@ static bool present(void)
             }
             if (snapshot) {
                 // Add a sequence word to keep every row short-packet terminated.
+                if (g->scene.composite) g->scene.composite(&g->scene,g->actual,y-1);
                 uint16_t row[321];
                 row[0]=y-1;
                 memcpy(row+1,g->actual,sizeof g->actual);
@@ -152,9 +173,14 @@ static bool present(void)
 #endif
     if (draining && !panel_finish(PANEL)) return false;
     if (land) while (world()->next_column<VIEW_W) profile_column();
-    run.packets+=submitted+(g->scene.indexed?4:0);
+    run.packets+=submitted+uploads;
+    resident_pack=g->scene.materials;
+    if (g->scene.active_peak>run.active_peak) run.active_peak=g->scene.active_peak;
+    if (g->scene.num>run.scene_peak) run.scene_peak=g->scene.num;
+    run.retries+=g->scene.retries;
     run.primitives+=g->scene.num;
     run.commands+=g->scene.commands;
+    run.last_row=g->scene.peak;run.last_scene=g->scene.num;
     if (g->scene.peak>run.peak) run.peak=g->scene.peak;
     run.encode_us+=encode_cycles/US;
     run.cast_us+=cast_cycles/US;

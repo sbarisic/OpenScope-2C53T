@@ -13,7 +13,7 @@ static uint16_t tex[TEX_WORDS],rgb[WIDTH];
 static void cost(const char *path,unsigned pat,unsigned quality,bool compact)
 {
     unsigned samples=0,commands=0,packets=0,active=0,cycles=0;
-    for (unsigned i=0;s.indexed && i<4;i++) {
+    for (unsigned i=0;i<upload_count(&s);i++) {
         texture_packet(&s,&p,i);
         assert(reference(&p,rgb,tex));
         commands+=p.used/4;
@@ -33,7 +33,7 @@ static void cost(const char *path,unsigned pat,unsigned quality,bool compact)
         packets++;
     }
     packets++; // The drain frame carries the final line.
-    assert(cycles<=316 && samples>=WIDTH*(packets-1-(s.indexed?4:0)));
+    assert(cycles<=316 && samples>=WIDTH*(packets-1-upload_count(&s)));
     printf("%s,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",path,pat,quality,s.num,
            active,commands,samples,cycles,packets,packets*648);
 }

@@ -84,6 +84,20 @@ def test(port, delay=time.sleep):
                     check = metrics(port, 'race', 'RACE')
                     if check['mode'] or check['trial'] != selected or check['course'] != later['course']:
                         raise RuntimeError('trial selection changed course or started the race')
+            if 'gpu2' in query(port, '?').split():
+                for button, expected in ((1024,1), (1024,2), (2048,1), (2048,0)):
+                    if query(port, f'pad {button} 80') != 'OK':
+                        raise RuntimeError('car selection')
+                    delay(.22)
+                    car = metrics(port, 'vehicle', 'CAR')
+                    if car['model'] != expected or not car['preview']:
+                        raise RuntimeError(car)
+                for expected in (1,2,3,2):
+                    if query(port, 'pad 16384 80') != 'OK':
+                        raise RuntimeError('OK refused')
+                    delay(.22)
+                    if metrics(port, 'race', 'RACE')['mode'] != expected:
+                        raise RuntimeError('countdown, skip, pause or resume')
         inputs = metrics(port, 'input', 'PAD')
         if inputs['held'] or inputs['remote'] or inputs['losses']:
             raise RuntimeError(inputs)

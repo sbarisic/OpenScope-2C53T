@@ -16,14 +16,27 @@ module gpu_span(
     reg [15:0] lines[0:1023],depth[0:511],surface[0:511];
     reg [15:0] atlas[0:63];
     // Four texels per word with little-nibble order. Coordinates wrap at 32.
-    reg [15:0] texels[0:255],palette[0:15];
+    reg [15:0] texels[0:1023];
+    (* ram_style="distributed" *) reg [15:0] palette[0:127];
+    // Material spans share the synchronous texture read with legacy UVs.
+    // The light coordinate uses unsigned Q3.8, with signed increments.
+    // The encoder bounds both endpoints before submitting the span.
+    reg [1:0] page0,page;
+    reg [10:0] light0,light,dlight0,dlight;
+    reg [2:0] ramp;
+    reg material0,material;
     reg [15:0] packed_pixel,v0,dv0,vt,dv,zcur,dz,dz0;
     reg [1:0] lane;
     reg indexed,smooth_fill;
     reg [15:0] red,green,blue,dr,dg,db,dr0,dg0,db0;
     wire [15:0] shaded={red[15:11],green[15:10],blue[15:11]};
     wire [3:0] index=packed_pixel[{lane,2'b0}+:4];
-    wire [15:0] sample_rgb=palette[index];
+    // Register the lookup before the blender. The longest single-tuple
+    // span is 61 pixels, leaving clocks 62 and 63 for both write stages.
+    reg [15:0] sample_rgb,solid,old_rgb,wz;
+    reg [8:0] wa;
+    reg put,save_z,mix,use_tex;
+    reg [7:0] tag;
     reg [15:0] z0,c0,pattern,texture_bits;
     reg [15:0] a,b,c;
     // CRC-16/XMODEM, MSB first. data[0] is the current MOSI bit.
@@ -42,7 +55,7 @@ module gpu_span(
     // the half-bright texel. Keep the two RGB memories for blending.
     reg [6:0] tuple_id;
     always @(posedge clk) if(issue && a[15]) tuple_id<=pos[8:2];
-    wire [7:0] token={flags[1]&&!bit_on,tuple_id};
+    wire [7:0] token=indexed && material ? {1'b1,ramp,index} : {flags[1]&&!bit_on,tuple_id};
     wire [8:0] request=read_ids?{pos[7:0],halfword}:pos;
     wire [9:0] out_addr={~row,enabled?(request+9'd1):9'd0};
     wire at_end=short_row?pos==159:pos==319;
@@ -50,36 +63,45 @@ module gpu_span(
     wire [9:0] out_addr={~row,enabled?(pos+9'd1):9'd0};
     wire at_end=pos==319;
 `endif
-    wire [9:0] in_addr={row,addr};
-    wire [15:0] lit=indexed?sample_rgb:(flags[1]&&!bit_on) ? ((ink&16'hf7de)>>1) : ink;
-    wire [15:0] half_mix=((lit&16'hf7de)>>1)+((c0&16'hf7de)>>1);
-    wire [15:0] rgb=flags[3]?half_mix:lit;
+    wire [9:0] in_addr={row,wa};
+    wire [15:0] lit=use_tex?sample_rgb:solid;
+    wire [15:0] flat_rgb=(flags[1]&&!bit_on) ? ((ink&16'hf7de)>>1) : ink;
+    wire [15:0] half_mix=((lit&16'hf7de)>>1)+((old_rgb&16'hf7de)>>1);
+    wire [15:0] rgb=mix?half_mix:lit;
     wire accept=enabled && commit && (z>=z0 || z==0) && (!flags[0] || (indexed?index!=0:bit_on));
     always @(posedge clk) begin
         pixel<=lines[out_addr];
         z0<=depth[x];
         c0<=surface[x];
         pattern<=atlas[texrow];
-        packed_pixel<=texels[{vt[12:8],u[12:10]}];
+        packed_pixel<=texels[{page,vt[12:8],u[12:10]}];
         lane<=u[9:8];
-        if(issue && a==16'h1000 && b<256) texels[b[7:0]]<=c;
-        if(issue && a==16'h3000 && b<16) palette[b[3:0]]<=c;
-        if(accept) begin
+        ramp<=light[10:8];
+        if(issue && a==16'h1000 && b<1024) texels[b[9:0]]<=c;
+        if(issue && ((a==16'h3000 && b<16) || (a==16'h3100 && b<128))) palette[b[6:0]]<=c;
+        sample_rgb<=palette[{ramp,index}];
+        solid<=flat_rgb;old_rgb<=c0;wa<=addr;wz<=z;
+        save_z<=!flags[2];mix<=flags[3];use_tex<=indexed;
 `ifdef GPU_INDEX_TEST
-            lines[in_addr]<=store_ids?{8'd0,token}:rgb;
+        tag<=token;
+`endif
+        if(put && enabled) begin
+`ifdef GPU_INDEX_TEST
+            lines[in_addr]<=store_ids?{8'd0,tag}:rgb;
 `else
             lines[in_addr]<=rgb;
 `endif
-            surface[addr]<=rgb;
-            if(!flags[2]) depth[addr]<=z;
+            surface[wa]<=rgb;
+            if(save_z) depth[wa]<=wz;
         end
         if(issue && a==16'h2000 && b<64) atlas[b[5:0]]<=c;
     end
 
     // Delay the write address by the RAM read latency.
     always @(posedge clk or posedge reset)
-        if(reset) begin active<=0;commit<=0;end
+        if(reset) begin active<=0;commit<=0;put<=0;end
         else begin
+            put<=accept;
             commit<=active;
             if(active) active<=x!=last;
             else if(issue && a[15] && b[8:0]<320 && a[8:0]<=b[8:0])
@@ -90,7 +112,7 @@ module gpu_span(
         if(!enabled) begin
             checksum<=0;
             errors<=0;
-            origin<=0;
+            origin<=0;page0<=0;light0<=0;dlight0<=0;material0<=0;
             stride<=256;v0<=0;dv0<=0;dz0<=0;dr0<=0;dg0<=0;db0<=0;
         end
         if(enabled) checksum<=next_crc;
@@ -101,19 +123,24 @@ module gpu_span(
             2:c<=data;
             default:begin
                 if(a[15]) begin
-                    if(active || commit) errors[0]<=1;
+                    if(active || commit || put) errors[0]<=1;
                     if(b[8:0]>=320 || a[8:0]>b[8:0]) errors[1]<=1;
                 end else if(a==16'h4000) begin origin<=b;stride<=c;v0<=data;end
                 else if(a==16'h5000) begin dr0<=b;dg0<=c;db0<=data;end
                 else if(a==16'h6000) begin dv0<=b; dz0<=c;end
-                else if(a==16'h1000) begin if(b>=256) errors[1]<=1;end
+                else if(a==16'h7000) begin
+                    page0<=b[1:0];light0<=c[10:0];dlight0<=data[10:0];material0<=1;
+                    if(b>=4 || c>=2048) errors[1]<=1;
+                end
+                else if(a==16'h3100) begin if(b>=128) errors[1]<=1;end
+                else if(a==16'h1000) begin if(b>=1024) errors[1]<=1;end
                 else if(a==16'h3000) begin if(b>=16) errors[1]<=1;end
                 else if(a!=0 && (a!=16'h2000 || b>=64)) errors[1]<=1;
             end
             endcase
         end
         if(active) begin
-            addr<=x;
+            addr<=x;light<=light+dlight;
             if(smooth_fill) ink<=shaded;
             red<=red+dr;green<=green+dg;blue<=blue+db;
             bit_on<=texture_bits[u[11:8]];
@@ -127,11 +154,12 @@ module gpu_span(
             red<={data[15:11],11'h400};
             green<={data[10:5],10'h200};
             blue<={data[4:0],11'h400};
+            page<=page0;light<=light0;dlight<=dlight0;material<=material0;
             indexed<=a[10];vt<=v0;dv<=dv0;dz<=a[9]?dz0:0;
             texture_bits<=pattern; flags<=a[14:11]; u<=origin;delta<=stride;
         end
         if(enabled && strobe && at_end)
             // The final tuple is reserved for pipeline drain.
-            result<={next_crc!=expected,active||commit||a!=0,errors[1:0]};
+            result<={next_crc!=expected,active||commit||put||a!=0,errors[1:0]};
     end
 endmodule

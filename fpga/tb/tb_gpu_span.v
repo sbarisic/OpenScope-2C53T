@@ -113,6 +113,27 @@ initial begin
     if(got[11]!==0) $fatal(1,"overlong row was acknowledged");
     for(n=0;n<65;n=n+1) verify_abort(n,0);
     for(n=1;n<18;n=n+1) verify_abort(n,1);
+    // Last texel of each page, ramps 7..0 in descending order.
+    for(n=0;n<4;n=n+1) begin
+        for(i=0;i<320;i=i+1) data[i]=0;
+        data[0]='h1000;data[1]=256*n+255;data[2]=(n+12)<<12;
+        for(i=0;i<8;i=i+1) begin
+            data[4+4*i]='h3100;data[5+4*i]=16*i+12+n;
+            data[6+4*i]='hc000+16*i+12+n;
+        end
+        draw(24);
+        for(i=0;i<320;i=i+1) data[i]=0;
+        data[0]='h7000;data[1]=n;data[2]=1792;data[3]='hff00;
+        data[4]='h4000;data[5]=31<<8;data[7]=31<<8;
+        data[8]='h8400;data[9]=7;data[10]=500;
+        draw(25);
+        start(26,0);
+        for(i=0;i<320;i=i+1) begin
+            word(0);
+            if(i<8 && got!==('hc000+16*(7-i)+12+n))
+                $fatal(1,"page %d pixel %d returned %h",n,i,got);
+        end
+    end
     $display("PASS span engine");$finish;
 end
 endmodule

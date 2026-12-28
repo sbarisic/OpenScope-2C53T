@@ -18,6 +18,9 @@ int main(int argc,char **argv)
         if (target>=0 && tick!=target) continue;
         if (target<0 && tick%40 && r.mode!=FINISHED) continue;
         race_scene(&s,&r,tick);
+        if (target>=0) for (unsigned j=0;j<upload_count(&s);j++) {
+            texture_packet(&s,&p,j);assert(reference(&p,rgb,atlas));
+        }
         for (int y=0;y<240;y++) {
             encode_line(&s,&p,y);
             if (s.skipped && !dropped) fprintf(stderr,"drop tick=%d y=%d n=%d\n",tick,y,p.used);
@@ -25,6 +28,7 @@ int main(int argc,char **argv)
             s.skipped=0;
             if (target>=0) {
                 assert(reference(&p,rgb,atlas));
+                if (s.composite) s.composite(&s,rgb,y);
                 fwrite(rgb,2,320,stdout);
             }
         }

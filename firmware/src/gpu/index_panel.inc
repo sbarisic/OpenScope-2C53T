@@ -7,7 +7,7 @@ static index_palette palettes[3];
 static unsigned next_palette;
 static bool next_tagged;
 static struct {
-    unsigned copies,slot;
+    unsigned copies,slot,source;
     const index_palette *palette;
     bool draining;
 } queued;
@@ -27,6 +27,8 @@ static bool index_submit(void)
         index_expand(line,input,queued.palette);
         index_cycles+=DWT->CYCCNT-before;
     } else memcpy(line,input,640);
+    scene *s=&storage.gfx.scene;
+    if (s->composite) s->composite(s,line,queued.source);
     if (queued.copies==2) memcpy(line+320,line,640);
     if (queued.draining && !panel_finish(PANEL)) return false;
     panel_start_dma(PANEL,line,320*queued.copies);

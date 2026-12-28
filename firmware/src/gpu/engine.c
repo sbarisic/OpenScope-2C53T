@@ -12,6 +12,8 @@ static atomic_uint rd,wr;
 static volatile unsigned dry;
 static bool finite_cue;
 static unsigned limit,osc,engine_step,noise,tire;
+static int tail[192];
+static unsigned delay_pos;
 
 void engine_reset(void)
 {
@@ -20,6 +22,8 @@ void engine_reset(void)
     rd=0;
     finite_cue=false;
     noise=0x532c;
+    for (unsigned i=0;i<192;i++) tail[i]=0;
+    delay_pos=0;
 }
 
 unsigned engine_underruns(void) {return dry;}
@@ -107,6 +111,16 @@ void engine_fill(const race *r)
             // Uneven combustion pulses, a second harmonic and a gentle
             // shift in pitch as the revs climb through each gear.
             value+=triangle_wave(osc)/4+triangle_wave(osc*2)/6+(osc%65536<7000?7:-1);
+            // Surface hiss and the delayed body of the exhaust are mixed
+            // in the producer. Timer service stays a single queue pop.
+            noise=noise*1664525u+1013904223u;
+            value+=((int)(noise>>25)-64)*(int)velocity/6200;
+            value+=triangle_wave(osc*3)/12;
+            int echo=tail[delay_pos];
+            tail[delay_pos]=value-128;
+            if (++delay_pos==192) delay_pos=0;
+            if (!r->course && r->cars[0].s-r->cars[0].checkpoint/4*TRACK>570 &&
+                r->cars[0].s-r->cars[0].checkpoint/4*TRACK<810) value+=echo/3;
             if (r->impact || r->skid) {
                 noise=noise*1664525u+1013904223u;
                 int grit=(int)(noise>>24)-128;

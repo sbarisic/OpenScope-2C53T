@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 enum { WIDTH=320, HEIGHT=240, MAX_TRIS=1100, MAX_ACTIVE=192,
-       TEX_WORDS=336, GPU_SHADED=1, GPU_INDEXED=0x0400, GPU_DEPTH_SLOPE=0x0200,
+       TEX_PALETTE=1088, TEX_WORDS=1216, GPU_UPLOADS=18, GPU_DECAL=64, GPU_SHADED=1, GPU_INDEXED=0x0400, GPU_DEPTH_SLOPE=0x0200,
        GPU_BLEND=0x4000, GPU_NO_WRITE=0x2000, GPU_TEXTURE=0x1000, GPU_MASK=0x0800 };
 typedef struct { float x,y,z; } vec3;
 typedef struct { float x,y,iz; } screen;
@@ -18,6 +18,7 @@ typedef struct {
 } primitive;
 typedef struct scene scene;
 struct scene {
+    void (*composite)(const scene *,uint16_t *,unsigned);
     void (*layer)(scene *,packet *,int,int);
     void *user;
     union {
@@ -28,7 +29,9 @@ struct scene {
     unsigned skipped,peak,commands;
     int left,top,right,bottom;
     uint16_t sky[HEIGHT],atlas[TEX_WORDS];
-    bool indexed;
+    bool indexed,cheap;
+    unsigned retries,active_peak;
+    const uint16_t *materials; // immutable packed 4 pages then 8 ramps
     unsigned layer_clears_from; // opaque depth-zero coverage on every following row
 };
 void bar(scene *s,packet *p,int l,int r,unsigned depth,unsigned color);
@@ -48,6 +51,11 @@ void mesh_face(scene *s,mesh_vertex a,mesh_vertex b,mesh_vertex c,float horizon,
 bool texture(scene *s,const uint16_t *palette,const uint8_t *pixels);
 void backdrop(scene *s);
 void demo(scene *s,unsigned tick);
+static inline unsigned upload_count(const scene *s) {
+    return s->materials?GPU_UPLOADS:s->indexed?4:0;
+}
+void material_bar(scene *s,packet *p,int l,int r,unsigned depth,unsigned page,
+                  int u,int du,int v,int light,int step);
 void texture_packet(const scene *s,packet *p,unsigned chunk);
 void encode_line(scene *s,packet *out,unsigned row);
 bool reference(const packet *p,uint16_t *dst,uint16_t *tex);

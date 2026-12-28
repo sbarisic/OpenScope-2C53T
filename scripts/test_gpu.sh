@@ -5,8 +5,10 @@ cd "$(dirname "$0")/.."
 G=firmware/src/gpu
 O=fpga/out/gpu
 mkdir -p "$O"
+python3 scripts/gpu_art.py --mips --out "$O/gpu_road_art.inc"
+python3 scripts/gpu_art.py --mips --out "$O/gpu_road_art.inc" --check
 bash scripts/test_gpu_config.sh
-C=(-std=c11 -O2 -Wall -Wextra -Werror -I"$G")
+C=(-std=c11 -O2 -Wall -Wextra -Werror -I"$G" -I"$O")
 python3 scripts/gpu_font.py firmware/src/fonts/can_font.h "$O/gpu_font_data.h"
 gcc "${C[@]}" firmware/tests/gpu_phase.c -lm -o "$O/phase"
 "$O/phase"
@@ -26,6 +28,8 @@ gcc "${C[@]}" -DGPU_INDEX_TEST -Ifirmware/src/ui -Ifirmware/src/tasks firmware/t
 gcc "${C[@]}" -DGPU_CLOCK_PROBE -Ifirmware/src/ui -Ifirmware/src/tasks firmware/tests/gpu_session.c firmware/src/tasks/keys.c \
     "$G"/{raster,race,voxel,engine}.c -lm -o "$O/clock-session"
 "$O/clock-session"
+gcc "${C[@]}" firmware/tests/gpu_material.c -lm -o "$O/material"
+"$O/material"
 python3 scripts/test_gpu_host.py
 python3 scripts/test_gpu_controls.py "$O/session"
 gcc "${C[@]}" firmware/tests/gpu_padding.c -lm -o "$O/padding"

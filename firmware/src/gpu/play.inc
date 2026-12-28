@@ -9,7 +9,7 @@ static unsigned pressed_at,peak_input_ms,input_frames;
 static bool event_pending,show_fps;
 static frame_rate fps;
 static unsigned static_frames;
-static bool interactive,muted,audible;
+static bool interactive,muted,audible,production;
 static enum cue sound;
 static void quiet(void)
 {
@@ -87,7 +87,7 @@ static void play_tick(void)
         return;
     }
     if (run.path!=RACE && run.path!=RACE_CHECK) return;
-    if (interactive && !muted && (game.mode==RACING || game.mode==COUNTDOWN)) {
+    if ((interactive || production) && !muted && (game.mode==RACING || game.mode==COUNTDOWN)) {
         if (!audible) engine_reset();
         engine_fill(&game);
         if (!audible) {arcade_pwm_start();audible=true;}
@@ -132,7 +132,7 @@ static void start(unsigned path,unsigned br,unsigned pat,unsigned sec,unsigned n
 {
     cancel_update();
     launcher_visible=false;
-    full_race=false;
+    full_race=production=false;
     memset(&run,0,sizeof run);
     run.hz=HZ;
     run.budget.level=2;

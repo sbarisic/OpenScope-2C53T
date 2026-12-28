@@ -19,9 +19,9 @@ void viewport(scene *s,int l,int t,int r,int b)
 
 void scene_begin(scene *s,uint16_t clear)
 {
-    s->indexed=false;
+    s->indexed=s->cheap=false; s->materials=NULL; s->retries=s->active_peak=0;
     s->layer_clears_from=HEIGHT;
-    s->layer=NULL;
+    s->layer=NULL;s->composite=NULL;
     viewport(s,0,0,WIDTH,HEIGHT);
     s->next_bucket=s->num=s->live=s->skipped=s->peak=s->commands=0;
     for (unsigned i=0;i<HEIGHT;i++) { s->first[i]=0;s->sky[i]=clear; }
@@ -242,7 +242,9 @@ static void polygon(scene *s,packet *p,const primitive *t,unsigned row)
     if (r>s->right) r=s->right;
     if (l>=r) return;
     if (t->style&GPU_SHADED) {
-        lit_line(s,p,t,y,left,right,l,r,swapped);
+        if (s->cheap) {
+            if (!span(p,l,r,depth_word(a.iz),(uint16_t)t->uv[0][0],0,0)) s->skipped++;
+        } else lit_line(s,p,t,y,left,right,l,r,swapped);
         return;
     }
     if (t->style&GPU_INDEXED) {
@@ -276,16 +278,31 @@ static void polygon(scene *s,packet *p,const primitive *t,unsigned row)
     }
 }
 
+// UV is Q8.8. The ramp coordinate is Q3.8, clipped in lockstep with U.
+// Both endpoints must remain inside the 128-entry physical palette.
+void material_bar(scene *s,packet *p,int l,int r,unsigned depth,unsigned page,
+                  int u,int du,int v,int light,int step)
+{
+    if (r>WIDTH) r=WIDTH;
+    if (l<0) { u-=l*du;light-=l*step;l=0; }
+    if (l>=r) return;
+    int end=light+(r-l-1)*step;
+    if (!s->materials || page>3 || (unsigned)light>=2048 || (unsigned)end>=2048 ||
+        !emit(p,0x7000,page,light,step) || !emit(p,0x4000,u,du,v) ||
+        !span(p,l,r,depth,0,GPU_INDEXED,0)) s->skipped++;
+}
+
 void encode_line(scene *s,packet *p,unsigned row)
 {
     memset(p,0,sizeof *p);
     if (row>=HEIGHT) return;
+    s->cheap=false;
     if (!s->layer || row<s->layer_clears_from) span(p,0,320,0,s->sky[row],0,0);
     // Seed textures in otherwise idle clear cycles. Each of the four
     // atlases gets one row per scan for the first 16 lines.
     if (row<16)
         for (unsigned i=row;i<64;i+=16) emit(p,0x2000,i,s->atlas[i],0);
-    if (s->layer) s->layer(s,p,row,0);
+
     unsigned n=0;
     for (unsigned i=0;i<s->live;i++) {
         unsigned idx=s->active[i];
@@ -301,12 +318,20 @@ void encode_line(scene *s,packet *p,unsigned row)
         }
     }
     s->live=n;
+    unsigned before=s->skipped;
+    if (n>s->active_peak) s->active_peak=n;
+    // The active list advances once. Keep the unsubmitted packet private
+    // until the layer, cars, ghost and overlays all fit together.
+    unsigned prefix=p->used,ready=p->ready;
+retry:
+    if (s->layer) s->layer(s,p,row,0);
     // Bound the sort work and leave opaque triangles in submission order.
     uint16_t blend[32];
     unsigned count=0;
     for (unsigned i=0;i<n;i++) {
         unsigned idx=s->active[i];
         const primitive *t=&s->tris[idx];
+        if (s->cheap && (t->style&GPU_DECAL)) continue;
         if (!(t->style&GPU_BLEND)) {polygon(s,p,t,row);continue;}
         if (count==32) {s->skipped++;continue;}
         unsigned at=count++,key=blend_key(t);
@@ -320,6 +345,12 @@ void encode_line(scene *s,packet *p,unsigned row)
     if (p->ready>208 && s->layer) compact_opaque(p);
     for (unsigned i=0;i<count;i++) polygon(s,p,&s->tris[blend[i]],row);
     if (s->layer) s->layer(s,p,row,1);
+    if (s->materials && !s->cheap && (s->skipped>before || p->ready>284 || p->used>284)) {
+        s->cheap=true;s->retries++;s->skipped=before;
+        memset(p->data+prefix,0,(320-prefix)*sizeof *p->data);
+        p->used=prefix;p->ready=ready;
+        goto retry;
+    }
     if (p->ready>s->peak) s->peak=p->ready;
     if (p->used>s->peak) s->peak=p->used;
     s->commands+=p->used;
@@ -329,6 +360,7 @@ void encode_line(scene *s,packet *p,unsigned row)
 bool reference(const packet *p,uint16_t *dst,uint16_t *tex)
 {
     uint16_t dr=0,dg=0,db=0;
+    unsigned page=0,light=0; int step=0;
     uint16_t depth[320]={0},origin=0,du=256,v0=0,dv=0,dz=0;
     for (unsigned j=0;j<320;j+=4) {
         unsigned a=p->data[j],b=p->data[j+1],z=p->data[j+2],c=p->data[j+3];
@@ -337,8 +369,10 @@ bool reference(const packet *p,uint16_t *dst,uint16_t *tex)
         if (a==0x4000) {origin=b;du=z;v0=c;continue;}
         if (a==0x5000) {dr=b;dg=z;db=c;continue;}
         if (a==0x6000) {dv=b;dz=z;continue;}
-        if (a==0x1000 && b<256) {tex[64+b]=z;continue;}
-        if (a==0x3000 && b<16) {tex[320+b]=z;continue;}
+        if (a==0x7000 && b<4 && z<2048) {page=b;light=z;step=(int16_t)c;continue;}
+        if (a==0x3100 && b<128) {tex[TEX_PALETTE+b]=z;continue;}
+        if (a==0x1000 && b<1024) {tex[64+b]=z;continue;}
+        if (a==0x3000 && b<16) {tex[TEX_PALETTE+b]=z;continue;}
         if (a==0x2000 && b<64) {tex[b]=z;continue;}
         if (!(a&0x8000) || (a&511)>(b&511) || (b&511)>=320) return false;
         uint16_t u=origin,v=v0;
@@ -351,9 +385,11 @@ bool reference(const packet *p,uint16_t *dst,uint16_t *tex)
             unsigned bit=(tex[(b>>9)&63]>>(u>>8&15))&1;
             if (a&GPU_INDEXED) {
                 unsigned k=((v>>8)&31)*32+((u>>8)&31);
-                unsigned index=tex[64+k/4]>>(4*(k%4))&15;
+                unsigned index=tex[64+page*256+k/4]>>(4*(k%4))&15;
                 bit=index!=0;
-                c=tex[320+index];
+                unsigned intensity=light+step*(x-(a&511));
+                if (intensity>=2048) return false;
+                c=tex[TEX_PALETTE+16*(intensity>>8)+index];
             }
             if ((z && z<depth[x]) || ((a&GPU_MASK)&&!bit)) continue;
             unsigned src=(a&GPU_TEXTURE)&&!(a&GPU_INDEXED)&&!bit?((c&0xf7de)>>1):c;

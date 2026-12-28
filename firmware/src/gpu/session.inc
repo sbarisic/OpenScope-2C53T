@@ -75,6 +75,11 @@ static void command(char *s)
         answer(reply);
         return;
     }
+    if (!strcmp(s,"vehicle")) {
+        snprintf(reply,sizeof reply,"CAR model=%u preview=%u finish=%u\n",
+                 game.model,game.showcase,game.finish_view);
+        answer(reply);return;
+    }
     if (!strcmp(s,"race")) {
         snprintf(reply,sizeof reply,"RACE mode=%u t=%u lap=%u pos=%u contacts=%u walls=%u passes=%u best=%u course=%u trial=%u ghost=%u detail=%u\n",
                  game.mode,game.elapsed,game.lap,game.position,game.contacts,game.wall_hits,game.passes,game.record,
@@ -111,6 +116,19 @@ static void command(char *s)
         answer(reply);
         return;
     }
+    if (!strcmp(s,"stats2")) {
+        snprintf(reply,sizeof reply,"GPU2 tris=%u live=%u retries=%u uploads=%u upload_us=%u over=%u late=%u min_fps=%u changes=%u worst_frame=%u metre=%u words=%u scene=%u\n",
+                 run.scene_peak,run.active_peak,run.retries,run.uploads,run.upload_us,run.over_budget,run.late,run.min_fps,
+                 run.budget.changes,run.worst_frame,run.worst_at,run.worst_row,run.worst_scene);
+        answer(reply);
+        return;
+    }
+    if (!active && parameters(s,"hist",1,a) && a[0]<512) {
+        unsigned used=0;
+        for (unsigned i=a[0];i<a[0]+32 && i<512;i++)
+            used+=snprintf(reply+used,sizeof reply-used,"%u ",run.timing[i]);
+        strcpy(reply+used,"\n");answer(reply);return;
+    }
     if (!strcmp(s,"profile")) {
         snprintf(reply,sizeof reply,"GPUST1 words=%u peak=%u tris=%u scene_us=%u encode_us=%u "
                  "cast_us=%u packets=%u quality=%u changes=%u\n",
@@ -134,7 +152,7 @@ static void command(char *s)
     }
     if (rx.staged && strcmp(s,"?") && strcmp(s,"status")) { cancel_update(); answer("ERR\n"); return; }
     if (!strcmp(s,"?")) {
-        snprintf(reply,sizeof reply,"GPU1 %uMHz cpu dma1 dma2 ram direct lines baseline compare cube serial racecheck race islandcheck island islandfast profile mesa race192 race120 trial pilot"
+        snprintf(reply,sizeof reply,"GPU1 %uMHz cpu dma1 dma2 ram direct lines baseline compare cube serial racecheck race islandcheck island islandfast profile mesa race192 race120 trial pilot gpu2"
 #ifdef GPU_INDEX_TEST
                  " idx"
 #endif
@@ -155,6 +173,26 @@ static void command(char *s)
             used+=snprintf(reply+used,sizeof reply-used,"%u ",(unsigned)run.durations[(first+i)%SAMPLES]);
         strcpy(reply+used,"\n");
         answer(reply);
+    } else if (!active && !fault && !rx.staged && parameters(s,"drive",1,a) && a[0]<4 &&
+               !mask && !synthetic && battery_read_mv()>=3500 && !battery_is_critical()) {
+        // Exercise the real frame pipeline. A separate volatile lap bank
+        // prevents synthetic laps from replacing the driver's records.
+        static ghost_bank test_laps;
+        start(RACE,0,8*(a[0]&1),100,76800,true);
+        if (active) {
+            full_race=production=true;
+            limit=10000;
+#ifdef GPU_INDEX_TEST
+            index_enabled=true;
+#endif
+            if (a[0]>=2) {
+                memset(&test_laps,0,sizeof test_laps);
+                game.ghosts=&test_laps;
+                race_tick(&game,0,TRIAL);
+            }
+            race_tick(&game,0,PAUSE);
+        }
+        answer(active?"OK\n":"ERR\n");
     } else if (!active && !fault && parameters(s,"pilot",1,a) && a[0]<2 &&
                !mask && !synthetic && battery_read_mv()>=3500 && !battery_is_critical()) {
         // One silent race from countdown to the first results frame.
@@ -297,7 +335,7 @@ static void session_step(unsigned now)
         bool *warning=racing?&game.battery_warning:&world()->battery_warning;
         changed|=(*warning!=low_power);
         *warning=low_power;
-        bool still=racing ? game.mode==READY || game.mode==PAUSED || game.mode==FINISHED :
+        bool still=racing ? (game.mode==READY && !game.showcase) || game.mode==PAUSED || (game.mode==FINISHED && !game.finish_view) :
                             world()->paused || world()->done;
         if (panel_idle(&static_frames,still,changed,racing?1:2)) {
             // Keep the scanner, power manager and console responsive.
@@ -312,9 +350,27 @@ static void session_step(unsigned now)
     if (!run.aborted && draw(words)) {
         unsigned end=DWT->CYCCNT,elapsed=end-run.start;
         run.durations[run.frames++%SAMPLES]=elapsed;
+        unsigned bucket=elapsed/(US*100);
+        if (bucket>511) bucket=511;
+        if (run.timing[bucket]<65535) run.timing[bucket]++;
+        run.over_budget+=elapsed>HZ/30;
+        run.late+=elapsed>HZ/25;
+        run.second_frames++;
+        if (run.cycles%HZ+elapsed>=HZ) {
+            if (!run.min_fps || run.second_frames<run.min_fps) run.min_fps=run.second_frames;
+            run.second_frames=0;
+        }
         run.cycles+=elapsed;
         if (interactive) finish_frame(&fps,elapsed/US);
-        if (elapsed>run.worst) run.worst=elapsed;
+        if (elapsed>run.worst) {
+            run.worst=elapsed;
+            run.worst_frame=run.frames;
+            if (is_race(run.path)) {
+                run.worst_at=(unsigned)game.cars[0].s%TRACK;
+                run.worst_row=run.last_row;
+                run.worst_scene=run.last_scene;
+            }
+        }
         if (event_pending && !action) {
             unsigned ms=xTaskGetTickCount()-pressed_at;
             if (ms>peak_input_ms) peak_input_ms=ms;
@@ -329,6 +385,7 @@ static void session_step(unsigned now)
     bool expired=run.frames>=limit || run.cycles>=(uint64_t)seconds*HZ;
     if (full_race && !finished && expired) run.aborted=1;
     if (run.error || run.aborted || finished || (!interactive && expired)) {
+        if (production) { quiet();production=false; }
         if (interactive) {
             if (run.path==RACE) {
                 last_course=game.course;

@@ -29,6 +29,9 @@ enum { SAMPLES=4096 };
 #define US (system_core_clock/1000000u)
 struct result {
     governor budget;
+    unsigned active_peak,scene_peak,retries,uploads,upload_us,over_budget,late;
+    unsigned second_frames,min_fps,worst_frame,worst_at,worst_row,worst_scene,last_row,last_scene;
+    uint16_t timing[512]; // 100 us bins, last saturates at 51.1 ms
     unsigned commands,peak,primitives,scene_us,encode_us,cast_us,packets;
     unsigned hz, path, br, pattern, frames, error, aborted, stalls;
     unsigned work, checksum, start, worst, setup, mismatch;

@@ -14,7 +14,7 @@ RAM = 0x20000000
 OUTPUT = 0x30000000
 IMAGE = 16 + 320*240*2
 WIRE = IMAGE + 4
-SIZE = (WIRE + 245*321*2 + 3) & ~3
+SIZE = (WIRE + 259*321*2 + 3) & ~3
 CASES = 32
 
 
@@ -22,7 +22,8 @@ def machine(folder,name):
     if not __debug__:
         raise RuntimeError('assertions are required')
     # Never run a stale jump table against a newer target.
-    files = ["guest-gpu.bin","guest-gpu.elf.symbols"]
+    managed = folder.name == 'arcade'
+    files = ["arcade.arc3","arcade.elf.symbols"] if managed else ["guest-gpu.bin","guest-gpu.elf.symbols"]
     if name=='target':
         files.append('target.frames')
     files += [name+'.entry',name+'.shim']
@@ -30,20 +31,26 @@ def machine(folder,name):
     assert len(hashes)==len(files)
     for filename,row in zip(files,hashes):
         assert row.split()==[hashlib.sha256((folder/filename).read_bytes()).hexdigest(),filename]
-    binary = (folder/'guest-gpu.bin').read_bytes()
-    symbols = (folder/'guest-gpu.elf.symbols').read_text()
-    check(binary, symbols, (folder/'guest-gpu.elf.ram').read_text())
+    binary = (folder/files[0]).read_bytes()
+    symbols = (folder/files[1]).read_text()
+    base = BASE
+    if managed:
+        import gpu_arcade
+        gpu_arcade.check(binary)
+        base = gpu_arcade.BASE
+    else:
+        check(binary, symbols, (folder/'guest-gpu.elf.ram').read_text())
     sym = {k:int(a,16) for a,_,k in (line.split(maxsplit=2) for line in symbols.splitlines())}
     entry = int((folder/(name+'.entry')).read_text().split()[0],16)
     shim = (folder/(name+'.shim')).read_bytes()
     assert SHIM<=entry<SHIM+len(shim)<=SHIM+4096
     m = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     m.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M4)
-    for start, data in ((BASE,binary),(SHIM,shim)):
+    for start, data in ((base,binary),(SHIM,shim)):
         m.mem_map(start,(len(data)+4095)&~4095,UC_PROT_READ|UC_PROT_EXEC)
         m.mem_write(start,data)
     m.mem_map(RAM,224*1024,UC_PROT_READ|UC_PROT_WRITE)
-    m.mem_write(sym['_sdata'],binary[sym['_sidata']-BASE:])
+    m.mem_write(sym['_sdata'],binary[sym['_sidata']-base:sym['_sidata']-base+sym['_edata']-sym['_sdata']])
     return m, sym, entry
 
 
@@ -109,12 +116,12 @@ def run(folder, count_columns=False):
         wanted = struct.unpack_from('<4I',pc)
         assert result==wanted and result[2]<=316,(i,result,wanted)
         indexed, = struct.unpack_from('<I',arm,IMAGE)
-        assert indexed==int(i>=24)
-        first = WIRE+(0 if indexed else 4*642)
-        last = WIRE+245*642
+        assert indexed==(18 if i<16 else 4 if i>=24 else 0)
+        first = WIRE+((18-indexed)*642)
+        last = WIRE+259*642
         assert arm[first:last]==pc[first:last], ('packet mismatch',i)
         recording += arm[16:IMAGE] + arm[IMAGE:WIRE] + arm[first:last]
-        packets += 241+4*indexed
+        packets += 241+indexed
         diff = sum(a!=b for a,b in zip(memoryview(arm)[16:IMAGE].cast('H'),memoryview(pc)[16:IMAGE].cast('H')))
         assert diff==0, (i,diff)
         total += diff

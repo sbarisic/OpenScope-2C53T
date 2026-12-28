@@ -70,7 +70,9 @@ static void race_sweep(void)
             run=(struct result){0};
             unsigned route=profile==0?RACE:profile==1?RACE_192:RACE_120;
             // Exercise the interactive selector and explicit benchmark paths.
-            run.path=(i/4)%2?RACE:route;
+            // READY now displays the selected resolution. Hold that label
+            // constant so pixel parity compares the same scene.
+            run.path=(i/4)%2 && game.mode!=READY?RACE:route;
             game.detail=run.path==RACE?profile:0;
             run.budget.level=(i/7)%3;
             overlap=(i/2)%2;
@@ -80,7 +82,7 @@ static void race_sweep(void)
                 continue;
             }
             unsigned expected=game.mode!=RACING?241:profile==1?204:147;
-            assert(run.packets==expected);
+            assert(run.packets==expected+GPU_UPLOADS);
             for (unsigned y=0;y<240;) {
                 unsigned n=race_rows(route,game.mode,y);
                 assert(n<=2 && y+n<=240 && (n==1 || (y>=24 && y<212)));
@@ -119,10 +121,42 @@ static void capture_sweep(void)
         }
         rows=0;
         assert(!fixture(&model,id,&want));
+        // Fixture.user points to the fixture's expired stack copy.
+        if (model.scene.composite) {
+            model.scene.user=&game;
+            for (unsigned y=0;y<240;y++) model.scene.composite(&model.scene,want.pixels[y],y);
+        }
         assert(present() && rows==240 && !memcmp(pixels,want.pixels,sizeof pixels));
     }
     snapshot=false;
     puts("PASS all 32 readbacks, 7680 USB rows match reference fixtures");
+}
+
+// Reject a corrupt response after any packet, including the final palette
+// update whose ACK travels in the first drawing transaction.
+static void resource_sweep(void)
+{
+    race_init(&game);
+    run=(struct result){.path=RACE};
+    assert(present() && run.uploads==GPU_UPLOADS);
+    run.frames++;
+    assert(present() && run.uploads==GPU_UPLOADS);
+    for (unsigned i=0;i<GPU_UPLOADS;i++) {
+        game.course^=1;
+        inject_row=i+1==GPU_UPLOADS?0:255-GPU_UPLOADS+i;
+        inject=0x1000;
+        assert(!present() && run.error==(inject_row?25u:20u) && !resident_pack);
+        assert(!draining);
+        remaining=0; // release the aborted transaction
+        inject=run.error=0;
+        memset(atlas,0,sizeof atlas);
+        unsigned n=run.uploads;
+        assert(present() && run.uploads==n+GPU_UPLOADS);
+        run.frames++;
+        assert(present() && run.uploads==n+GPU_UPLOADS);
+    }
+    inject_row=7;
+    puts("PASS all 18 interrupted pack uploads and cache recovery");
 }
 
 int main(void)
@@ -130,6 +164,7 @@ int main(void)
 #ifdef GPU_INDEX_TEST
     index_enabled=true;
 #endif
+    resource_sweep();
     capture_sweep();
     race_sweep();
     for (unsigned q=0;q<3;q++) {

@@ -41,7 +41,7 @@ def race(port, course, delay=time.sleep):
             or not lap['contacts'] or lap['t'] != (8802 if course else 8363)):
         raise RuntimeError(lap)
     result = timing(port, state, state['hz'], 76800, poll+1)
-    if result['profile']['packets'] != 241*result['frames']:
+    if result['profile']['packets'] != 241*result['frames']+(18 if 'gpu2' in query(port,'?').split() else 0):
         raise RuntimeError('missing rows')
     check_console(port, mhz)
     result.update(finish=lap, progress=checkpoints)

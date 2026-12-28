@@ -23,7 +23,7 @@ int main(int argc,char **argv)
         for (unsigned i=0;i<frame;i++) voxel_tick(&v,voxel_pilot(&v),i%72==0?PAUSE:0);
         voxel_scene(&s,&v);
     } else demo(&s,frame);
-    for (unsigned i=0;i<4;i++) {
+    for (unsigned i=0;i<GPU_UPLOADS;i++) {
         texture_packet(&s,&p,i);
         assert(reference(&p,rgb,tex));
         printf("%04x\n",p.check);

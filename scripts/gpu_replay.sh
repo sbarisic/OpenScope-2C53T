@@ -9,8 +9,9 @@ if [[ ${INDEX_TEST:-1} == 1 && ${CLOCK_TEST:-0} != 1 ]]; then O="$PWD/fpga/out/g
 if [[ ${1:-} == --capture ]]; then O="$O-target"; fi
 B=$(realpath "${FPGA_TOOLCHAIN:-$PWD/fpga/.toolchain}")/oss-cad-suite/bin
 mkdir -p "$O"
+python3 scripts/gpu_art.py --out "$O/gpu_road_art.inc"
 for name in raster race voxel; do
-    gcc -I"$G" -O3 -std=c11 -Wall -Wextra -Werror -c "$G/$name.c" -o "$O/$name.o"
+    gcc -I"$G" -I"$O" -O3 -std=c11 -Wall -Wextra -Werror -c "$G/$name.c" -o "$O/$name.o"
 done
 "$B/verilator" -Wall $flags -DSIM_BEHAV --cc --exe --top-module gpu_test --Mdir "$O" \
     --build -j 4 -CFLAGS "$flags -I$G -O3" fpga/rtl/gpu_test.v fpga/rtl/gpu_span.v \

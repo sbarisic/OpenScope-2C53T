@@ -11,6 +11,14 @@ scene -> row encoder -> command A or B ---------------> span processor
 LCD <- XMC <- DMA1 CH1 <-----+---- previous RGB565 row <----+
 ```
 
+## GPU 2.0
+
+ARC3 trial boot probes `4707` for `0204` before accepting the game package. The USB banner retains the GPU1 prefix and advertises `gpu2` and `idx`. Racing uses an immutable pack per course. A cold pack upload sends 18 full transactions, each with 64 four-word updates. Tags 236 through 253 cover 1,024 packed texture words followed by 128 palette entries. Keep CS and ACK checks on every transaction. Only reuse a binding after a complete acknowledged presentation and final DMA drain. A new session, failed transfer or course change requires the upload again. Comparisons always replay the pack.
+
+Send `7000 page light delta` before the UV state and indexed span. Each 32 × 32 page consumes 256 words. U and V wrap at 32 texels. Light is unsigned Q3.8, with signed steps of 1/256 per pixel. The encoder adjusts both U and light when clipping and rejects endpoints outside 0 through 2047. The source index selects one of 16 entries in the current light ramp. In a material row the token is `0x80 | (ramp << 4) | texel`, while flat spans retain their tuple index. A monochrome half-bright span cannot share the same upper palette with a material. Use RGB565 for incompatible combinations, color interpolation and blends.
+
+The racer reserves RGB565 `0xf81e` for the distant background on sky rows. After expansion or RGB readback, the MCU replaces just those pixels with the panorama and sky gradient. Snapshot comparison happens before that substitution. Readback, preview and panel DMA all use the same compositor.
+
 ## Submitting a frame
 
 See [raster.h](../../firmware/src/gpu/raster.h) for public types. Allocate one scene in static storage. It includes a union for either 1,100 triangles or the voxel renderer's second 160 by 120 field. Use one renderer at a time.
@@ -36,14 +44,16 @@ SPI mode 3, 16 bits, most significant bit first. Hold CS low for four header wor
 
 Error bits from high to low indicate CRC mismatch, unfinished pipeline or occupied drain slot, invalid command or bounds, and overlapping spans. A short or overlong payload invalidates the completion flag. Reject the frame on any error. The CRC protects incoming commands. Only the comparison path checks every returned pixel. The test-pattern generator retains its own `4701` format.
 
-Upload the indexed tile in four packets tagged 250 through 253, each with 68 updates. Discard the returned data during setup and row zero. Send rows 0 through 239, then an empty packet tagged 240 to retrieve row 239. With full RGB565 returns and no tile upload this costs 156,168 bytes per direction per frame. A full-size return with a texture upload uses 158,760. The [indexed racing path](#indexed-racing-returns) subtracts 320 bytes for each shortened transfer. At 48 MHz the corresponding wire ceilings are 38.42 and 37.79 frames/s before header gaps or computation.
+For the original single-tile path, upload the indexed tile in four packets tagged 250 through 253, each with 68 updates. Discard the returned data during setup and row zero. Send rows 0 through 239, then an empty packet tagged 240 to retrieve row 239. With full RGB565 returns and no tile upload this costs 156,168 bytes per direction per frame. A full-size return with a texture upload uses 158,760. The [indexed racing path](#indexed-racing-returns) subtracts 320 bytes for each shortened transfer. At 48 MHz the corresponding wire ceilings are 38.42 and 37.79 frames/s before header gaps or computation.
 
 | Tuple opcode | Word 1 | Word 2 | Word 3 |
 | --- | --- | --- | --- |
 | `0000` | Zero | Zero | Zero |
-| `1000` | Texel word 0 to 255 | Four 4-bit indices, first in low nibble | Zero |
+| `1000` | Texel word 0 to 1023 | Four 4-bit indices, first in low nibble | Zero |
 | `2000` | Mask row 0 to 63 | Sixteen bits, first in low bit | Zero |
 | `3000` | Palette slot 0 to 15 | RGB565 | Zero |
+| `3100` | Palette slot 0 to 127 | RGB565 | Zero |
+| `7000` | Material page 0 to 3 | Initial Q3.8 light | Signed light step |
 | `4000` | U origin | U step | V origin |
 | `5000` | R step | G step | B step |
 | `6000` | V step | Depth step | Zero |
@@ -69,6 +79,10 @@ Use a single USB client. The parser accepts at most 63 printable characters and 
 | `profile` | Payload words, row peak, primitive count, scene setup, encoding and overlapped column times in microseconds, packet count and quality transitions |
 | `times OFFSET` | After stopping, up to 24 durations in core cycles. Offset zero is the oldest of the last 4,096 frames. |
 | `race`, `island` | Game progress and session counters. For the race, `trial` selects solo mode and `ghost` is the course record in 10 ms ticks, or zero when absent. The island reports pause and build camera state as `paused` and `builder`. |
+| `vehicle` | Selected body and preview and finish timers in simulation ticks |
+| `drive 0` through `drive 3` | Indexed three-lap benchmark with sound. Night Run and Red Mesa, then their time trials. Uses a separate RAM ghost bank. |
+| `stats2` | Maximum primitives and active list, cheap row retries, uploads, deadlines missed, minimum full-second frame count, quality changes and worst-frame details |
+| `hist OFFSET` | While stopped, read up to 32 of 512 frame-duration bins spaced 100 µs apart. The last includes all durations ≥51.1 ms. |
 | `pilot 0`, `pilot 1` | Run one silent three-lap race on Night Run or Red Mesa. Requires idle controls and at least 3.50 V. The test stops at results or times out after 96 seconds. |
 | `input` | Local and injected masks, input frames, largest observed press-to-transfer interval and scan losses |
 | `usb` | Recovered OUT completions, stalled IN transfers and forced re-enumerations |
@@ -86,7 +100,7 @@ The default FPGA and MCU builds include indexed returns. The `idx` capability in
 
 From the idle launcher, `index 1` requests indexing for USB trials and `index 0` forces RGB565. Use `index 2` to restore automatic selection. Handheld launches always select by game. The `index` query reports enable state, shortened packets, tagged returns and expansion cycles for the most recent run. See the [measurements](benchmark.md#lossless-8-bit-return-experiment).
 
-* Header word 2 bit 15 requests tagged storage for the **new** row. Each visible pixel uses the command tuple number in bits 6:0 and the half-bright texture flag in bit 7. The MCU knows both colors. Keep RGB565 for gradients, blending and indexed texture sampling.
+* Header word 2 bit 15 requests tagged storage for the **new** row. On legacy rows each visible pixel uses the command tuple number in bits 6:0 and the half-bright texture flag in bit 7. The MCU knows both colors. The GPU 2.0 material format above also allows indexed texture returns.
 * The opcode selects how to return the **previous** row. Use `4704` for RGB565, `4705` for 160 words of indices (first pixel in the high byte), or `4706` for the same indices followed by 160 ignored words when the new commands need extra room. Each transfer also includes its four header words. The MCU checks both command length and FPGA drain time before shortening. The short CRC covers only the transmitted payload.
 * Rotate three palettes for the row being expanded, the row returning and the row being drawn. Expand the prior result before building the next palette. DMA2 presents alternating RGB565 buffers while SPI3 continues, then the last buffer drains. The comparison path expands immediately into a buffer for verification.
 * Per-direction bytes equal `648 × packets − 320 × shortened`. The benchmark client uses the shortened count when the firmware advertises `idx`.
@@ -96,10 +110,10 @@ Run from the repository root with the usual GPU prerequisites. These commands pr
 ```sh
 export INDEX_TEST=1
 bash fpga/build_gpu.sh
-make -C firmware -f gpu.mk gpu-image
-bash scripts/gpu_target.sh
-python3 scripts/test_gpu_target.py firmware/build/gpu-index
-bash scripts/gpu_replay.sh --capture firmware/build/gpu-index/target.capture
+make -C firmware -f gpu.mk -j8 MANAGED=1 build/arcade/arcade.arc3
+MANAGED=1 bash scripts/gpu_target.sh
+python3 scripts/test_gpu_target.py firmware/build/arcade
+bash scripts/gpu_replay.sh --capture firmware/build/arcade/target.capture
 bash scripts/gpu_replay.sh
 ```
 

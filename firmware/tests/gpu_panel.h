@@ -15,7 +15,7 @@ static uint16_t pixels[240*320],line[320],atlas[TEX_WORDS];
 static unsigned written,tag,old_tag,check,remaining;
 static uint16_t *draining;
 static unsigned count;
-static unsigned inject;
+static unsigned inject,inject_row=7;
 static bool fail(unsigned code) {run.error=code;return false;}
 static void watchdog_feed(void) {}
 island *world(void) {return &storage.gfx.voxel;}
@@ -79,7 +79,7 @@ static bool spi_words(uint16_t *src,volatile uint16_t *dst,unsigned n,bool work)
         dst[1]=0x4751;
         dst[2]=0x800|old_tag;
         dst[3]=0x9800|tag;
-        if (inject && (tag&255)==7) dst[2]^=inject;
+        if (inject && (tag&255)==inject_row) dst[2]^=inject;
         remaining=320;
         return true;
     }
@@ -112,9 +112,13 @@ static bool spi_words(uint16_t *src,volatile uint16_t *dst,unsigned n,bool work)
     if (store_ids) {
         assert(index_build(input,&last_palette));
         memset(present_ids,0,sizeof present_ids);
-        for (unsigned i=0;i<input->used;i+=4) if (src[i]&0x8000) {
+        for (unsigned i=0;i<input->used;i+=4) if (src[i]==0x7000) {
+            memcpy(last_palette.rgb+128,atlas+TEX_PALETTE,256);
+            memset(present_ids+128,1,128);
+        }
+        for (unsigned i=0;i<input->used;i+=4) if ((src[i]&0x8000) && !(src[i]&GPU_INDEXED)) {
             present_ids[i/4]=true;
-            present_ids[128+i/4]=(src[i]&GPU_TEXTURE)!=0;
+            present_ids[128+i/4]|=(src[i]&GPU_TEXTURE)!=0;
         }
     }
 #endif

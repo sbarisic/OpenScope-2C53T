@@ -38,6 +38,9 @@ vpath %.c $(sort $(dir $(FILES)))
 OPT := -O2
 $(addprefix $(DOBJ)/,platform.o battery.o fault.o lcd.o race.o): OPT := -Os
 DFLAGS = $(CFLAGS) $(DFLAGS_MANAGED) $(OPT) $(EXTRA_CLOCK) $(EXTRA_INDEX) -DGUEST_BUILD -DGPU_GUEST -I$(DOBJ) -I$(FPGA_OUT) -MMD -MP
+$(DOBJ)/race.o: $(DOBJ)/gpu_road_art.inc
+$(DOBJ)/gpu_road_art.inc: ../scripts/gpu_art.py ../assets/racer/chevron.mesh | $(DOBJ)
+	python3 ../scripts/gpu_art.py --out $@
 $(DOBJ)/lcd.o: $(DOBJ)/gpu_font_data.h
 $(DOBJ)/gpu_font_data.h: src/fonts/can_font.h ../scripts/gpu_font.py | $(DOBJ)
 	python3 ../scripts/gpu_font.py $< $@

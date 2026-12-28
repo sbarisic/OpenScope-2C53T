@@ -12,7 +12,9 @@ if errorlevel 1 exit /b 1
 if not exist firmware\build\gpu-preview mkdir firmware\build\gpu-preview
 pushd firmware\build\gpu-preview
 set "G=..\..\src\gpu"
-cl /nologo /std:c11 /experimental:c11atomics /O2 /W3 /wd4244 /D_CRT_SECURE_NO_WARNINGS /I"%G%" ..\..\tests\gpu_preview.c "%G%\raster.c" "%G%\race.c" "%G%\voxel.c" "%G%\engine.c" user32.lib gdi32.lib winmm.lib /Fe:arcade.exe
+python ..\..\..\scripts\gpu_art.py --out gpu_road_art.inc
+if errorlevel 1 exit /b 1
+cl /nologo /std:c11 /experimental:c11atomics /O2 /W3 /wd4244 /D_CRT_SECURE_NO_WARNINGS /I"%G%" /I. ..\..\tests\gpu_preview.c "%G%\raster.c" "%G%\race.c" "%G%\voxel.c" "%G%\engine.c" user32.lib gdi32.lib winmm.lib /Fe:arcade.exe
 if errorlevel 1 exit /b 1
 arcade.exe %*
 set "STATUS=%ERRORLEVEL%"

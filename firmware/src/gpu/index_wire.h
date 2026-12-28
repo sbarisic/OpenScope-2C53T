@@ -6,9 +6,17 @@
 typedef struct { uint16_t rgb[256]; } index_palette;
 static inline bool index_build(const packet *p,index_palette *pal)
 {
+    bool material=false,mono=false;
     for (unsigned i=0;i<p->used;i+=4) {
         unsigned a=p->data[i];
+        if (a==0x7000) material=true;
         if (!(a&0x8000)) continue;
+        if (a&GPU_TEXTURE) mono=true;
+        if (material && mono) return false;
+        if (a&GPU_INDEXED) {
+            if (!material || (a&GPU_BLEND)) return false;
+            continue;
+        }
         if ((a&(GPU_BLEND|GPU_INDEXED)) || (p->data[i+1]&0x8000)) return false;
         unsigned c=p->data[i+3];
         pal->rgb[i/4]=c;

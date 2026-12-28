@@ -78,6 +78,11 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
 {
     if (pressed&GUIDE) r->guide=!r->guide;
     if (r->mode==READY || r->mode==FINISHED) {
+        if (r->mode==READY && (pressed&(GO|BRAKE))) {
+            r->model=(r->model+(pressed&GO?1:2))%3;
+            r->showcase=240;
+        } else if (r->showcase) r->showcase--;
+        if (r->finish_view) r->finish_view--;
         if ((pressed&TRIAL) && r->ghosts) {
             r->trial=!r->trial;
             // Reset the grid without changing course or starting the race.
@@ -89,9 +94,9 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
             unsigned record=r->record,other=r->other_record;
             ghost_bank *bank=r->ghosts;
             bool trial=r->trial,guide=r->guide;
-            unsigned detail=r->detail;
+            unsigned detail=r->detail,model=r->model;
             race_init(r);
-            r->detail=detail;
+            r->detail=detail;r->model=model;
             r->ghosts=bank;
             r->trial=trial;
             r->guide=guide;
@@ -103,11 +108,12 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
         }
         return;
     }
-    if (pressed&PAUSE) {
+    if ((pressed&PAUSE) && r->mode!=COUNTDOWN) {
         if (r->mode==PAUSED) r->mode=RACING;
         else if (r->mode==RACING) r->mode=PAUSED;
         return;
     }
+    if (r->mode==COUNTDOWN && (pressed&PAUSE)) r->countdown=1;
     if (r->mode==COUNTDOWN && !--r->countdown) r->mode=RACING;
     if (r->mode!=RACING) return;
     r->elapsed++;
@@ -125,6 +131,22 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
     float side=r->steer*fminf(9.4f,1.4f+.32f*p->v)-bend*p->v*p->v*.18f;
     float accel=keys&BRAKE?-24:keys&GO?13.5f:-1.6f;
     bool dirt=fabsf(p->x)>4.8f;
+    r->braking=!!(keys&BRAKE);
+    r->follow+=.09f*(p->x-r->follow);
+    r->load+=.08f*(accel/24.f-r->load);
+    r->pitch+=.06f*(clamp(ground(r,p->s+12)-ground(r,p->s),-1,1)-r->pitch);
+    for (unsigned j=0;j<16;j++) if (r->rubber[j].age) r->rubber[j].age--;
+    for (unsigned j=0;j<24;j++) if (r->spray[j].age) r->spray[j].age--;
+    if (r->skid && !(r->elapsed%3)) {
+        unsigned n=r->marks++%16;
+        r->rubber[n].x=p->x;r->rubber[n].s=p->s;r->rubber[n].age=48;
+    }
+    if ((r->impact || dirt || r->skid) && p->v>3 && !(r->elapsed&1)) {
+        unsigned n=r->drops++%24;
+        r->spray[n].x=p->x+(n&1?.88f:-.88f);r->spray[n].s=p->s;
+        r->spray[n].kind=r->impact?2:dirt?1:0;
+        r->spray[n].age=48;
+    }
     p->v=clamp(p->v+.01f*(accel-.0036f*p->v*p->v-(dirt?.65f*p->v:0)),0,59);
     p->lateral+=(dirt?.025f:.058f)*(side-p->lateral);
     if ((keys&BRAKE && p->v>22) || (fabsf(side)>8 && p->v>40)) r->skid=8;
@@ -163,6 +185,14 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
         if (a->s>=next*(TRACK/4) && a->s<next*(TRACK/4)+1)
             a->checkpoint=next;
     }
+    for (int j=1;j<count;j++) {
+        float z=r->cars[j].s-p->s+4.75f;
+        unsigned level=r->lod[j];
+        static const float limits[]={16,32,49};
+        if (level<3 && z>limits[level]*1.075f) level++;
+        else if (level && z<limits[level-1]*.925f) level--;
+        r->lod[j]=level;
+    }
     unsigned pos=1;
     if (r->trial) record_mark(r);
     for (int i=1;i<count;i++) pos+=r->cars[i].s>p->s;
@@ -179,7 +209,7 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
                 *best=bank->live;
             begin_lap(r);
         } else if (!r->record || lap<r->record) r->record=lap;
-        if (r->lap==LAPS) r->mode=FINISHED;
+        if (r->lap==LAPS) {r->mode=FINISHED;r->finish_view=170;}
         else r->lap++;
     }
 }

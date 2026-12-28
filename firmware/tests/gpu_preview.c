@@ -44,8 +44,8 @@ static void render(void)
     if (mode==1) race_scene(&canvas,&track,steps);
     else if (mode==2) voxel_scene(&canvas,&field);
     else demo(&canvas,steps/3);
-    if (canvas.indexed) {
-        for (int i=0;i<4;i++) {
+    if (upload_count(&canvas)) {
+        for (unsigned i=0;i<upload_count(&canvas);i++) {
             texture_packet(&canvas,&line,i);
             if (!reference(&line,screen_pixels[0],tex)) abort();
         }
@@ -56,6 +56,7 @@ static void render(void)
             fprintf(stderr,"Bad packet in scene %u at tick %u row %u\n",mode,steps,y);
             exit(1);
         }
+        if (canvas.composite) canvas.composite(&canvas,screen_pixels[y],y);
         unsigned n=mode==1?race_rows(density,track.mode,y):1;
         if (n==2) memcpy(screen_pixels[y+1],screen_pixels[y],sizeof screen_pixels[y]);
         y+=n;

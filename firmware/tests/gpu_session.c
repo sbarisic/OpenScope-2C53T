@@ -78,7 +78,7 @@ bool draw(unsigned count)
         assert(!draining);
         if (run.path!=CUBE_CHECK && run.path!=RACE_CHECK && run.path!=ISLAND_CHECK)
             assert(written==76800);
-    } else if (run.path==RACE) run.packets+=241;
+    } else if (run.path==RACE) run.packets+=241+(run.frames?0:GPU_UPLOADS);
     if (playing) for (unsigned i=0;i<200;i++) engine_sample();
     draws++;
     return true;
