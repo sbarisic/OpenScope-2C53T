@@ -26,7 +26,15 @@ static void maintenance(void) {longjmp(reset,3);}
 void rs_reset(unsigned r) {assert(!r);longjmp(reset,2);}
 static int flash_fs_raw_read_jedec(uint8_t *m,uint8_t *t,uint8_t *c)
 {*m=0xef;*t=0x40;*c=0x18;return 0;}
-static unsigned fwl_slot_base(unsigned s) {assert(s<2); return FWL_SLOT_A+s*FWL_SLOT_SPAN;}
+static unsigned fwl_slot_base(unsigned s)
+{
+    assert(s<2);
+#ifdef RS3_ARCADE
+    return ARC_SLOT(s);
+#else
+    return FWL_SLOT_A+s*FWL_SLOT_SPAN;
+#endif
+}
 static uint32_t fwl_crc32_update(uint32_t c,const void *p,unsigned n)
 {return ~crc32(~c,p,n);}
 static int fwl_w25q_read(unsigned a,void *p,unsigned n)
@@ -39,6 +47,9 @@ static void safe(unsigned a,unsigned n)
 {
     assert(fw_slot_contains(a,n));
     assert((a-FWL_SLOT_A)%FWL_SLOT_SPAN+n<=FWL_SLOT_SPAN-5*4096);
+#ifdef RS3_ARCADE
+    assert(a>=FWL_SLOT_B && a+n<=ARC_SLOT(2));
+#endif
 }
 static int fwl_w25q_write(unsigned a,const uint8_t *p,unsigned n)
 {
@@ -74,6 +85,9 @@ static void fwl_ram_install(uint32_t src,uint32_t len)
     longjmp(reset,1);
 }
 #include "rs3_validate.h"
+#ifdef RS3_ARCADE
+static void send_line(const char *s) {fputs(s,stdout);fflush(stdout);}
+#endif
 #include "rs3_manager.inc"
 
 static void load(const char *file,void *p,unsigned n,unsigned *actual)
@@ -88,11 +102,11 @@ static void load(const char *file,void *p,unsigned n,unsigned *actual)
 }
 static void upload(unsigned mask,unsigned tx)
 {
-    for(unsigned i=0;i<8;i++) memcpy(announced+i,images[i]+header_at(i),128);
+    for(unsigned i=0;i<RS_COUNT;i++) memcpy(announced+i,images[i]+header_at(i),128);
     last_length=0;
     assert(begin(tx,mask,latest,announced));
     assert(!chunk(tx+1,0,0,images[0],512));
-    for(unsigned j=0;j<8;j++) {
+    for(unsigned j=0;j<RS_COUNT;j++) {
         unsigned id=order3[j];
         if(!(mask&(1u<<id))) continue;
         for(unsigned offset=0;offset<size[id];offset+=512) {
@@ -132,6 +146,9 @@ static void modify(unsigned i)
     h->build[0]^=1;
     h->check=~fwl_crc32_update(~0u,h,120);
 }
+#ifdef RS3_ARCADE
+#include "test_rs3_arcade.inc"
+#else
 int main(int argc,char **argv)
 {
     assert(argc==12);
@@ -224,3 +241,4 @@ int main(int argc,char **argv)
     puts("RS3 migration, eight roles, trials, rollback, journal tears, interrupted restore and AWG guards passed");
     return 0;
 }
+#endif

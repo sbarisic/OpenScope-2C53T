@@ -48,8 +48,12 @@ void lcd_host_bus_dat(uint16_t v);
 
 /* Share the fixed-cell glyphs with the CAN view. This low-level renderer
  * remains usable on the fault screen without the display task or heap. */
+#ifdef GPU_GUEST
+#include "../gpu/font.h"
+#else
 #define FONT_MONO_DEFINE
 #include "../fonts/can_font.h"
+#endif
 #include "../fonts/font_blend.h"
 
 /* ========================================================================
@@ -61,6 +65,14 @@ static inline void lcd_bus_delay(void) {
     volatile uint32_t i = 50;
     while (i--) __asm volatile("nop");
 }
+
+/* Arcade streams returned FPGA rows to the display. Its captures use
+ * the actual SPI response, so a second 4 bpp shadow would be stale. */
+#ifdef GPU_GUEST
+#define TRACK_LCD_SHADOW 0
+#else
+#define TRACK_LCD_SHADOW 1
+#endif
 
 static uint8_t lcd_shadow[LCD_SHADOW_HEIGHT][LCD_SHADOW_STRIDE];
 static uint16_t lcd_shadow_page;
@@ -413,7 +425,7 @@ void lcd_write_data(uint16_t data)
 {
     LCD_BUS_DAT(data);
     lcd_stat_px++;
-    lcd_shadow_write_pixel(data);
+    if (TRACK_LCD_SHADOW) lcd_shadow_write_pixel(data);
 }
 
 void lcd_write_data8(uint8_t data)
@@ -626,6 +638,7 @@ void lcd_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
     /* Memory Write (0x2C): subsequent data writes go to framebuffer */
     LCD_BUS_CMD(ST7789_RAMWR);
 
+    if (!TRACK_LCD_SHADOW) return;
     lcd_shadow_x = x;
     lcd_shadow_y = y;
     lcd_shadow_w = w;
@@ -749,7 +762,7 @@ static void draw_piece(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
         uint32_t total=(uint32_t)w*h;
         lcd_stat_px+=total;
         while (total--) LCD_BUS_DAT(color);
-        lcd_shadow_fill(x,y,w,h,color);
+        if (TRACK_LCD_SHADOW) lcd_shadow_fill(x,y,w,h,color);
         return;
     }
 #ifdef DISPLAY_PIPELINE
@@ -770,7 +783,7 @@ static void draw_piece(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
 
     /* The bus first, in a tight loop, then the shadow in one pass: per
      * pixel through lcd_write_data() this cost ~3x the bus (2026-12-16). */
-    if (w == 1u && lcd_shadow_page == 0u) {
+    if (TRACK_LCD_SHADOW && w == 1u && lcd_shadow_page == 0u) {
         /* One column, the FFT and split views' shape: bus write and shadow
          * in one loop, stepping down the shadow a row at a time. Same
          * result as the general path below (tests/test_lcd_shadow.c). */
@@ -820,7 +833,7 @@ static void draw_piece(uint16_t x,uint16_t y,uint16_t w,uint16_t h,
         }
     }
     lcd_stat_px += (uint32_t)w * h;
-    lcd_shadow_blit(x, y, w, h, pixels, src_w);
+    if (TRACK_LCD_SHADOW) lcd_shadow_blit(x, y, w, h, pixels, src_w);
 }
 
 void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color)
@@ -868,7 +881,13 @@ void lcd_draw_char(uint16_t x, uint16_t y, char c, uint16_t fg, uint16_t bg)
     uint16_t ink[16];
     coverage_palette(ink,bg,fg);
     lcd_set_window(x, y, FONT_WIDTH, FONT_HEIGHT);
+#ifdef GPU_GUEST
+    uint8_t pixels[64];
+    const uint8_t *glyph = c==' ' ? 0 : pixels;
+    if (glyph) unpack_glyph(pixels,c-33);
+#else
     const uint8_t *glyph = c==' ' ? 0 : can_font[c-33];
+#endif
     for (unsigned i=0;i<FONT_WIDTH*FONT_HEIGHT/2;i++) {
         unsigned pair=glyph ? glyph[i] : 0;
         lcd_write_data(ink[pair>>4]);

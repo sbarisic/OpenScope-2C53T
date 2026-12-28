@@ -247,11 +247,31 @@ static usb_health_t s_usb = { .heal_enabled = USB_TX_SELF_HEAL };
 
 #ifndef EMULATOR_BUILD
 static usbd_class_handler s_cdc_handler;
+#ifdef GPU_GUEST
+// Increment on both edges. A close followed by a new open may take
+// less time than a single game frame.
+static volatile uint32_t gpu_session;
+uint32_t usb_debug_raw_session(void) { return gpu_session; }
+
+// A bus reset need not include a DTR edge. Drop ownership even if
+// enumeration finishes before the next game loop polls the port.
+static usb_sts_type gpu_event(void *udev, usbd_event_type event)
+{
+    if (event==USBD_RESET_EVENT) {
+        ++gpu_session;
+        s_usb.dtr=s_usb.dtr_seen=s_usb.dtr_opened=s_usb.consecutive=0;
+    }
+    return cdc_class_handler.event_handler(udev,event);
+}
+#endif
 
 static usb_sts_type cdc_setup_spy(void *udev, usb_setup_type *setup)
 {
     if ((setup->bmRequestType & USB_REQ_TYPE_RESERVED) == USB_REQ_TYPE_CLASS &&
         setup->bRequest == CDC_SET_CONTROL_LINE_STATE) {
+#ifdef GPU_GUEST
+        if (s_usb.dtr != (setup->wValue & 1u)) gpu_session++;
+#endif
         s_usb.dtr = (uint8_t)(setup->wValue & 0x0001u);
         s_usb.dtr_seen = 1;
         if (s_usb.dtr) s_usb.dtr_opened = 1;
@@ -326,6 +346,9 @@ void usb_debug_init(void)
      * whose setup hook also records the host's DTR (see cdc_setup_spy). */
     s_cdc_handler = cdc_class_handler;
     s_cdc_handler.setup_handler = cdc_setup_spy;
+#ifdef GPU_GUEST
+    s_cdc_handler.event_handler = gpu_event;
+#endif
     usbd_core_init(&usb_core_dev, USB, &s_cdc_handler, &cdc_desc_handler, 0);
 
     /* The pull-up (usbd_connect) waits for vUsbDebugTask. From the first
@@ -378,6 +401,21 @@ bool stream_usb_push(uint8_t *p,uint16_t n)
 #define USB_RAW_POLL_US       50u
 #define USB_RAW_TIMEOUT_POLLS (1000000u / USB_RAW_POLL_US)
 
+#ifdef RS3_MANAGER
+/* A committed apply must reset even if the host vanishes. The manager
+ * runs without FreeRTOS, so use the same bounded polling as raw_write. */
+void usb_debug_manager_drain(void)
+{
+    for (unsigned i=0;i<2000 && usb_debug_connected();++i) {
+        if (!usb_core_dev.class_handler || !usb_core_dev.class_handler->pdata) break;
+        cdc_struct_type *cdc=usb_core_dev.class_handler->pdata;
+        if (cdc->g_tx_completed) break;
+        wdt_counter_reload();
+        usb_delay_us(USB_RAW_POLL_US);
+    }
+}
+#endif
+
 void usb_debug_raw_attach(void)
 {
 #if defined(SDR_GUEST) && defined(CDC_COMPLETION_WAKE)
@@ -390,8 +428,40 @@ void usb_debug_raw_attach(void)
     usbd_connect(&usb_core_dev);
 }
 
+#ifdef GPU_GUEST
+static void usb_rx_recover_lost_completion(void);
+
+void usb_debug_raw_counters(uint32_t *rx_lost,uint32_t *stalls,uint32_t *heals)
+{
+    *rx_lost=usb_rx_lost_completions;
+    *stalls=s_usb.tx_stalls;
+    *heals=s_usb.heals;
+}
+
+// Do not mask USB interrupts for a PLL change or a flash install while
+// the last IN packet is still waiting for completion.
+bool usb_debug_raw_drain(void)
+{
+    TickType_t start=xTaskGetTickCount();
+    while (usb_debug_connected() && usb_core_dev.class_handler &&
+           usb_core_dev.class_handler->pdata) {
+        cdc_struct_type *cdc=usb_core_dev.class_handler->pdata;
+        if (cdc->g_tx_completed) return true;
+        if (xTaskGetTickCount()-start>=pdMS_TO_TICKS(100)) {
+            usb_tx_stalled(cdc);
+            return false;
+        }
+        vTaskDelay(1);
+    }
+    return false;
+}
+#endif
 uint16_t usb_debug_raw_read(uint8_t *buf)
 {
+#ifdef GPU_GUEST
+    if (usb_debug_connected() && usb_core_dev.class_handler &&
+        usb_core_dev.class_handler->pdata) usb_rx_recover_lost_completion();
+#endif
     return usb_debug_connected() ? usb_vcp_get_rxdata(&usb_core_dev, buf) : 0;
 }
 
@@ -439,12 +509,20 @@ bool usb_debug_raw_write(const uint8_t *data, uint32_t len)
             vTaskDelay(1);
 #endif
 #else
-            if (++polls > USB_RAW_TIMEOUT_POLLS) return false;
+            if (++polls > USB_RAW_TIMEOUT_POLLS) {
+#ifdef GPU_GUEST
+                usb_tx_stalled(pcdc);
+#endif
+                return false;
+            }
             wdt_counter_reload();
             usb_delay_us(USB_RAW_POLL_US);
 #endif
         }
         if (usb_vcp_send_data(&usb_core_dev, (uint8_t *)data, chunk) != SUCCESS) return false;
+#ifdef GPU_GUEST
+        s_usb.consecutive=0;
+#endif
         data += chunk;
         len -= chunk;
     }
@@ -452,6 +530,7 @@ bool usb_debug_raw_write(const uint8_t *data, uint32_t len)
 }
 #endif
 
+#ifndef GPU_GUEST
 /* USB CDC half of the console output (also the remote protocol's writer). */
 static void cdc_send_bytes(const uint8_t *data, uint16_t len)
 {
@@ -9689,6 +9768,8 @@ volatile uint32_t dbg_shell_entered;
 volatile uint32_t dbg_shell_loops;
 volatile uint32_t dbg_shell_rtt_bytes;
 
+#endif /* !GPU_GUEST */
+
 #ifndef EMULATOR_BUILD
 /* Safety net for the receive-side hang (usb_ept_flags.h): the OUT endpoint is
  * re-armed only by usb_vcp_get_rxdata() on this task, after the ISR sets
@@ -9749,6 +9830,7 @@ static void usb_rx_recover_lost_completion(void)
 }
 #endif
 
+#ifndef GPU_GUEST
 static void vUsbDebugTask(void *pvParameters)
 {
     (void)pvParameters;
@@ -9996,3 +10078,4 @@ void usb_debug_create_task(void)
     xTaskCreate(vUsbDebugTask, "usb_dbg", 768, NULL, 2, NULL);
 #endif
 }
+#endif /* !GPU_GUEST */

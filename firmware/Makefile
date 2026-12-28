@@ -269,6 +269,13 @@ override BUILD_DIR := $(if $(filter guest-sdr,$(MAKECMDGOALS)),build-radio,build
 CFLAGS += -DRESIDENT
 ifneq ($(RS3),)
 override BUILD_DIR := build-rs3-$(RS3)
+ifeq ($(ARCADE_MANAGER),1)
+ifneq ($(RS3),manager)
+$(error ARCADE_MANAGER requires RS3=manager)
+endif
+override BUILD_DIR := build-arcade-manager
+$(BUILD_DIR)/fw_loader.o: CFLAGS += -DRS3_ARCADE
+endif
 CFLAGS += -DRS3 -DRS3_$(shell echo $(RS3) | tr a-z A-Z) -MMD -MP
 endif
 # Both resident apps use the same losslessly cropped antialiased glyphs.

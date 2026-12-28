@@ -1,0 +1,187 @@
+#include "race.h"
+#include <math.h>
+#include "phase.h"
+#include <string.h>
+
+static float clamp(float x,float low,float high) {return x<low?low:x>high?high:x;}
+static float loop(float s)
+{
+    while (s>=TRACK) s-=TRACK;
+    while (s<0) s+=TRACK;
+    return s;
+}
+
+// Heading change per metre, with smooth transitions into each bend.
+static float curvature(const race *r,float s)
+{
+    s=loop(s);
+    static const float zones[][4]={
+        {94,310,.008f,55},{352,546,-.011f,42},{680,859,.012f,48},
+        {880,1010,-.013f,45},{1100,1210,.019f,28},{1240,1390,-.009f,34}
+    };
+    static const float mesa[][4]={
+        {70,235,-.013f,40},{250,411,.014f,45},{480,594,-.019f,34},
+        {602,774,.008f,35},{825,1038,-.012f,48},{1074,1210,.017f,37},
+        {1220,1408,-.009f,60}
+    };
+    for (unsigned i=0;i<(r->course?7u:6u);i++) {
+        const float *z=r->course?mesa[i]:zones[i];
+        if (s>=z[0] && s<z[1])
+            return z[2]*clamp(fminf(s-z[0],z[1]-s)/z[3],0,1);
+    }
+    return 0;
+}
+
+static float ground(const race *r,float s)
+{
+    float a=s*(6.283185307f/TRACK);
+    if (r->course) return -5.9f*gpu_sin(a*2)+1.15f*gpu_sin(a*8);
+    return 3.8f*gpu_sin(a*3)+1.4f*gpu_sin(a*6);
+}
+
+void race_init(race *r)
+{
+    memset(r,0,sizeof *r);
+    r->position=4;
+    r->lap=1;
+    r->quality=2;
+    for (int i=0;i<4;i++) {
+        r->cars[i].s=i*5;
+        r->cars[i].x=i%2?1.6f:-1.6f;
+    }
+}
+
+static float lane(const race *r,int i)
+{
+    const car *p=&r->cars[i];
+    float wanted=clamp(-curvature(r,p->s+30)*90,-1.7f,1.7f)+(i%2?.8f:-.8f);
+    for (int k=0;!r->trial && k<4;k++) {
+        float gap=r->cars[k].s-p->s;
+        if (gap<=0 || gap>18 || fabsf(wanted-r->cars[k].x)>2.1f) continue;
+        wanted=r->cars[k].x<=0?r->cars[k].x+2.6f:r->cars[k].x-2.6f;
+    }
+    return clamp(wanted,-3.3f,3.3f);
+}
+
+unsigned race_pilot(const race *r)
+{
+    const car *p=&r->cars[0];
+    float delta=lane(r,0)-p->x-.21f*p->lateral;
+    unsigned keys=delta>.12f?RIGHT:delta<-.12f?LEFT:0;
+    float bend=fabsf(curvature(r,p->s+32));
+    return keys|(bend>.015f && p->v>33?BRAKE:GO);
+}
+
+#include "ghost.inc"
+
+void race_tick(race *r,unsigned keys,unsigned pressed)
+{
+    if (pressed&GUIDE) r->guide=!r->guide;
+    if (r->mode==READY || r->mode==FINISHED) {
+        if ((pressed&TRIAL) && r->ghosts) {
+            r->trial=!r->trial;
+            // Reset the grid without changing course or starting the race.
+            pressed=TRIAL;
+        }
+        if ((pressed&(LEFT|RIGHT|PAUSE)) || ((pressed&TRIAL) && r->ghosts)) {
+            bool change=!(pressed&(PAUSE|TRIAL));
+            unsigned track=r->course^change;
+            unsigned record=r->record,other=r->other_record;
+            ghost_bank *bank=r->ghosts;
+            bool trial=r->trial,guide=r->guide;
+            unsigned detail=r->detail;
+            race_init(r);
+            r->detail=detail;
+            r->ghosts=bank;
+            r->trial=trial;
+            r->guide=guide;
+            if (trial) begin_lap(r);
+            r->course=track;
+            r->record=change?other:record;
+            r->other_record=change?record:other;
+            if (pressed&PAUSE) {r->mode=COUNTDOWN;r->countdown=300;}
+        }
+        return;
+    }
+    if (pressed&PAUSE) {
+        if (r->mode==PAUSED) r->mode=RACING;
+        else if (r->mode==RACING) r->mode=PAUSED;
+        return;
+    }
+    if (r->mode==COUNTDOWN && !--r->countdown) r->mode=RACING;
+    if (r->mode!=RACING) return;
+    r->elapsed++;
+    if (r->impact) r->impact--;
+    if (r->lock) r->lock--;
+    if (r->skid) r->skid--;
+    car *p=r->cars;
+    if ((pressed&RESET_CAR) || p->stuck>220) {
+        p->x=p->lateral=p->v=p->stuck=0;
+        r->recoveries++;
+    }
+    float steer=(!!(keys&RIGHT)-!!(keys&LEFT));
+    r->steer+=.13f*(steer-r->steer);
+    float bend=curvature(r,p->s);
+    float side=r->steer*fminf(9.4f,1.4f+.32f*p->v)-bend*p->v*p->v*.18f;
+    float accel=keys&BRAKE?-24:keys&GO?13.5f:-1.6f;
+    bool dirt=fabsf(p->x)>4.8f;
+    p->v=clamp(p->v+.01f*(accel-.0036f*p->v*p->v-(dirt?.65f*p->v:0)),0,59);
+    p->lateral+=(dirt?.025f:.058f)*(side-p->lateral);
+    if ((keys&BRAKE && p->v>22) || (fabsf(side)>8 && p->v>40)) r->skid=8;
+    int count=r->trial?1:4;
+    for (int i=1;i<count;i++) {
+        car *a=&r->cars[i];
+        float target=48+i*1.6f-1170*fabsf(curvature(r,a->s+27));
+        a->v+=clamp(target-a->v,-.19f,.096f+i*.006f);
+        a->lateral+=.07f*(clamp(2*(lane(r,i)-a->x),-5,5)-a->lateral);
+    }
+    for (int i=0;i<count;i++) {
+        car *a=&r->cars[i];
+        a->x+=a->lateral*.01f;
+        a->s+=a->v*.01f;
+        if (fabsf(a->x)>5.85f) {
+            a->lateral=a->x>0?-4:4;
+            a->x=clamp(a->x,-5.78f,5.78f);
+            a->v*=.62f;
+            if (!i) {r->wall_hits++;r->impact=22;}
+        }
+        a->stuck=(fabsf(a->x)>5.3f && a->v<3)?a->stuck+1:0;
+        for (int j=0;j<i;j++) {
+            car *b=&r->cars[j];
+            float dx=a->x-b->x, gap=a->s-b->s;
+            if (fabsf(dx)>=1.84f || fabsf(gap)>=3.8f) continue;
+            float push=copysignf((1.85f-fabsf(dx))*.5f,dx);
+            a->x+=push;b->x-=push;
+            a->lateral=copysignf(3,push);
+            b->lateral=-a->lateral;
+            if (!j && !r->lock) {
+                r->contacts++;r->lock=45;r->impact=15;
+                if (gap>0) b->v*=.86f;
+            }
+        }
+        unsigned next=a->checkpoint+1;
+        if (a->s>=next*(TRACK/4) && a->s<next*(TRACK/4)+1)
+            a->checkpoint=next;
+    }
+    unsigned pos=1;
+    if (r->trial) record_mark(r);
+    for (int i=1;i<count;i++) pos+=r->cars[i].s>p->s;
+    if (!r->trial && pos<r->position) r->passes+=r->position-pos;
+    r->position=pos;
+    if (p->checkpoint>=4*r->lap) {
+        unsigned lap=r->elapsed-r->lap_start;
+        r->lap_start=r->elapsed;
+        if (!r->best || lap<r->best) r->best=lap;
+        if (r->trial) {
+            ghost_bank *bank=r->ghosts;
+            ghost_lap *best=&bank->best[r->course];
+            if (bank->next==MARKS && (!best->at[MARKS-1] || lap<best->at[MARKS-1]))
+                *best=bank->live;
+            begin_lap(r);
+        } else if (!r->record || lap<r->record) r->record=lap;
+        if (r->lap==LAPS) r->mode=FINISHED;
+        else r->lap++;
+    }
+}
+
+#include "track.inc"

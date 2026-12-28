@@ -24,6 +24,7 @@ FNIRSI_1014D_Firmware/
 
 # Build output
 firmware/build/
+firmware/build-arcade-manager/
 firmware/bootloader/build/
 firmware/stock_dispatcher/build/
 

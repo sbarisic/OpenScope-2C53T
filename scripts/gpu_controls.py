@@ -1,0 +1,107 @@
+"""Check clock handoff and game controls on a fresh idle Arcade launcher."""
+import argparse
+import time
+
+from gpu_bench import connect, query, status
+from gpu_games import check_console
+from gpu_update import info
+
+
+def metrics(port, command, marker):
+    heading, *values = query(port, command).split()
+    if heading != marker:
+        raise ValueError(f'wrong {command} header')
+    return {name: int(number) for name, number in (v.split('=') for v in values)}
+
+
+def test(port, delay=time.sleep):
+    # No automatic retry of any command. If the device stops replying we
+    # want the last request, screen, clock and state preserved for diagnosis.
+    check_console(port, 240)
+    previous = info(port)
+    if metrics(port, 'input', 'PAD')['held']:
+        raise RuntimeError('release all physical buttons first')
+    report = []
+    for key, path in [(4, 'island'), (2, 'race')]:
+        if query(port, f'pad {key} 200') != 'OK':
+            raise RuntimeError('launcher rejected the key')
+        delay(.35)
+        r = status(port)
+        if (not r['busy'] or r['path'] not in ((path,'islandfast') if path=='island' else (path,)) or r['hz'] != 240000000 or r['br'] != 0
+                or r['err'] or r['fault'] or r['abort'] or not r['frames']):
+            raise RuntimeError(r)
+        if path == 'island':
+            stats = metrics(port, 'island', 'ISLAND')
+            if 'builder' in stats:
+                def press(mask):
+                    if query(port, f'pad {mask} 80') != 'OK':
+                        raise RuntimeError(f'key {mask}')
+                    delay(.22)
+                    return metrics(port, 'island', 'ISLAND')
+
+                muted = metrics(port, 'audio', 'AUDIO')['muted']
+                if not muted:
+                    press(64)
+                if not metrics(port, 'audio', 'AUDIO')['muted']:
+                    raise RuntimeError('unable to mute edit cues')
+                frozen = press(128)
+                changed = press(16384)
+                if not frozen['paused'] or not changed['builder'] or frozen['t'] != changed['t']:
+                    raise RuntimeError('build camera')
+                if press(128)['paused'] or press(8)['stock'] != 1 or press(16)['stock']:
+                    raise RuntimeError('dig and replace')
+                if not muted:
+                    press(64)
+                if muted != metrics(port, 'audio', 'AUDIO')['muted']:
+                    raise RuntimeError('mute changed')
+            if query(port, 'pad 1024 350') != 'OK':
+                raise RuntimeError('forward key')
+            delay(.5)
+            later = metrics(port, 'island', 'ISLAND')
+            if later['t'] <= stats['t']:
+                raise RuntimeError('island stopped')
+        else:
+            stats = metrics(port, 'race', 'RACE')
+            if 'detail' in stats:
+                for i in range(1,4):
+                    if query(port, 'pad 16 80') != 'OK':
+                        raise RuntimeError('detail toggle')
+                    delay(.18)
+                    check = metrics(port, 'race', 'RACE')
+                    if check['mode'] or check['detail'] != (stats['detail']+i)%3:
+                        raise RuntimeError('detail did not cycle at the grid')
+            if query(port, 'pad 8192 100') != 'OK':
+                raise RuntimeError('course selection')
+            delay(.2)
+            later = metrics(port, 'race', 'RACE')
+            if later['mode'] or later['course'] != 1-stats['course']:
+                raise RuntimeError('course selection did not take effect')
+            if 'trial' in later:
+                for selected in (1, 0):
+                    if query(port, 'pad 32 80') != 'OK':
+                        raise RuntimeError('trial toggle')
+                    delay(.18)
+                    check = metrics(port, 'race', 'RACE')
+                    if check['mode'] or check['trial'] != selected or check['course'] != later['course']:
+                        raise RuntimeError('trial selection changed course or started the race')
+        inputs = metrics(port, 'input', 'PAD')
+        if inputs['held'] or inputs['remote'] or inputs['losses']:
+            raise RuntimeError(inputs)
+        if query(port, 'stop') != 'OK':
+            raise RuntimeError('stop')
+        delay(.25)
+        check_console(port, 240)
+        if info(port) != previous:
+            raise RuntimeError('image identity changed')
+        report.append((path, later))
+    return report
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('serial')
+    args = parser.parse_args()
+    with connect(args.serial, 5) as device:
+        time.sleep(.25)
+        device.reset_input_buffer()
+        print(test(device))

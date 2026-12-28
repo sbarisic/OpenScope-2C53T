@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="510" viewBox="0 0 920 510">
+<rect width="920" height="510" fill="#101a30" rx="14"/>
+<g font-family="Segoe UI,DejaVu Sans,sans-serif" fill="#f3f6fe">
+<text x="30" y="41" font-size="23" font-weight="bold">2C53T   /   Frame time on the handheld</text>
+<text x="30" y="68" font-size="14" fill="#c6d3ea">SPI clock shown in MHz. Shorter is faster. Each row pools the recorded frames for one configuration.</text>
+<path d="M37 99h44" stroke="#52dbcb" stroke-width="8"/>
+<text x="91" y="104" font-size="15">Median</text>
+<circle cx="200" cy="99" r="5" fill="#ffb951"/>
+<text x="214" y="104" font-size="15">99th percentile</text>
+<text x="878" y="104" font-size="15" text-anchor="end">FPS</text>
+<path d="M222.0 132v307" stroke="#7588a5" stroke-dasharray="3 5"/>
+<text x="222.0" y="459" text-anchor="middle" fill="#7588a5" font-size="13">0</text>
+<path d="M412.0 132v307" stroke="#7588a5" stroke-dasharray="3 5"/>
+<text x="412.0" y="459" text-anchor="middle" fill="#7588a5" font-size="13">20 ms</text>
+<path d="M538.6666666666667 132v307" stroke="#c5d5fc" stroke-dasharray="3 5"/>
+<text x="538.6666666666667" y="459" text-anchor="middle" fill="#c5d5fc" font-size="13">30 FPS</text>
+<path d="M697.0 132v307" stroke="#c5d5fc" stroke-dasharray="3 5"/>
+<text x="697.0" y="459" text-anchor="middle" fill="#c5d5fc" font-size="13">20 FPS</text>
+<path d="M792.0 132v307" stroke="#7588a5" stroke-dasharray="3 5"/>
+<text x="792.0" y="459" text-anchor="middle" fill="#7588a5" font-size="13">60 ms</text>
+<text x="30" y="150" font-size="15">Direct 60</text>
+<path d="M222 145h194.7" stroke="#52dbcb" stroke-width="9"/>
+<path d="M416.7 145H432.5" stroke="#ffb951" stroke-width="2"/>
+<circle cx="432.5" cy="145" r="5" fill="#ffb951"/>
+<text x="878" y="150" text-anchor="end" font-size="16">48.52</text>
+<text x="30" y="184" font-size="15">Buffered 60</text>
+<path d="M222 179h199.9" stroke="#52dbcb" stroke-width="9"/>
+<path d="M421.9 179H437.7" stroke="#ffb951" stroke-width="2"/>
+<circle cx="437.7" cy="179" r="5" fill="#ffb951"/>
+<text x="878" y="184" text-anchor="end" font-size="16">47.22</text>
+<text x="30" y="218" font-size="15">Direct 48</text>
+<path d="M222 213h243.4" stroke="#52dbcb" stroke-width="9"/>
+<path d="M465.4 213H488.1" stroke="#ffb951" stroke-width="2"/>
+<circle cx="488.1" cy="213" r="5" fill="#ffb951"/>
+<text x="878" y="218" text-anchor="end" font-size="16">38.73</text>
+<text x="30" y="252" font-size="15">Night Run 60</text>
+<path d="M222 247h209.8" stroke="#52dbcb" stroke-width="9"/>
+<path d="M431.8 247H448.0" stroke="#ffb951" stroke-width="2"/>
+<circle cx="448.0" cy="247" r="5" fill="#ffb951"/>
+<text x="878" y="252" text-anchor="end" font-size="16">44.99</text>
+<text x="30" y="286" font-size="15">Night Run 48</text>
+<path d="M222 281h262.8" stroke="#52dbcb" stroke-width="9"/>
+<path d="M484.8 281H486.9" stroke="#ffb951" stroke-width="2"/>
+<circle cx="486.9" cy="281" r="5" fill="#ffb951"/>
+<text x="878" y="286" text-anchor="end" font-size="16">36.15</text>
+<text x="30" y="320" font-size="15">Beacon Isle 60</text>
+<path d="M222 315h208.2" stroke="#52dbcb" stroke-width="9"/>
+<path d="M430.2 315H462.6" stroke="#ffb951" stroke-width="2"/>
+<circle cx="462.6" cy="315" r="5" fill="#ffb951"/>
+<text x="878" y="320" text-anchor="end" font-size="16">45.03</text>
+<text x="30" y="354" font-size="15">Beacon Isle 48</text>
+<path d="M222 349h259.9" stroke="#52dbcb" stroke-width="9"/>
+<path d="M481.9 349H523.1" stroke="#ffb951" stroke-width="2"/>
+<circle cx="523.1" cy="349" r="5" fill="#ffb951"/>
+<text x="878" y="354" text-anchor="end" font-size="16">36.01</text>
+<text x="30" y="388" font-size="15">Beacon Isle 30</text>
+<path d="M222 383h403.5" stroke="#52dbcb" stroke-width="9"/>
+<path d="M625.5 383H638.3" stroke="#ffb951" stroke-width="2"/>
+<circle cx="638.3" cy="383" r="5" fill="#ffb951"/>
+<text x="878" y="388" text-anchor="end" font-size="16">23.44</text>
+<text x="30" y="422" font-size="15">Before overlap 30</text>
+<path d="M222 417h485.7" stroke="#52dbcb" stroke-width="9"/>
+<path d="M707.7 417H757.5" stroke="#ffb951" stroke-width="2"/>
+<circle cx="757.5" cy="417" r="5" fill="#ffb951"/>
+<text x="878" y="422" text-anchor="end" font-size="16">19.58</text>
+<text x="30" y="490" font-size="13" fill="#c6d3ea">Initial hardware build series. Frame completion includes USB overhead. Panel scanout and the newer shading core are excluded.</text></g></svg>

@@ -1,3 +1,27 @@
+# FNIRSI 2C53T Arcade
+
+Turn the 2C53T into a handheld arcade. The AT32 runs the games, a custom Gowin FPGA design draws the scene one row at a time, and DMA streams the result to the 320 × 240 display.
+
+| Night Run and Red Mesa | Beacon Isle |
+| --- | --- |
+| ![A racing coupe inside the illuminated tunnel in Night Run](docs/gpu/tunnel.png) | ![A gold beacon catches the sunlight on the first island](docs/gpu/island.png) |
+| Race three opponents over three laps, or chase your best lap in Time Trial. | Explore a voxel island, dig and place blocks, and find five gold beacons. |
+
+These images came from the handheld FPGA. All four race cars use a projected 3D mesh, with trackside towers, sandstone formations and checkpoint gantries. The racer uses lossless indexed transfers on eligible rows. Both games default to 60 MHz SPI at a 240 MHz core clock. The star marks the above-spec SPI speed. Press PRM in the launcher to select 30 or 48 MHz. See [frames captured on the 2C53T](docs/gpu/README.md), [measured frame times](docs/gpu/benchmark.md) and [three-lap results](docs/gpu/benchmark.md#full-races-and-scene-tests). USB key tests passed on the handheld. Physical button combinations still need a hands-on check.
+
+## Try it on Windows
+
+Run `scripts\gpu_preview.cmd` from the repository root with Visual Studio 2022 and the C++ desktop tools installed. Press **1** to race, **2** to explore or **3** to view the GPU demo. **P** toggles the pilot and **M** enables sound. The preview runs without a scope.
+
+## Run it on the handheld
+
+**The `gamedev` firmware replaces the running instrument.** The [Arcade USB updater](docs/gpu/arcade-updater.md) supports 436 KiB game packages and automatic rollback after the first successful install. USB installation and automatic rollback passed on the handheld. The older standalone GPU1 build remains available. Read the [build, backup and recovery guide](docs/gpu/README.md) before installation. The [GPU command reference](docs/gpu/protocol.md) explains how to submit geometry and textures, capture frames and measure performance.
+
+This branch builds on [OpenScope](https://github.com/DavidClawson/OpenScope-2C53T) and shares its [GPLv3 license](LICENSE). For scope, meter, SDR and CAN firmware, use the [continuous-streaming branch](https://github.com/sbarisic/OpenScope-2C53T/tree/continuous-streaming).
+
+<details>
+<summary>Instrument documentation inherited from continuous-streaming</summary>
+
 # OpenScope for the FNIRSI 2C53T
 
 **Capture both scope channels, log meter readings, stream CH1 or listen to broadcast FM on a PC.** This is the experimental `continuous-streaming` branch of [David Clawson’s OpenScope](https://github.com/DavidClawson/OpenScope-2C53T). The firmware runs on the original hardware with the case closed.
@@ -233,3 +257,5 @@ This fork builds on [David Clawson’s OpenScope](https://github.com/DavidClawso
 ## License
 
 [GNU General Public License v3](LICENSE)
+
+</details>

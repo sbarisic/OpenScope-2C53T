@@ -2,13 +2,13 @@
 /* Two journal sectors per cache. The older committed set is not edited.
  * Each state change consumes a new, independently committed record. */
 enum { EMPTY_SET, STAGED_SET, INSTALLING, TRIAL_SET, RESTORING, REJECTED_SET, GOOD_SET, PREPARING };
-enum { PROVISION=255, ENTRIES=32, PAYLOAD=8192 };
+enum { PROVISION=(1u<<RS_COUNT)-1, ENTRIES=32, PAYLOAD=8192 };
 typedef struct {
     uint32_t magic,generation,slot,role,phase,seq,tx,reason;
     uint32_t digest[8],attempt,trials,pad[12],crc,commit;
 } journal;
 _Static_assert(sizeof(journal)==128,"journal");
-static bool update_role(unsigned i) {return i && i<=255;}
+static bool update_role(unsigned i) {return i && i<=PROVISION;}
 static uint32_t cache_addr(unsigned slot,unsigned id)
 {
     static const unsigned offsets[]=RS_CACHES;
@@ -18,7 +18,7 @@ static bool entry_valid(const journal *e,unsigned slot)
 {
     return e->magic==RS_MAGIC && e->commit==RS_COMMIT && e->generation &&
         e->slot==slot && e->seq && e->seq<=ENTRIES && e->tx &&
-        (update_role(e->role)||e->role==PROVISION) &&
+        update_role(e->role) &&
         e->phase>=STAGED_SET && e->phase<=PREPARING &&
         e->crc==~fwl_crc32_update(~0u,(const void*)e,120);
 }
@@ -65,7 +65,7 @@ static bool record_phase(journal *e,unsigned phase)
 }
 static bool cached(unsigned slot,unsigned id,rs_header *h,uint32_t *digest)
 {
-    if(slot>1 || id>=8) return false;
+    if(slot>1 || id>=RS_COUNT) return false;
     unsigned src=cache_addr(slot,id),skip=header_at(id);
     if(fwl_w25q_read(src+skip,(void*)h,sizeof *h) || !header_ok(id,h)) return false;
     uint32_t whole=~0u,payload=~0u;
@@ -73,8 +73,10 @@ static bool cached(unsigned slot,unsigned id,rs_header *h,uint32_t *digest)
         unsigned n=h->size-j;
         if(n>512) n=512;
         if(fwl_w25q_read(src+j,fwl_buf,n)) return false;
+#ifndef RS3_ARCADE
         if(!j && id==RS_LIBRARY && !directory_ok((const void*)(fwl_buf+128),h)) return false;
         if(j==512 && id==RS_LIBRARY && !fonts_ok(fwl_buf,h)) return false;
+#endif
         if(!j && skip && !vector_ok((const void*)fwl_buf,h)) return false;
         whole=fwl_crc32_update(whole,fwl_buf,n);
         unsigned omit=j==skip?128:0;
@@ -82,12 +84,17 @@ static bool cached(unsigned slot,unsigned id,rs_header *h,uint32_t *digest)
         rs_feed();
     }
     *digest=~whole;
-    return h->crc==~payload && (!h->codec || wire_ok(src+128,h));
+    if(h->crc!=~payload) return false;
+#ifdef RS3_ARCADE
+    return !h->codec;
+#else
+    return !h->codec || wire_ok(src+128,h);
+#endif
 }
 static bool cache_intact(const journal *e)
 {
     if(!entry_valid(e,e->slot)) return false;
-    for(unsigned i=0;i<8;i++) {
+    for(unsigned i=0;i<RS_COUNT;i++) {
         uint32_t crc;
         rs_header h;
         if(!cached(e->slot,i,&h,&crc)||crc!=e->digest[i]) return false;
@@ -108,7 +115,7 @@ static bool matches(const journal *e,unsigned id)
 }
 static bool peers(const journal *e,unsigned except)
 {
-    for(unsigned i=0;i<8;i++) {
+    for(unsigned i=0;i<RS_COUNT;i++) {
         rs_feed();
         if(!(except & (1u<<i)) && !matches(e,i)) return false;
     }

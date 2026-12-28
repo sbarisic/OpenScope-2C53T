@@ -148,9 +148,28 @@ static const int8_t wave[32] = {
 };
 static uint32_t phase, total, gain, last_cycle;
 static int32_t step, slide;
+#ifdef GPU_GUEST
+#include "../gpu/engine.h"
+void arcade_pwm_start(void)
+{
+    if (!s_ready) buzzer_pwm_init();
+    TMR11_DIV=7;
+    TMR11_PR=255;
+    TMR11_C1DT=128;
+    TMR11_SWEVT=1;
+    TMR6->cval=0;
+    TMR6->ists=0;
+    TMR6->iden=1;
+    TMR6->ctrl1=1;
+}
+#endif
 void TMR6_GLOBAL_IRQHandler(void)
 {
     TMR6->ists = 0;
+#ifdef GPU_GUEST
+    TMR11_C1DT=engine_sample();
+    return;
+#endif
 #ifdef SDR_GUEST
     extern uint8_t radio_pcm(void);
 #ifdef RS3

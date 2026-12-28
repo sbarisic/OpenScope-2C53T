@@ -64,6 +64,14 @@ bool usb_debug_connected(void);
  *   read    - bytes received, 0 if none; buf holds at least 64
  *   write   - false if the host closed the port or took nothing for 1 s
  */
+#ifdef GPU_GUEST
+bool usb_debug_raw_drain(void);
+uint32_t usb_debug_raw_session(void);
+void usb_debug_raw_counters(uint32_t *rx_lost,uint32_t *stalls,uint32_t *heals);
+#endif
+#ifdef RS3_MANAGER
+void usb_debug_manager_drain(void);
+#endif
 void usb_debug_raw_attach(void);
 uint16_t usb_debug_raw_read(uint8_t *buf);
 bool usb_debug_raw_write(const uint8_t *data, uint32_t len);

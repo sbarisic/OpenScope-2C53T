@@ -105,7 +105,11 @@ void fw_loader_attach_scratch(uint8_t *buf, uint32_t len)
 
 static uint32_t fwl_slot_base(uint8_t slot)
 {
+#ifdef RS3_ARCADE
+    return ARC_SLOT(slot);
+#else
     return slot ? FWL_SLOT_B : FWL_SLOT_A;
+#endif
 }
 
 /* ── CRC-32 (zlib), explicit chaining ───────────────────────────────── */

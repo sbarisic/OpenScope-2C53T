@@ -15,6 +15,7 @@ static const uint8_t *rs_internal(unsigned id) {return (const void*)(uintptr_t)b
 #ifndef RS3_TEST
 static void rs_feed(void) {wdt_counter_reload();}
 #endif
+#ifndef RS3_ARCADE
 static uint32_t scratch3[17000];
 static uint8_t packed3[52*1024];
 static bool wire_ok(unsigned addr,const rs_header *h)
@@ -29,7 +30,9 @@ static bool wire_ok(unsigned addr,const rs_header *h)
     p=rs_unpack(scratch3,packed3+h->first,h->second,RS_WIRE-65536);
     return p && ~fwl_crc32_update(crc,p,RS_WIRE-65536)==h->wire_crc;
 }
+#endif
 #include "rs3_store.h"
+#ifndef RS3_ARCADE
 static unsigned legacy_slot;
 static bool legacy_good(void)
 {
@@ -76,6 +79,30 @@ static bool legacy_good(void)
     }
     return true;
 }
+#else
+/* Initial provisioning writes the first half of B. The trusted PC checks
+ * the live CRCs against its backups before arming. No writes on boot.
+ * Once the first GOOD is published, the ordinary RS3 peer checks take over. */
+enum { legacy_slot=1 };
+static bool arcade_armed;
+static bool legacy_good(void) {return arcade_armed;}
+static bool arcade_inventory(uint32_t *out)
+{
+    static const unsigned start[]={FWL_SLOT_A,FWL_SLOT_B,FWL_SLOT_B+2*ARC_SPAN};
+    for(unsigned i=0;i<3;i++) {
+        unsigned end=i?FWL_SLOT_B+FWL_SLOT_SPAN:FWL_SLOT_B;
+        uint32_t crc=~0u;
+        for(unsigned addr=start[i];addr<end;addr+=512) {
+            if(fwl_w25q_read(addr,fwl_buf,512)) return false;
+            crc=fwl_crc32_update(crc,fwl_buf,512);
+            rs_feed();
+        }
+        out[i]=~crc;
+    }
+    out[3]=~fwl_crc32_update(~0u,(const void*)0x08080000,0x80000);
+    return true;
+}
+#endif
 #ifndef RS3_TEST
 void rs_reset(unsigned request)
 {
@@ -113,7 +140,7 @@ static void program(const journal *e,unsigned id)
 {
     uint32_t crc;
     rs_header h;
-    if(id>=8 || e->slot>1 || !cached(e->slot,id,&h,&crc) ||
+    if(id>=RS_COUNT || e->slot>1 || !cached(e->slot,id,&h,&crc) ||
        crc!=e->digest[id]) return;
     rs_base=bases[id]; rs_limit=rs_base+capacities[id];
     rs_marker=header_at(id)+124;
@@ -127,6 +154,8 @@ static void send_line(const char *s)
     __set_BASEPRI(0);
     usb_debug_raw_write((const void*)s,strlen(s));
 }
+#endif
+#if !defined(RS3_TEST) || defined(RS3_ARCADE)
 static int nibble(uint8_t c)
 {
     if(c>='0' && c<='9') return c-'0';
@@ -143,14 +172,36 @@ static void packet(uint32_t *p,unsigned n)
     unsigned op=p[0]-0x3300,tx=p[1],role=p[2],arg=p[3];
     unsigned bytes=n-20;
     if(op==0 && !bytes) {
-        snprintf(line,sizeof line,"RS3 2C53T %lu %lu %lu %lu %lu %lu %lu\r\n",
+#ifdef RS3_ARCADE
+#define MANAGER_ID "ARC3"
+#else
+#define MANAGER_ID "RS3"
+#endif
+        snprintf(line,sizeof line,MANAGER_ID " 2C53T %lu %lu %lu %lu %lu %lu %lu\r\n",
             (unsigned long)latest,(unsigned long)current.generation,(unsigned long)candidate.phase,
             (unsigned long)candidate.role,(unsigned long)candidate.reason,(unsigned long)candidate.tx,
             (unsigned long)candidate.attempt);
         send_line(line); return;
     }
-    if(op==1 && role<8 && !bytes) {
-        const rs_header *h=(const void*)(bases[role]+header_at(role));
+#ifdef RS3_ARCADE
+    if((op==8 || op==9) && !receiving && !current.generation && !tx && !role && !arg) {
+        uint32_t ids[4];
+        arcade_armed=false;
+        if(!arcade_inventory(ids)) goto invalid;
+        if(op==8 && !bytes) {
+            snprintf(line,sizeof line,"BACKUP %08lx %08lx %08lx %08lx\r\n",
+                (unsigned long)ids[0],(unsigned long)ids[1],(unsigned long)ids[2],(unsigned long)ids[3]);
+            send_line(line);return;
+        }
+        if(op==9 && bytes==sizeof ids && !memcmp(ids,p+4,sizeof ids)) {
+            arcade_armed=true;
+            send_line("OK\r\n");return;
+        }
+        goto invalid;
+    }
+#endif
+    if(op==1 && role<RS_COUNT && !bytes) {
+        const rs_header *h=(const void*)(uintptr_t)(bases[role]+header_at(role));
         bool valid=rs_valid(role);
         snprintf(line,sizeof line,"ITEM %u %lu %lu %08lX %u %.24s\r\n",role,(unsigned long)capacities[role],
             (unsigned long)(valid?h->size:0),(unsigned long)(valid?h->crc:0),
@@ -169,11 +220,16 @@ static void packet(uint32_t *p,unsigned n)
     if(op==4 && !bytes && verify(tx)) {send_line("OK\r\n");return;}
     if(op==5 && !bytes && apply(tx,arg,role)) {
         send_line("APPLY\r\n");
+#if defined(RS3_ARCADE) && !defined(RS3_TEST)
+        usb_debug_manager_drain();
+#endif
         rs_reset(RS_NORMAL);
     }
 invalid:
     send_line("ERR\r\n");
 }
+#endif
+#ifndef RS3_TEST
 static void maintenance(void)
 {
     uint32_t packet_words[264];
@@ -213,7 +269,7 @@ static void recover_set(void)
         if(!record_phase(j,RESTORING)) maintenance();
     }
     if(j->phase==INSTALLING) {
-        for(unsigned id=0;id<8;id++) if(!matches(j,id)) {
+        for(unsigned id=0;id<RS_COUNT;id++) if(!matches(j,id)) {
             if(!(j->role&(1u<<id)) || (j->attempt&(1u<<id))) {
                 j->reason=1;
                 if(!record_phase(j,RESTORING)) maintenance();
@@ -235,7 +291,7 @@ static void recover_set(void)
     }
     if(j->phase==RESTORING) {
         if(!current.generation || !cache_intact(&current)) maintenance();
-        for(unsigned id=0;id<8;id++) if(!matches(&current,id)) {
+        for(unsigned id=0;id<RS_COUNT;id++) if(!matches(&current,id)) {
             unsigned flag=1u<<(id+8);
             if(!(j->role&(1u<<id)) || (j->attempt&flag)) maintenance();
             j->attempt|=flag;
@@ -296,7 +352,11 @@ void rs3_start(unsigned cause,power_boot_t power)
     RS3_STATE->request=boot;
     RS3_STATE->origin=DWT->CYCCNT ^ (RS3_STATE->origin*1664525u+1013904223u);
     if(!RS3_STATE->origin) RS3_STATE->origin=1;
+#ifdef RS3_ARCADE
+    unsigned app=RS_SCOPE;
+#else
     unsigned app=boot==RS_CAN?RS_CAN_APP:(boot==RS_RADIO_BOOT||boot==RS_TRIAL)?RS_RADIO:RS_SCOPE;
+#endif
     const uint32_t *v=(const void*)bases[app];
     rs_feed();
     __disable_irq();

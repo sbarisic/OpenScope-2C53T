@@ -1,0 +1,38 @@
+#include "race.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(int argc,char **argv)
+{
+    static scene s;
+    static race r;
+    static packet p;
+    static uint16_t rgb[320],atlas[TEX_WORDS];
+    unsigned dropped=0,peak=0;
+    race_init(&r);
+    if (argc>2) r.course=1;
+    int target=argc>1?atoi(argv[1]):-1;
+    for (int tick=0;tick<20000;tick++) {
+        if (tick) race_tick(&r,race_pilot(&r),tick==1?PAUSE:0);
+        if (target>=0 && tick!=target) continue;
+        if (target<0 && tick%40 && r.mode!=FINISHED) continue;
+        race_scene(&s,&r,tick);
+        for (int y=0;y<240;y++) {
+            encode_line(&s,&p,y);
+            if (s.skipped && !dropped) fprintf(stderr,"drop tick=%d y=%d n=%d\n",tick,y,p.used);
+            dropped+=s.skipped;
+            s.skipped=0;
+            if (target>=0) {
+                assert(reference(&p,rgb,atlas));
+                fwrite(rgb,2,320,stdout);
+            }
+        }
+        if (s.peak>peak) peak=s.peak;
+        if (target>=0) return 0;
+        if (r.mode==FINISHED) break;
+    }
+    printf("elapsed %u pos %u lap %u checkpoint %u walls %u passes %u contacts %u peak %u skipped %u\n",r.elapsed,r.position,r.lap,r.cars[0].checkpoint,r.wall_hits,r.passes,r.contacts,peak,dropped);
+    assert(r.mode==FINISHED && r.lap==3 && r.cars[0].checkpoint==12);
+    return dropped>0;
+}

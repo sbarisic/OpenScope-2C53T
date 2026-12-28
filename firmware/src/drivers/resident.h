@@ -1,5 +1,7 @@
 #pragma once
-#ifdef RS3
+#if defined(RS3_ARCADE)
+#include "rs3_arcade.h"
+#elif defined(RS3)
 #include "rs3_map.h"
 #else
 #include "resident_map.h"
@@ -9,7 +11,7 @@
 typedef struct {
     uint32_t magic,board,layout,id,abi,base,size,codec;
     char build[24];
-#ifdef RS3
+#if defined(RS3) || defined(RS3_ARCADE)
     uint32_t raw,wire_crc,first,second,api,features,need,iface;
     uint8_t reserved[28];
 #else

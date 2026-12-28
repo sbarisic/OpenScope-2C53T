@@ -1,0 +1,106 @@
+# GPU scanline protocol
+
+The [MCU encoder](../../firmware/src/gpu/raster.c), [SPI interface](../../fpga/rtl/gpu_test.v) and [span engine](../../fpga/rtl/gpu_span.v) ship together. The game loop owns simulation and the camera. The MCU clips and projects geometry, bins visible triangles by row and encodes spans. The FPGA interpolates color, depth and texture coordinates, then tests depth and cutout, blends and writes the next row while sending back the previous row.
+
+```text
+MCU                       SPI3 full duplex               FPGA
+scene -> row encoder -> command A or B ---------------> span processor
+                             |                              |
+                     CPU fills other packet             RGB + Z
+                             |                              |
+LCD <- XMC <- DMA1 CH1 <-----+---- previous RGB565 row <----+
+```
+
+## Submitting a frame
+
+See [raster.h](../../firmware/src/gpu/raster.h) for public types. Allocate one scene in static storage. It includes a union for either 1,100 triangles or the voxel renderer's second 160 by 120 field. Use one renderer at a time.
+
+1. Call `scene_begin` with a clear color. Set a half-open viewport before submitting geometry and leave it fixed through presentation. The default covers the panel. Assign `sky[y]` to override a row's background.
+2. Submit `face` for view-space positions, `triangle` for projected vertices or `rect` for a quad. Positive Z faces forward, the near plane is 1, and larger projected reciprocal depth wins. The origin is at the top left. Coverage uses pixel centers. Equal depth replaces the stored pixel. Solid rectangles take one queue entry. The `face` path uses depth slopes automatically. For a projected triangle, set `GPU_DEPTH_SLOPE` to interpolate integer depth from the two covered endpoints. The default projected path approximates depth in constant segments.
+3. For Gouraud shading, use `illuminate` for per-vertex diffuse light and fog, then pass projected points and colors to `lit_triangle`. For indexed textures, bind one 32 by 32 tile with `texture`, then use `mesh_face`. Submit indices 0 to 15 and 16 RGB565 colors. Coordinates wrap every 32 texels. The MCU starts with up to 48 samples per span and halves the interval until its estimated perspective error is at most 40/256 of a texel before rounding. It evaluates perspective at the first and last covered sample and interpolates affinely in between. The texture and Gouraud modes are separate.
+4. Use `GPU_BLEND | GPU_NO_WRITE` for 50% transparency. The MCU sorts up to 32 active transparent triangles by mean reciprocal depth after the opaque pass. Intersecting surfaces can still require splitting. `GPU_MASK` rejects palette index zero or clear mask bits. Use `layer` for optional background and foreground spans, including `bar` and `caption`. The built-in 4 by 5 HUD glyphs reserve mask row 63 while drawing text.
+5. The [presenter](../../firmware/src/gpu/present.inc) submits any atlas uploads first. It calls `encode_line` in increasing row order and exchanges the packets. It checks ACK, error bits and tag before accepting each row. When comparing, it interprets that row's original packet before the CPU reuses its buffer. Compare mode stops on the first mismatched pixel.
+6. Start a new scene for the next frame. Queue overflow increments `skipped`. The hardware runner treats this as an error. It returns to the launcher and selects the 30 MHz profile after an error.
+
+## Wire format
+
+SPI mode 3, 16 bits, most significant bit first. Hold CS low for four header words followed by 320 payload words. CS high resets the transfer framing. The first result after configuration has no valid predecessor. Issue only one transaction at a time. The first rising edge consumes the prior acknowledgment, even if the new header is interrupted. A payload must end on exactly the last bit of word 320. An extra clock invalidates that acknowledgment. After an interrupted frame, resubmit the texture state and render from the first row.
+
+| Word | MOSI | MISO |
+| --- | --- | --- |
+| 0 | `4704` | Ignore |
+| 1 | Three frame bits in 10:8 and row in 7:0 | `4751` |
+| 2 | Reserved, send zero | Error bits 15:12, complete bit 11 and previous 11-bit tag |
+| 3 | CRC-16/XMODEM of the 640 payload bytes | `9800` OR current tag |
+| 4 to 323 | Eighty four-word tuples | Previous row, RGB565 |
+
+Error bits from high to low indicate CRC mismatch, unfinished pipeline or occupied drain slot, invalid command or bounds, and overlapping spans. A short or overlong payload invalidates the completion flag. Reject the frame on any error. The CRC protects incoming commands. Only the comparison path checks every returned pixel. The test-pattern generator retains its own `4701` format.
+
+Upload the indexed tile in four packets tagged 250 through 253, each with 68 updates. Discard the returned data during setup and row zero. Send rows 0 through 239, then an empty packet tagged 240 to retrieve row 239. With full RGB565 returns and no tile upload this costs 156,168 bytes per direction per frame. A full-size return with a texture upload uses 158,760. The [indexed racing path](#indexed-racing-returns) subtracts 320 bytes for each shortened transfer. At 48 MHz the corresponding wire ceilings are 38.42 and 37.79 frames/s before header gaps or computation.
+
+| Tuple opcode | Word 1 | Word 2 | Word 3 |
+| --- | --- | --- | --- |
+| `0000` | Zero | Zero | Zero |
+| `1000` | Texel word 0 to 255 | Four 4-bit indices, first in low nibble | Zero |
+| `2000` | Mask row 0 to 63 | Sixteen bits, first in low bit | Zero |
+| `3000` | Palette slot 0 to 15 | RGB565 | Zero |
+| `4000` | U origin | U step | V origin |
+| `5000` | R step | G step | B step |
+| `6000` | V step | Depth step | Zero |
+| Bit 15 set | End, mask row and shade flag | Initial depth | RGB565 |
+
+A span starts at the inclusive nine-bit X in word 0. Bits 14 to 9 enable blend, suppress depth writes, halve the color on zero mask bits, discard transparent texels, use the indexed tile and apply a depth slope. Word 1 holds the inclusive end at 8:0, mask row at 14:9 and Gouraud enable at 15. Depth zero clears. Color increments use wrapping fixed point with 11, 10 and 11 fractional bits. U and V use 8.8 fixed point. State is latched at span issue. Coordinate and slope registers reset at each header.
+
+Each tuple gives the span engine 64 clocks. The scheduler accounts for the two pipeline stages and reserves the final tuple for drain. State writes can use idle cycles while the current span runs. Color and depth use synchronous RAM. A second copy of the active color row gives the blender a read port while the first memory shifts out the completed row.
+
+## Row reuse
+
+The `islandfast` path uses the same wire format. It numbers packets in submission order so a skipped row cannot cause two consecutive operations to use the same FPGA bank. Where two terrain rows match and neither has an overlay, it submits one row and duplicates the result in SRAM. Alternating DMA buffers hold up to 640 pixels each. The MCU waits for the previous LCD transfer before starting the next one and drains the last transfer before returning. The launcher uses this path. The `island` benchmark still sends every row.
+
+The experimental `race192` and `race120` trials use the same DMA pipeline. During racing they send four scene rows per five or one per two, respectively. All 320 columns are already available, so there is no horizontal downsampling. The upper and lower instrumentation, start, pause and results stay at full resolution. The paths send 204 or 147 packets per racing frame, including the final drain, compared with 241 for native. A skipped row can contain the leading edge of a triangle. The active list still consumes its starts in order. Only the scenery is approximated.
+
+## Diagnostics
+
+Use a single USB client. The parser accepts at most 63 printable characters and a line ending. A split line with a gap longer than one second is rejected. For all race paths, presets 0 through 7 select Night Run. Add 8 for Red Mesa. The last preset on each course shows results. The development console is for trusted hosts. Commands end with a newline. A `?` response starting with `GPU1` advertises the available paths. `gpu_bench.py` records full frame timings in JSON Lines.
+
+| Request | Result |
+| --- | --- |
+| `status`, `clock` | Counters, supply estimate, clock and tick information |
+| `profile` | Payload words, row peak, primitive count, scene setup, encoding and overlapped column times in microseconds, packet count and quality transitions |
+| `times OFFSET` | After stopping, up to 24 durations in core cycles. Offset zero is the oldest of the last 4,096 frames. |
+| `race`, `island` | Game progress and session counters. For the race, `trial` selects solo mode and `ghost` is the course record in 10 ms ticks, or zero when absent. The island reports pause and build camera state as `paused` and `builder`. |
+| `pilot 0`, `pilot 1` | Run one silent three-lap race on Night Run or Red Mesa. Requires idle controls and at least 3.50 V. The test stops at results or times out after 96 seconds. |
+| `input` | Local and injected masks, input frames, largest observed press-to-transfer interval and scan losses |
+| `usb` | Recovered OUT completions, stalled IN transfers and forced re-enumerations |
+| `audio` | Mixer state, consumed samples, underruns and clipping |
+| `pad MASK MS` | Temporary key state, maximum 3,000 ms. Bit positions match the button IDs in ui.h. POWER is excluded. Zero releases the keys. |
+| `stop` | Exit an active run |
+| `pll 192`, `pll 240` | Select an idle clock profile. The SPI divider is applied separately. |
+| `fw info` | Running size, CRC32 and staging limit at the 240 MHz launcher |
+
+Scene setup, encoding and column rendering overlap DMA to different degrees. Their sum is not the frame interval. An input interval ends at transfer completion and excludes panel scanout. Profile counters describe one bounded run. Long interactive sessions can wrap counters. The quality controller steps down after 250 ms of frames over 33.333 ms and restores a step after 3.5 s under 29.5 ms. It keeps the HUD and SPI frame size fixed, reducing distant scenery, shading or voxel columns. The lowest voxel setting casts 80 columns.
+
+## Indexed racing returns
+
+The default FPGA and MCU builds include indexed returns. The `idx` capability in the USB banner indicates automatic format selection. Racing, including comparisons and reduced row modes, uses indexed transfers where possible. Beacon Isle and the cube default to RGB565. The long USB `pilot` benchmark always uses RGB565 to keep the race within its 4,096 timing slots.
+
+From the idle launcher, `index 1` requests indexing for USB trials and `index 0` forces RGB565. Use `index 2` to restore automatic selection. Handheld launches always select by game. The `index` query reports enable state, shortened packets, tagged returns and expansion cycles for the most recent run. See the [measurements](benchmark.md#lossless-8-bit-return-experiment).
+
+* Header word 2 bit 15 requests tagged storage for the **new** row. Each visible pixel uses the command tuple number in bits 6:0 and the half-bright texture flag in bit 7. The MCU knows both colors. Keep RGB565 for gradients, blending and indexed texture sampling.
+* The opcode selects how to return the **previous** row. Use `4704` for RGB565, `4705` for 160 words of indices (first pixel in the high byte), or `4706` for the same indices followed by 160 ignored words when the new commands need extra room. Each transfer also includes its four header words. The MCU checks both command length and FPGA drain time before shortening. The short CRC covers only the transmitted payload.
+* Rotate three palettes for the row being expanded, the row returning and the row being drawn. Expand the prior result before building the next palette. DMA2 presents alternating RGB565 buffers while SPI3 continues, then the last buffer drains. The comparison path expands immediately into a buffer for verification.
+* Per-direction bytes equal `648 × packets − 320 × shortened`. The benchmark client uses the shortened count when the firmware advertises `idx`.
+
+Run from the repository root with the usual GPU prerequisites. These commands produce the indexed build and run the simulations. They do not install firmware.
+
+```sh
+export INDEX_TEST=1
+bash fpga/build_gpu.sh
+make -C firmware -f gpu.mk gpu-image
+bash scripts/gpu_target.sh
+python3 scripts/test_gpu_target.py firmware/build/gpu-index
+bash scripts/gpu_replay.sh --capture firmware/build/gpu-index/target.capture
+bash scripts/gpu_replay.sh
+```
+
+With the indexed guest installed and idle, run `python scripts/gpu_index_test.py SERIAL new-results.jsonl`. This switches the two standard clock settings, checks the comparison frames and runs the timed presets. It returns to the 240 MHz launcher clock and automatic mode on normal completion.
