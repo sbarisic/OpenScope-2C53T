@@ -62,11 +62,18 @@ static patch locate(race *r)
     r->track_yaw=a.yaw;r->width=a.width;r->camber=a.bank;r->local_y=a.y;
     return a;
 }
+static void reset_slide(race *r)
+{
+    r->slide_ticks=0;
+    r->slip_degrees=0;
+    r->rear_spin=0;
+}
 static void spawn(race *r,float s)
 {
     patch a=road_at(r,s);
     unsigned damage=r->car.damage;
     r->car=(vehicle_state){.x=a.x,.z=a.z,.y=a.y,.yaw=a.yaw,.gear=1,.rpm=950,.tilt=a.slope,.bank=a.bank,.damage=damage};
+    reset_slide(r);
     r->segment=(int)s/4;r->camera_yaw=a.yaw;
     r->cars[0].v=r->cars[0].lateral=0;
     locate(r);
@@ -84,7 +91,9 @@ static void drivetrain(race *r,unsigned keys,unsigned press)
     const spec *m=garage+r->model;
     int turn=!!(keys&RIGHT)-!!(keys&LEFT);
     float lock=.59f/(1+.0016f*v->u*v->u);
-    v->rack=approach(v->rack,turn*(r->direct?.59f:lock),turn*v->rack<0?.042f:turn?.015f:.025f);
+    bool catching=r->drift && turn*v->v>0 && fabsf(v->v)>1;
+    float slew=turn*v->rack<0?.042f:turn?(catching?.026f:.015f):.025f;
+    v->rack=approach(v->rack,turn*(r->direct?.59f:lock),slew);
     if (!r->manual) {
         if ((keys&BRAKE) && fabsf(v->u)<.32f && v->gear>0) {
             if (++v->reverse>=38) v->gear=-1;
@@ -92,7 +101,7 @@ static void drivetrain(race *r,unsigned keys,unsigned press)
         if ((keys&GO) && v->gear<0 && v->u>-.4f) v->gear=1;
     }
     bool rev=v->gear<0;
-    v->gas=approach(v->gas,!!(keys&(!r->manual && rev?BRAKE:GO)),.065f);
+    v->gas=approach(v->gas,!!(keys&(!r->manual && rev?BRAKE:GO)),r->drift && !rev?.04f:.065f);
     v->pedal=approach(v->pedal,!!(keys&(!r->manual && rev?GO:BRAKE)),.09f);
     float wheel=0;
     for (int i=0;i<4;i++) wheel+=v->wheel[i].omega*.5f*(i<2?m->split:1-m->split);
@@ -105,7 +114,10 @@ static void drivetrain(race *r,unsigned keys,unsigned press)
             if ((press&256) && (g>0 || v->u>-.5f)) g=g<0?1:g<6?g+1:g;
             if (press&128) g=g>1?g-1:fabsf(v->u)<.5f?-1:g;
         } else if (g>0) {
-            if (g<6 && v->rpm>6850 && v->u>10) g++;
+            // In drift mode use road speed to distinguish a spinning
+            // rear axle from a genuine upshift. Let the rev limiter work.
+            bool spin=r->drift && v->u*ratio[g]*9.5493f/m->radius<6300;
+            if (g<6 && v->rpm>6850 && v->u>10 && !spin) g++;
             else if (g>1 && v->rpm<3100) g--;
         }
         if (g>v->gear && v->gear>0) r->flare=12;
@@ -125,11 +137,23 @@ static void dynamics(race *r,unsigned keys,unsigned press)
     float torque=m->torque*(1-.000000026f*(v->rpm-4300)*(v->rpm-4300));
     float drive=(v->rpm>7460 || v->shift?0:v->gas)*torque*(1-v->damage*.004f);
     if (v->rpm>1600) drive-=(1-v->gas)*32;
-    if (r->tc && fabsf(v->u)<5) drive=fminf(drive,140+fabsf(v->u)*35);
+    if (r->tc && !r->drift && fabsf(v->u)<5) drive=fminf(drive,140+fabsf(v->u)*35);
     drive*=ratio[v->gear<0?0:v->gear]*.91f;
     float ground=a.y-a.bank*p->x;
     float fx=0,fy=0,moment=0,vertical=0;
     float speed=fabsf(v->u),mu=0;
+    // A power-sensitive limited-slip clutch transfers torque away from
+    // the faster rear wheel. Compute both sides from the same tick.
+    float clutch=0;
+    if(r->drift) {
+        float slip=.5f*(v->wheel[2].slip+v->wheel[3].slip);
+        float spin=clamp((slip-.06f)*5,0,1)*clamp((v->u-3)*.25f,0,1);
+        r->rear_spin=mixf(r->rear_spin,spin,.15f);
+    }
+    if(r->drift && v->gear>0 && !(keys&HANDBRAKE)) {
+        float limit=60+940*v->gas;
+        clutch=clamp((v->wheel[2].omega-v->wheel[3].omega)*55,-limit,limit);
+    }
     unsigned slides=0;
     for (int i=0;i<4;i++) {
         tyre *w=v->wheel+i;
@@ -155,7 +179,8 @@ static void dynamics(race *r,unsigned keys,unsigned press)
         float brake=v->pedal*(i<2?m->bias:1-m->bias)*3100;
         float motor=.5f*drive*(i<2?m->split:1-m->split);
         if (r->abs_on && speed>3 && w->slip*u<-.15f*speed) brake*=.16f;
-        if (r->tc && w->slip>.18f && speed>2) motor*=.25f;
+        if (r->tc && !r->drift && w->slip>.18f && speed>2) motor*=.25f;
+        if (i>=2) motor+=(i==2?-clutch:clutch);
         if (i>=2 && (keys&HANDBRAKE)) {brake=4600;motor=0;}
         // Semi-implicit tyre stiffness couples tread speed to the vehicle at
         // low speed. Brake torque can stop the wheel but cannot reverse it.
@@ -165,6 +190,9 @@ static void dynamics(race *r,unsigned keys,unsigned press)
         float f=(free*m->radius-u)*stiffness/(1+stiffness*m->radius*m->radius*dw);
         w->angle=y/denom;
         float lateral=-cap*w->angle*(i<2?8:11);
+        // Under power, rear tyres beyond peak slip have less lateral
+        // authority. The tread-speed solver restores grip as the driver lifts.
+        if(r->drift && i>=2) lateral*=1-.90f*r->rear_spin;
         float mag2=f*f+lateral*lateral;
         if (mag2>cap*cap && cap>0) {
             float scale=cap/sqrtf(mag2);
@@ -205,7 +233,13 @@ static void dynamics(race *r,unsigned keys,unsigned press)
     if(a.surface!=TARMAC && speed>3 && r->soil<20000)
         r->soil+=a.surface==MUD?12:speed>14?2:1;
     r->steer=v->rack*2;r->load=v->ax*.04f;r->pitch=v->tilt;
-    r->camera_yaw=wrap(r->camera_yaw+.075f*wrap(v->yaw-r->camera_yaw));
+    float look=v->yaw;
+    if(r->drift) {
+        float angle=v->u>4?atan2f(v->v,v->u):0;
+        look+=.68f*clamp(angle,-.75f,.75f);
+        r->slip_degrees=(int)(angle*57.29578f+(angle<0?-.5f:.5f));
+    }
+    r->camera_yaw=wrap(r->camera_yaw+.075f*wrap(look-r->camera_yaw));
     locate(r);
 }
 
@@ -419,7 +453,12 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
         if (pressed&TRIAL) {r->kind=(r->kind+1)%3;r->trial=r->kind==CHAMPIONSHIP;}
         if (pressed&(LEFT|RIGHT)) r->course=(r->course+(pressed&LEFT?2:1))%3;
         if (r->kind!=SINGLE) r->course=0;
-        if (pressed&(GO|BRAKE)) {r->model=(r->model+(pressed&GO?1:2))%3;r->showcase=180;}
+        if (pressed&(GO|BRAKE)) {
+            r->drift=false;
+            reset_slide(r);
+            r->model=(r->model+(pressed&GO?1:2))%3;
+            r->showcase=180;
+        }
         if (r->showcase) r->showcase--;
         if (pressed&CAM) r->manual^=1;
         if (pressed&PAUSE) {
@@ -442,7 +481,14 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
         if (pressed&PAUSE) r->mode=RACING;
         if (pressed&RIGHT) r->direct=!r->direct;
         if (pressed&GO) r->abs_on=!r->abs_on;
-        if (pressed&BRAKE) r->tc=!r->tc;
+        if ((pressed&LEFT) && r->model==2) {
+            r->drift=!r->drift;
+            reset_slide(r);
+        }
+        if (pressed&BRAKE) {
+            r->tc=r->drift || !r->tc;
+            r->drift=false;reset_slide(r);
+        }
         if (pressed&CAM) r->manual^=1;
         if (pressed&TRIAL) {r->mode=READY;r->filmed=0;}
         if (pressed&NOTES) r->ghost_visible=!r->ghost_visible;
@@ -465,6 +511,16 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
     float old=r->cars[0].s;
     dynamics(r,keys,pressed);
     collisions(r,old);
+    if(r->drift) {
+        vehicle_state *v=&r->car;
+        int angle=abs(r->slip_degrees);
+        bool sliding=v->u>5 && !r->lock && !v->air && !r->impact &&
+            v->wheel[2].normal+v->wheel[3].normal>0 &&
+            angle>=(r->slide_ticks?5:8) && angle<60 &&
+            fabsf(v->wheel[2].angle+v->wheel[3].angle)>.24f;
+        r->slide_ticks=sliding?r->slide_ticks+1:0;
+        if(sliding)r->skid=7;
+    }
     car *p=r->cars;
     if (r->elapsed%5==1) record_pose(r);
     for (int i=0;i<16;i++) if(r->rubber[i].age)r->rubber[i].age--;

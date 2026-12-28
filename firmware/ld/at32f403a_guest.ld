@@ -126,7 +126,9 @@ SECTIONS
     *arcade/*.o(.text.TMR6_GLOBAL_IRQHandler .text.SysTick_Handler
                 .text.xTaskIncrementTick* .text.advance_to*)
     *arcade/race.o(.text.* .rodata .rodata.*.[0-9]* .rodata.stages
-                   .rodata.garage .rodata.friction .rodata.ratio)
+                   .rodata.garage .rodata.friction .rodata.ratio
+                   .rodata.hud_font_index .rodata.hud_font_micro
+                   .rodata.hud_font_small .rodata.hud_font_large .rodata.hud_font_step_*)
     *arcade/voxel.o(.text.voxel_* .text.islands .text.shoreline)
     *(.text.fast .text.fast.*)
     . = ALIGN(4);

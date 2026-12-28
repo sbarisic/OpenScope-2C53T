@@ -1,5 +1,39 @@
 // Cockpit and weather are composited on the expanded LCD row. Never
 // allocate a frame-sized alpha buffer or read the panel during scanout.
+// Curved leading edge, stamped ridges and a moving sky highlight. Keep
+// the centre clear on the silver sedan, stripes on the two rally liveries.
+static void bonnet(const race *r,uint16_t *p,int row)
+{
+    int w=160-1936/(row+12);
+    if(w<1)return;
+    w+=w/2;
+    unsigned paint=road.sedan?0xb5f8:r->model?0x0616:0xd126;
+    unsigned light=r->course==2?0xad9f:r->course?0xfcb0:0xc71f;
+    unsigned base=car_mix(paint,light,26);
+    base=car_mix(base,0x0863,32-row/2);
+    int ridge=51+row*2;
+    fill(p,160-w,160+w,0x1084);
+    if(w<4)return;
+    w-=2;
+    fill(p,160-w,160+w,base);
+    int spot=(road.sun-160)/3;
+    int x=160+spot;
+    for(int j=3;j>0;j--){
+        int l=x-16*j,h=x+16*j;
+        fill(p,l<160-w?160-w:l,h>160+w?160+w:h,car_mix(WHITE,base,12-3*j));
+    }
+    for(int side=-1;side<=1;side+=2) {
+        int lo=side>0?160+ridge:160-w,hi=side>0?160+w:160-ridge;
+        if(lo>=hi)continue;
+        fill(p,lo,hi,car_mix(base,0x0842,22));
+        int edge=side>0?lo:hi-1;
+        p[edge]=car_mix(WHITE,base,16);
+        if(hi-lo>7)fill(p,lo+3,hi-3,car_mix(light,base,10));
+    }
+    if(!road.sedan && w>18) {
+        fill(p,145,158,0xe71c);fill(p,162,175,0xe71c);
+    }
+}
 static void cockpit(const race *r,uint16_t *p,int y)
 {
     if(r->course==1 && y<158){

@@ -71,7 +71,10 @@ typedef struct {
     unsigned note,cue,split_age,sequence,gate,repairs,launch,stage_ms[3];
     unsigned markers[3],broken_sign;
     float camera_yaw,grip,track_yaw,width,camber,local_y;
-    bool direct,missed,ghost_visible,sound_off;
+    bool direct,missed,ghost_visible,sound_off,drift;
+    float rear_spin;
+    int slip_degrees;
+    unsigned slide_ticks;
 #endif
     bool battery_warning,guide;
 } race;

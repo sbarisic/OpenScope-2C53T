@@ -20,6 +20,12 @@ The [FPGA](../../fpga/rtl/gpu_span.v) accepts [compact horizontal spans](protoco
 | **Bridge approach** | **Frost Valley** |
 | ![Bonnet camera approaching the bridge](gpu22/bridge.png) | ![Snow stage countdown](gpu22/snow.png) |
 
+## Drift handling check
+
+The [optional Drift setting](README.md#drifting-the-wmb-60e) ships in the 391,464-byte guest with CRC32 `62018059`. A host test started the WMB at 14 m/s, held throttle through a 380 ms right turn and 300 ms of left countersteer, then lifted at 700 ms. Peak body sideslip was 2 degrees with traction control, 2 degrees with traction control off and 10 degrees in Drift. The last run registered 330 ms of sliding and recovered without hitting a wall.
+
+A separate USB input test on the 2C53T entered the turn at 11.59 m/s and reached 10 degrees of sideslip. The longest observed slide counter was 260 ms. The car returned to zero indicated sideslip with no damage. Turning Drift off restored traction control. The short interactive run included pauses and recorded 204 frames in 5.55 seconds with no audio underruns. The full-stage benchmarks below predate Drift.
+
 ## Rear quarter correction
 
 The updated guest (`f9fa28d2`, 389,480 bytes) uses one tapered lens profile for both sides and the rear. The asset compiler maps the shoulder crease between the two texture scales. The boot lip now follows the curved edge of the body and the side tips light under braking. This build retains the 240/60 MHz configuration. The fast section ends at `0x0801cbac`.

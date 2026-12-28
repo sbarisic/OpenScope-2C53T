@@ -125,6 +125,51 @@ static void balance(void)
            lateral[0],lateral[1],yaw[0],yaw[1]);
     assert(lateral[0]<lateral[1] && yaw[0]<yaw[1]);
 }
+static void drift_handling(void)
+{
+    // At 50 km/h on the gravel straight, give each car the same 380 ms
+    // turn, 300 ms countersteer and lift. Separate TC-off from Drift.
+    for(int model=0;model<3;model++) {
+        race r;race_init(&r);r.model=model;rally_inspect(&r,8);
+        race_tick(&r,0,PAUSE);race_tick(&r,0,LEFT);
+        assert(r.drift==(model==2));
+        race_tick(&r,0,LEFT);
+        assert(!r.drift && r.tc);
+    }
+    for(int mode=0;mode<3;mode++) {
+        race r;race_init(&r);rally_inspect(&r,8);
+        race_tick(&r,0,PAUSE);
+        if(mode)race_tick(&r,0,mode==1?BRAKE:LEFT);
+        race_tick(&r,0,PAUSE);
+        vehicle_state *v=&r.car;
+        v->u=14;
+        for(int i=0;i<4;i++)v->wheel[i].omega=v->u/garage[2].radius;
+        int peak=0;
+        unsigned held=0;
+        for(int i=0;i<170;i++){
+            unsigned key=(i<38?RIGHT:i<68?LEFT:0)|(i<70?GO:0);
+            race_tick(&r,key,0);
+            int angle=(int)(fabsf(atan2f(v->v,v->u))*57.29578f+.5f);
+            if(angle>peak)peak=angle;
+            if(r.slide_ticks>held)held=r.slide_ticks;
+            if(i==63)check_display(&r,i);
+        }
+        printf("handling %d peak %d degrees drift %u ms\n",mode,peak,held*10);
+        assert(!r.wall_hits && fabsf(v->v)<.3f && fabsf(v->rate)<.1f);
+        if(mode!=2) {assert(!held && peak<6);continue;}
+        assert(peak>=9 && held>=25 && !r.slide_ticks);
+        race_tick(&r,0,PAUSE);race_tick(&r,0,BRAKE);
+        assert(!r.drift && r.tc && !r.slip_degrees);
+    }
+    // Straight-line wheelspin and collision lockout must not earn a drift.
+    race r;race_init(&r);rally_inspect(&r,8);r.drift=true;
+    for(int i=0;i<130;i++){race_tick(&r,GO,0);assert(!r.slide_ticks);}
+    r.car.u=12;r.car.v=4;r.lock=28;
+    race_tick(&r,0,0);assert(!r.slide_ticks);
+    recover(&r);
+    assert(!r.rear_spin && !r.slip_degrees && r.drift);
+}
+
 static void rules(void)
 {
     race r;race_init(&r);
@@ -157,13 +202,100 @@ static void rules(void)
     for(int i=0;i<20;i++)race_tick(&r,0,0);
     assert(r.car.z<0 && r.car.yaw>2.9f);
 }
+static unsigned texel(int stage,int page,int x,int y)
+{
+    return (rally_art[stage][page*256+y*8+x/4]>>(4*(x%4)))&15;
+}
+static void material_checks(void)
+{
+    // New props must stay out of both mip rectangles. Check every texel
+    // against the full-resolution road packed into page zero.
+    for(int stage=0;stage<3;stage++){
+        for(int stride=2;stride<=4;stride*=2){
+            int count=stride*stride;
+            for(int y=0;y<32/stride;y++)for(int x=0;x<32/stride;x++){
+                int sum=0;
+                for(int j=0;j<stride;j++)for(int i=0;i<stride;i++)
+                    sum+=texel(stage,0,x*stride+i,y*stride+j);
+                unsigned average=(sum+count/2)/count;
+                assert(texel(stage,1,x+(stride==4?16:0),y)==average);
+            }
+        }
+        for(int y=8;y<16;y++)for(int x=16;x<24;x++)assert(texel(stage,1,x,y));
+        for(int y=24;y<32;y++)for(int x=0;x<8;x++)
+            assert(texel(stage,1,x,y)==texel(stage,1,15-x,y));
+    }
+}
+static void clipping_checks(void)
+{
+    uint16_t rgb[320],atlas[TEX_WORDS]={0};
+    // One vertex below the LCD. Test both the viewport and physical edge.
+    for(int bottom=213;bottom<=240;bottom+=27) {
+        scene_begin(&world,0);viewport(&world,0,24,320,bottom);
+        triangle(&world,(screen){80,180,50},(screen){240,180,50},
+                 (screen){160,270,50},WHITE,0);
+        encode_line(&world,&packet_buf,bottom-1);
+        assert(reference(&packet_buf,rgb,atlas) && rgb[160]==WHITE && !rgb[0]);
+        if(bottom<240){
+            encode_line(&world,&packet_buf,bottom);
+            assert(reference(&packet_buf,rgb,atlas) && !rgb[160]);
+        }
+    }
+    // A bridge rail crosses the eye plane. Keep its visible end in either
+    // direction, without drawing a post at the intersection.
+    road.x=2.35f;road.y=.68f;road.z=road.sn=0;road.cs=1;
+    road.horizon=103;road.lens=174;
+    patch a={.z=-1},b={.z=3};
+    for(int reverse=0;reverse<2;reverse++){
+        scene_begin(&world,0);viewport(&world,0,24,320,213);
+        bank_faces(&world,reverse?b:a,reverse?a:b,576,1,0);
+        encode_line(&world,&packet_buf,212);
+        assert(!world.skipped && reference(&packet_buf,rgb,atlas) && rgb[270]);
+    }
+    // At fixed centreline positions the road should reach the bottom of
+    // the bumper view. Stay clear of the end of the generated road.
+    race r;race_init(&r);
+    for(int c=0;c<3;c++){
+        r.course=c;
+        for(int d=0;d<length(&r)-8;d+=2){
+            rally_inspect(&r,d);r.camera=2;
+            race_scene(&world,&r,0);
+            strip edge=road.line[212][0];
+            assert(edge.z && edge.l<=160 && edge.h>160);
+        }
+    }
+}
+static void hud_checks(void)
+{
+    assert(label_width("11:11.111",2)==label_width("88:88.888",2));
+    assert(label_width("--:--.---",2)==label_width("00:00.000",2));
+    assert(label_width("FROST VALLEY",3)<=195);
+    assert(label_width("LEFT DRIFT",2)<=108);
+    assert(label_width("RIGHT RACK   TRIG QUIT",2)<=304);
+    for(int size=1;size<=7;size++) {
+        if(size>3 && size!=7)continue;
+        int height=size==1?6:size*5;
+        unsigned edges=0;
+        for(int y=-1;y<=height;y++){
+            uint16_t p[320]={0};
+            label(p,0,y,size,"123",WHITE);
+            for(unsigned x=0;x<320;x++){
+                if(y<0 || y>=height || x>=15u*size)assert(!p[x]);
+                if(p[x] && p[x]!=WHITE)edges++;
+            }
+            label(p,-3,y,size,"123",WHITE);
+            label(p,319,y,size,"123",WHITE);
+        }
+        assert(edges>0);
+    }
+}
 int main(int argc,char **argv)
 {
     setbuf(stdout,NULL);
     FILE *csv=argc>1?fopen(argv[1],"w"):NULL;
     if(argc>1)assert(csv);
     handling(csv);if(csv)fclose(csv);
-    rules();balance();
+    rules();balance();drift_handling();hud_checks();material_checks();clipping_checks();
     race r;race_init(&r);
     assert(r.model==2 && garage[r.model].split==0);
     for(unsigned angle=0;angle<=180;angle++) {

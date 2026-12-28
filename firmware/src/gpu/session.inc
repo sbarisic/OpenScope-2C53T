@@ -83,10 +83,10 @@ static void command(char *s)
     }
     if (!strcmp(s,"rally")) {
         const vehicle_state *v=&game.car;
-        snprintf(reply,sizeof reply,"RALLY kind=%u m=%d gear=%d rpm=%u speed=%d yaw=%d cam=%u notes=%u manual=%u abs=%u tc=%u dmg=%u penalty=%u gates=%u ms=%u jumps=%u\n",
+        snprintf(reply,sizeof reply,"RALLY kind=%u m=%d gear=%d rpm=%u speed=%d yaw=%d cam=%u notes=%u manual=%u abs=%u tc=%u dmg=%u penalty=%u gates=%u ms=%u jumps=%u drift=%u slip_deg=%d slide_ms=%u\n",
             game.kind,(int)game.cars->s,v->gear,(unsigned)v->rpm,(int)(v->u*100),(int)(v->rate*1000),
-            game.camera,game.guide,game.manual,game.abs_on,game.tc,v->damage,game.penalty,
-            game.gate,game.finish_ms,v->landings);
+            game.camera,game.guide,game.manual,game.abs_on,game.tc && !game.drift,v->damage,game.penalty,
+            game.gate,game.finish_ms,v->landings,game.drift,game.slip_degrees,game.slide_ticks*10);
         answer(reply);return;
     }
 #endif

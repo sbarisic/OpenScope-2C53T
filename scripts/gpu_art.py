@@ -89,7 +89,48 @@ def small_levels(tiles):
     return result
 
 
-def compile_pack(mesa, folder):
+def rally_tile(course, page):
+    """Seamless, low-contrast aggregate and verge maps for the rally stages."""
+    rng = Random(1347 + course * 17 + page)
+    field = [rng.randrange(-7, 8) for _ in range(1024)]
+
+    def noise(x, y):
+        return field[(y % 32)*32 + x % 32]
+
+    result = []
+    for y in range(32):
+        for x in range(32):
+            grain = noise(x, y)
+            # Directional wear runs with the track. Broader patches break
+            # up individual stones and keep some shape in the mip levels.
+            streak = sum(noise(x, y+j) for j in range(-2, 3))
+            patch = sum(noise(x+i, y+j) for i in range(-2, 3) for j in range(-2, 3))
+            if page == 2:
+                # Clumps of heather, scree and snow-covered rock.
+                value = 8 + patch//10 + grain//3
+                if course == 0:
+                    value += 3 if noise(x+1, y+1) > 5 else 0
+                elif course == 1:
+                    value += (noise(x, y+1)-noise(x, y-1))//4
+                else:
+                    value = 10 + patch//12 + grain//4
+            elif course == 0:
+                value = 8 + streak//8 + grain//4 + patch//24
+                if grain == 7:
+                    value += 3
+                elif noise(x-1, y-1) == 7:
+                    value -= 3
+            elif course == 1:
+                value = 8 + grain//5 + streak//10 + patch//20
+                if x == 9 + noise(0, y//3)//5 and y < 14:
+                    value -= 3
+            else:
+                value = 9 + patch//21 + streak//9 + grain//6
+            result.append(max(1, min(15, value)))
+    return result
+
+
+def compile_pack(mesa, folder, rally=None):
     words = []
     for page in range(4):
         pixels = list(tile(page, mesa))
@@ -102,6 +143,8 @@ def compile_pack(mesa, folder):
                     pixels[i]=max(1,7+n-4*(x in (5,8,21,24))-2*(x in (4,7,20,23))-(y==14))
                 elif page>=2:
                     pixels[i]=min(15,3+n+(y//8%2)*2+4*(n==4 and (x+y)%3==0))
+        if rally is not None and page in (0, 2):
+            pixels = rally_tile(rally, page)
         if folder:
             from PIL import Image
             with Image.open(folder / f"{mesa}-{page}.png") as im:
@@ -474,42 +517,120 @@ def sedan(face):
 
 
 def trackside(pack):
-    """Eight 8x8 cutouts in the free half of the mip page."""
+    """Place props and decking outside the two road mips on page one."""
     props = [
         # Brush, boulders, log stack, chalet
         "00000900 00a00990 0a909c90 079ac790 97797796 06767669 06655660 00545500",
-        "00000000 00333000 03111330 311ee133 31ee1113 3e113333 33333443 04444440",
+        "00000000 00000000 00ee1000 0e111300 11113330 01133313 03333133 00333330",
         "00000000 03ee3ee3 03f13f13 03333333 3ee3ee33 3f13f1ee 333333f1 33333333",
         "000ee000 00eeee00 0ee11ee0 ee1111ee 33133133 3ff33ff3 3ff33ff3 33344333",
-        # Marshal and photographer, turn board, racing sponsor, roadside post
-        "0ff000e0 03100133 02220111 0222e111 0ee00110 03300330 03030330 03030303",
+        # Left and right chevrons, racing sponsor, roadside post
+        "eeeeeeee eeee22ee eee22eee ee22eeee eee22eee eeee22ee 00033000 00033000",
         "eeeeeeee ee22eeee eee22eee eeee22ee eee22eee ee22eeee 00033000 00033000",
-        "eeeeeeee e22ee4ee e2ee444e e222eeee eeeeeeee 03000030 03000030 03000030",
+        "eeeeeeee ee22e33e e22e33ee 22e33eee eeeeeeee 03000030 03000030 03000030",
         "000ee000 000ee000 00022000 00022000 000ee000 000ee000 000ee000 00044000"]
+    def stamp(x0, y0, pattern):
+        for j, c in enumerate(pattern.replace(' ', '')):
+            x, y = x0+j%8, y0+j//8
+            assert 0 <= x < 32 and 0 <= y < 32 and (y >= 16 or x >= 24 or (x >= 16 and y >= 8))
+            pack[256+y*8+x//4] |= int(c,16) << (4*(x%4))
+
     for i, pattern in enumerate(props):
-        for j,c in enumerate(pattern.replace(' ','')):
-            x,y=i%4*8+j%8,16+i//4*8+j//8
-            pack[256+y*8+x//4] |= int(c,16)<<(4*(x%4))
+        stamp(i%4*8, 16+i//4*8, pattern)
+    # The 16x16 and 8x8 road mips leave an L-shaped region. Use the tall
+    # strip for two marshals and the last square for eight timber boards.
+    stamp(24, 0, "0ff00000 033000ee 01100033 00200111 02220131 22223113 0eee0110 02220110 "
+                 "02220110 03330330 03030330 03030330 03030330 03030330 03030303 03330303")
+    stamp(16, 8, "995aaaa6 65666697 77778886 9a89aab9 55856667 88879987 66755665 9999a8a8")
 
 
 def thicket(course):
-    """Two cutout trees per page, with persistent branch variations."""
-    rng=Random(601+course)
-    cells=[]
-    for y in range(32):
-        for x in range(32):
-            u=x%16-7
-            t=3 if abs(u)<1+(y>=27) and y>9 else 0
-            if course==1:
-                width=6-abs(y-12)*.38 if x<16 else 3-abs(y-12)*.19
-                if 1<=y<24 and abs(u)<width+rng.uniform(-1,1):
-                    t=4+rng.randrange(4)+(u<0)*3
-            else:
-                level=(y+(x>=16)*2)%6
-                if y<29 and abs(u)<=y*.23+level*.38+rng.uniform(-1.6,.6):
-                    t=4+rng.randrange(3)+(u<0)*3+(level<2)*3
-            cells.append(t)
+    """Two 16x32 silhouettes share one page. Leave clear gaps between boughs."""
+    rng = Random(601 + course)
+    cells = [0]*1024
+    for tree in range(2):
+        trunk = 7 + tree*16
+        for y in range(3, 32):
+            cells[y*32+trunk] = 3
+            if y > 24:
+                cells[y*32+trunk+1] = 1
+        if course == 1:
+            # Scrub oak and cypress on the shoulder of Copper Pass.
+            for x, y, rx, ry in ([(0, 10, 4, 9), (-3, 14, 4, 7), (3, 13, 4, 7),
+                                   (0, 19, 5, 5)] if tree == 0 else [(0, 13, 3, 13)]):
+                for v in range(-ry, ry+1):
+                    for u in range(-rx, rx+1):
+                        if (u/rx)**2+(v/ry)**2 < rng.uniform(.72, 1.15):
+                            tone = 8 - (u*2//rx + v*2//ry) + rng.randrange(-1, 2)
+                            cells[(y+v)*32+trunk+x+u] = min(13, max(4, tone))
+        else:
+            for tier, tip in enumerate(range(0, 25, 4 if tree else 5)):
+                width = min(7, 1 + tier + (not tree))
+                for u in range(-width, width+1):
+                    start = tip + abs(u)*4//width + rng.randrange(2)
+                    end = min(29, start + max(1, 5 - 4*abs(u)//width + rng.randrange(2)))
+                    for y in range(start, end):
+                        light = (u <= 0)*2 + rng.randrange(2)
+                        tone = 5 + light + 2*(y == start) - (y == end-1)
+                        if course == 2 and y-start < 2:
+                            tone = 10 + light - (y-start)
+                        cells[y*32+trunk+u] = tone
     return [sum(c<<(k*4) for k,c in enumerate(cells[i:i+4])) for i in range(0,1024,4)]
+
+
+def alpine_sky(winter):
+    """Wrap a layered alpine skyline at the 512-column yaw seam."""
+    rng = Random(103 + winter)
+    palette = ("000000 fff6ec d6e9e9 a8ced3 8bb7bc 799ea6 628b94 467575 "
+               "65917b 4c7865 376050 264a41 203939 537938 709746 415e32")
+    if winter:
+        palette = ("000000 ffe2d7 ecbccd a68da9 827aa1 686693 51517b 414568 "
+                   "787399 575980 41426a 32365c 22274b 8b99c1 a7b6dc 7684ae")
+    art = [[0]*512 for _ in range(56)]
+
+    def line(x, y, length, tone):
+        if 0 <= y < 56:
+            for i in range(length):
+                art[y][(x+i)%512] = tone
+
+    # Low, wind-stretched clouds. Leave the sun and moon visible.
+    for cx, y in [(15, 16), (90, 9), (168, 19), (311, 12), (405, 20), (467, 7)]:
+        for i in range(14):
+            dx = rng.randrange(-33, 34)
+            offset = abs(dx)//10 - rng.randrange(3)
+            line(cx+dx, y+offset, rng.randrange(6, 20), 2 if offset <= 0 else 3)
+    # A distant blue ridge with an uneven snowline and broken rock faces.
+    for x in range(512):
+        a = math.tau*x/512
+        top = int(15 + (0 if winter else 6) + 10*abs(math.sin(4*a+.2))
+                  + 5*math.sin(9*a) + 2*math.cos(26*a) + rng.random()*2)
+        for y in range(top, 56):
+            ridge = math.sin((x+y*.6)*math.tau/32) + .4*math.cos((x-y)*math.tau/8)
+            lit = ridge > 0
+            cap = (23 if winter else 19) + 3*math.sin(13*a) + rng.random()*2
+            color = (1 if lit else 3) if y < cap else (4 if lit else 6)
+            if y >= cap and abs(ridge) < .24:
+                color += 1
+            if y > 32 + 3*math.sin(5*a) + math.cos(11*a):
+                color = 8 if y < 35 else 9
+            art[y][x] = color
+    # Foreground silhouette moves faster than the distant ridge.
+    for x in range(512):
+        top = 43 + int(3*math.sin(x*math.tau/128) + 2*math.sin(x*math.tau/64))
+        for y in range(top, 56):
+            art[y][x] = 10 if y < 50 else 13 + rng.randrange(3)
+    for i in range(300):
+        x = rng.randrange(512)
+        base = rng.randrange(46, 53)
+        height = rng.randrange(4, 11)
+        for j in range(height):
+            w = j//4
+            line(x-w, base-height+j, 2*w+1, 11 + i%2)
+            if w:
+                line(x-w, base-height+j, w, 9+i%3)
+    return [rgb(c) for c in palette.split()] + [
+        sum(row[x+i] << (4*i) for i in range(4)) for row in art for x in range(0,512,4)]
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -606,16 +727,16 @@ def main():
     lines.append("};")
     lines.append("static const uint16_t rally_art[3][1152]={")
     for course, tones in enumerate((
-        '392721 996a49 502e20 bb8651 603e26 cd9967 765036 e4bc84 1c321e 748e36 335328 aab24b 364128 8f9237 47331e 938050',
-        '1a1b25 56545c 262332 746976 313141 888289 535565 9e938c 74402d d79056 954724 fcc77e 68362a e58046 804131 ffaa53',
-        '414964 b7c9ea 627094 dae3ff 818fb8 eefaff 96abd1 ffffff 515e8e afbdec 68769a dfebff 626794 eeeeff 65638c d2dcec')):
-        pack=compile_pack(1 if course==1 else 2,args.tiles)[:1024]
+        '37251c 895837 56361f a7764a 674526 c39666 937150 e3bc8c 24341f 697e37 304623 879a3b 364128 8f9237 47331e 938050',
+        '191822 41414d 282732 62606b 3f3d47 807782 4f5362 afa699 6b392a d8945b 944728 f4b572 68362a e58046 804131 ffaa53',
+        '344367 92add5 5e7293 b1c6ed 859eca e9efff adc1ec ffffff 58648b c5d1f6 7784b2 f3f6ff 626794 eeeeff 65638c d2dcec')):
+        pack=compile_pack(1 if course==1 else 2,args.tiles,course)[:1024]
         trackside(pack)
         pack[768:]=thicket(course)
         colors=tones.split()
         for i in range(0,16,2):
             pack.extend(ramp(colors[i],colors[i+1]))
-        foliage=("0a191a 6e983e","292623 9d934d","132442 f4faff")[course].split()
+        foliage=("081e26 90ae4a","281823 c5a152","060f30 e0f1ff")[course].split()
         for level in (6,7):
             pal=ramp(*foliage)
             pal[1:4]=[rgb(v) for v in ("9f745b","ff440b","48312a")]
@@ -624,11 +745,15 @@ def main():
                 haze=bytes.fromhex(("b2b68b","e7a37e","b6bada")[course])
                 pal=[rgb(bytes((v+2*q)//3 for v,q in zip(haze,((c>>8)&248,(c>>3)&252,(c<<3)&248))).hex()) for c in pal]
             pack[1024+16*level:1040+16*level]=pal
+        record(f"rally{course}", struct.pack("<1152H", *pack), pages=4, width=32, height=32, ramps=8)
         lines.append('{'+','.join(map(str,pack))+'},')
     lines.append('};')
-    winter=skyline(2)
-    winter[:16]=[rgb(c) for c in "000000 f8c2bf d996af 977fac e3d6e8 a59bc4 5c5280 807daa 58578a 454372 34325c 282748 343961 8083ae 917dae 8384a8".split()]
-    lines.append('static const uint16_t winter_sky[]={'+','.join(map(str,winter))+'};')
+    for name in ("pine_sky", "copper_sky", "winter_sky"):
+        # Keep the rally horizon independent of the legacy three-course
+        # panorama array so linking Copper Pass does not retain unused art.
+        sky = skyline(1) if name == "copper_sky" else alpine_sky(name == "winter_sky")
+        record(name, struct.pack("<7184H", *sky), width=512, height=56, colors=16)
+        lines.append('static const uint16_t '+name+'[]={'+','.join(map(str,sky))+'};')
     lines.append('#endif')
     text = "\n".join(lines)+"\n"
     meta = args.out.with_suffix('.json')

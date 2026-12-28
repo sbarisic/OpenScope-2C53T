@@ -30,6 +30,20 @@ Press **1** for Ridge Run, **2** for Beacon Isle or **3** for the GPU demo. Pres
 
 F1–F3 compare native, four-fifths and half rows in the preview. F4–F9 reset to six practice points at 0, 95, 205, 272, 385 and 535 metres. The preview runs the game code and pixel interpreter on the PC. Measure frame rate and SPI timing on the handheld.
 
+### Rally materials
+
+| Pine Ridge | Frost Valley |
+| --- | --- |
+| ![Gravel and pine forest](gpu22/material-gravel.png) | ![Icy road and snow-laden trees](gpu22/material-ice.png) |
+
+These are 320 × 240 host renders of presets 2 and 18. The [art generator](../../scripts/gpu_art.py) builds the road, verge, cutouts and smaller versions of each road texture. The [renderer](../../firmware/src/gpu/rally_view.inc) repeats the 32-texel road tile five times across the lane and switches to filtered 16- and 8-texel versions in the distance. Tracks and wet patches share the surface coordinates. Bridge planks and marshals occupy spare space alongside the smaller textures, keeping each stage at four texture pages and 18 upload packets.
+
+### Rally lettering
+
+The HUD blends 4-bit glyph coverage into the current RGB565 scanline after palette expansion. The timer, speed and gear use fixed-width digits. Other lettering uses variable spacing at 10 and 15 pixels high. The cockpit and car badge use 6-pixel glyphs and the countdown uses 35-pixel numerals.
+
+The [coverage tables](../../firmware/src/gpu/hud_font.h) are checked in, so normal builds need no font tools. To regenerate them, run [gpu_hud_font.py](../../scripts/gpu_hud_font.py) with Pillow and the path to DejaVuSans-Bold.ttf. The [font license](../../firmware/src/fonts/LICENSE-DejaVu.txt) applies.
+
 ## Driving Ridge Run
 
 Press CH1 at the launcher. **TRIGGER** cycles through Time Trial, Rally and Practice. Use LEFT or RIGHT for a stage in Time Trial and UP or DOWN for a car. MOVE switches between automatic and manual gears. The silver-grey **WMB 60E** starts selected. It drives the rear wheels. The Kite drives all four and the Finch drives the front wheels. Changing cars rotates the preview so you can see both sides.
@@ -45,6 +59,18 @@ Wait for the three counts or press OK again to skip them. Accelerating too early
 The large note shows direction, severity and metres to the call. A 1 is tight, a 6 is fast and HP means hairpin. The smaller note previews the next feature. A short tone draws attention to a call. SELECT toggles notes. Cross each 100 m gate in order. Return to a missed gate or use AUTO to recover near the previous one.
 
 Pause with OK. UP toggles ABS, DOWN toggles traction control, RIGHT changes steering between speed-sensitive and direct, MOVE changes transmission, SELECT toggles the ghost and PRM toggles sound. TRIGGER returns to selection. CH1 opens the last 15 seconds of replay. CH2 swaps trackside and chase views. CH1 or OK returns to the previous screen. In automatic you can also enter replay while driving.
+
+### Drifting the WMB 60E
+
+| Pause control in the PC preview | Countersteering on gravel in the PC preview |
+| --- | --- |
+| ![Drift on and traction control off](gpu22/drift-pause.png) | ![Angle bar during a ten-degree slide](gpu22/drift-gravel.png) |
+
+Select the WMB 60E, start the stage and pause with OK. Press **LEFT** to enable **Drift**, then OK to resume. LEFT in Pause toggles it back off and restores your previous traction control choice. DOWN in Pause turns traction control on and exits Drift. Choosing another car clears Drift. The Kite and Finch keep their normal controls.
+
+Try the gravel practice stage at about 50 km/h. Hold UP and steer into a bend, then tap the opposite direction as the rear swings out. Feather UP to maintain the slide or release it to bring the rear tyres back into grip. A short tap of PRM can start the slide on higher-grip surfaces. The chase camera follows the direction of travel partway so you can see the angle of the car.
+
+The horizontal bar measures signed sideslip. The angle appears after 0.1 seconds of sustained rear slip above 5 m/s. Straight wheelspin, impacts and airborne time do not qualify. Drift uses a simulated limited-slip rear differential, slower throttle response and quicker countersteering. The automatic gearbox checks road speed before upshifting under wheelspin. These are game tuning choices.
 
 ## Building on Beacon Isle
 

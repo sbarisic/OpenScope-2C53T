@@ -90,7 +90,7 @@ Use a single USB client. The parser accepts at most 63 printable characters and 
 | `times OFFSET` | After stopping, up to 24 durations in core cycles. Offset zero is the oldest of the last 4,096 frames. |
 | `race`, `island` | Progress and session counters. In a rally build `t` counts 10 ms ticks, `best` and `ghost` use ms and `trial` indicates championship. The legacy lap and position fields remain at 1. |
 | `vehicle` | Body, preview timer, replay flag, camera angle and samples in the tape |
-| `rally` | Event kind, metres, gear, RPM, longitudinal cm/s, yaw rate in milliradians/s, camera, notes, assists, damage, penalties and finish in ms, gates and landings |
+| `rally` | Event kind, metres, gear, RPM, longitudinal cm/s, yaw rate in milliradians/s, camera, notes, assists, damage, penalties and finish in ms, gates and landings. Drift-capable guests append `drift` (enabled), `slip_deg` (signed body sideslip, positive right) and `slide_ms` (current continuous slide). `tc` reports effective traction control. |
 | `physics` | Driving ticks, average and peak core cycles spent in race_tick, peak ticks due at dispatch |
 | `drive 0` through `drive 9` | With `gpu22`, 0/1/4 benchmark the WMB 60E on each stage, 2 tests FWD on gravel and 3/5 test AWD on tarmac/snow. Modes 6–9 test chase, bonnet, bumper and cockpit in practice. Each uses a separate RAM ghost bank and includes sound. Earlier rally builds swap the RWD and AWD assignments and lack 9. Circuit guests support 0–5 only. |
 | `stats2` | Maximum primitives and active list, cheap row retries, uploads, deadlines missed, minimum full-second frame count, quality changes and worst-frame details |

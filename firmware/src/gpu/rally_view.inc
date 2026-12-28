@@ -38,8 +38,13 @@ static void put_strip(strip *row,strip b)
         if(a.z<b.z){row[i]=b;b=a;}
     }
 }
+// The bumper camera is just 0.68 m above the road. At 1.2 m the
+// projection can stop above row 212, particularly on an uphill grade.
+// 0.5 m also leaves room for suspension travel and keeps 20000/z in range.
+#define RALLY_NEAR 0.5f
 static void ribbon(vec3 a,vec3 b,vec3 c,vec3 d,int metres,int bank)
 {
+    if(a.z<RALLY_NEAR && b.z<RALLY_NEAR && c.z<RALLY_NEAR && d.z<RALLY_NEAR)return;
     vec3 in[]={a,b,c,d};
     struct vertex { float x,y,q,d; } out[6];
     int n=0;
@@ -49,11 +54,11 @@ static void ribbon(vec3 a,vec3 b,vec3 c,vec3 d,int metres,int bank)
         float f=i<2?0:4,g=i==0 || i==3?0:4;
         for(int j=0;j<2;j++) {
             vec3 t=p;float dist=f;
-            if(!j){if(p.z<1.2f)continue;}
+            if(!j){if(p.z<RALLY_NEAR)continue;}
             else {
-                if((p.z<1.2f)==(q.z<1.2f)) continue;
-                float k=(1.2f-p.z)/(q.z-p.z);
-                t=(vec3){mixf(p.x,q.x,k),mixf(p.y,q.y,k),1.2f};dist=mixf(f,g,k);
+                if((p.z<RALLY_NEAR)==(q.z<RALLY_NEAR)) continue;
+                float k=(RALLY_NEAR-p.z)/(q.z-p.z);
+                t=(vec3){mixf(p.x,q.x,k),mixf(p.y,q.y,k),RALLY_NEAR};dist=mixf(f,g,k);
             }
             float iz=1/t.z,y=road.horizon+t.y*road.lens*iz;
             out[n++]=(struct vertex){160+t.x*road.lens*iz,y,iz,dist*iz};
@@ -85,18 +90,26 @@ static void bank_faces(scene *s,patch a,patch b,int d,int side,int c)
     if(!bridge && c!=2 && !(c==1 && side<0))return;
     float w=side*boundary(c,d,side);
     vec3 u=roadside(a,w),v=roadside(b,w);
-    if(u.z<1.6f || v.z<1.6f || (u.z>85 && v.z>85))return;
-    float f=road.lens/u.z,g=road.lens/v.z;
+    if((u.z<RALLY_NEAR && v.z<RALLY_NEAR) || (u.z>85 && v.z>85))return;
+    bool post=u.z>=RALLY_NEAR;
     float ht=bridge?.82f:c==1?4.f:.65f;
+    float hu=ht,hv=ht;
+    if(c==1){hu+=gpu_sin(d*.43f);hv+=gpu_sin((d+4)*.43f);}
+    // Each end is a vertical edge at constant Z. Clip the crossing edge
+    // pair together, including the uneven cliff crest, before projection.
+    if(!post || v.z<RALLY_NEAR) {
+        float t=(RALLY_NEAR-u.z)/(v.z-u.z);
+        vec3 cut={mixf(u.x,v.x,t),mixf(u.y,v.y,t),RALLY_NEAR};
+        float h=mixf(hu,hv,t);
+        if(!post){u=cut;hu=h;}else{v=cut;hv=h;}
+    }
+    float f=road.lens/u.z,g=road.lens/v.z;
     screen l={160+u.x*f,road.horizon+u.y*f,20000/u.z};
     screen r={160+v.x*g,road.horizon+v.y*g,20000/v.z};
     screen lt=l,rt=r;
-    lt.y-=ht*f;rt.y-=ht*g;
-    if(c==1){
-        lt.y-=f*gpu_sin(d*.43f);rt.y-=g*gpu_sin((d+4)*.43f);
-        lt.x-=f*1.7f;rt.x-=g*1.7f;
-    }
-    if((l.x<0 && r.x<0) || (l.x>320 && r.x>320))return;
+    lt.y-=hu*f;rt.y-=hv*g;
+    if(c==1){lt.x-=f*1.7f;rt.x-=g*1.7f;}
+    if((l.x<=0 && r.x<=0) || (lt.x>=320 && rt.x>=320))return;
     int col=bridge?0x61e3:c==1?0x83a9:0xb5bc;
     if(c==1)col=tint(0xec89,0x5987,(d/4*19u)%23+3);
     triangle(s,l,r,lt,col,0);triangle(s,r,lt,rt,col+0x841,0);
@@ -107,7 +120,7 @@ static void bank_faces(scene *s,patch a,patch b,int d,int side,int c)
         mid.iz+=2;edge.iz+=2;
         triangle(s,l,mid,edge,tint(col,0x3926,20),GPU_DECAL);
     }
-    if(bridge || (c==2 && d%12==0)){
+    if(post && (bridge || (c==2 && d%12==0))){
         rect(s,l.x-1,l.y-1.13f*f,l.x+2,l.y,bridge?0x4103:0xf9a4,l.iz+1,GPU_DECAL);
     }
     if(u.z<35){
@@ -139,19 +152,20 @@ static void dressing(race *r,patch a,int d,int side)
     unsigned k=(unsigned)(d+100)*13+side*7;
     if(d%12==0) {
         float w=c==2?6.4f:a.width+2.25f;
-        plant(roadside(a,w*side),c==1?3:4,c==1?4+k%3:7+k%5,8+k%2);
+        plant(roadside(a,w*side),c==1?3:4,c==1?4+k%3:7+k%5,8+(k/16)%2);
         if(k%3 || !r->quality)return;
-        plant(roadside(a,(w+5)*side),5,8+k%4,9-k%2);
+        plant(roadside(a,(w+5)*side),5,8+k%4,9-(k/16)%2);
     } else if(d%20==0 && !c && (unsigned)d!=r->broken_sign) {
         plant(roadside(a,(a.width+.25f)*side),.9f,1.3f,7);
     } else if(r->quality) {
         int n=(d/4+19+(side>0?5:0))%23;
         float w=c==2?6:a.width+2.15f;
-        int tile=n<2?4:n==2?6:fabsf(a.k)>.022f?5:n==8 && !c?2:
+        bool bend=fabsf(a.k)>.022f;
+        int tile=bend?(a.k<0?4:5):n<2?10:n==2?6:n==8 && !c?2:
                  c==2 && (n>18 || d>2190)?3:c==1 || c==2?1:0;
         if(tile==3)w+=5;
-        plant(roadside(a,w*side),tile==3?6:tile==5?1.45f:2.6f,
-              tile==3?5:tile==4?1.85f:tile==5?1.7f:1.28f,tile);
+        plant(roadside(a,w*side),tile==3?6:bend?1.45f:tile==10?1.95f:2.6f,
+              tile==3?5:tile==10?1.85f:bend?1.7f:1.28f,tile);
     }
 }
 static void forest(scene *s,packet *p,int y)
@@ -164,10 +178,11 @@ static void forest(scene *s,packet *p,int y)
         while(!(mask&(1u<<i)))i++;
 #endif
         prop a=road.objects[i];
-        bool tree=a.tile>=8;
+        bool tree=a.tile==8 || a.tile==9;
         int u=tree?(a.tile-8)*16:a.tile%4*8,v=tree?0:16+a.tile/4*8;
+        if(a.tile==10){u=24;v=0;}
         int du=(tree?4096:2048)/a.w;
-        int ty=v+(y-a.y)*(tree?32:8)/a.h;
+        int ty=v+(y-a.y)*(tree?32:a.tile==10?16:8)/a.h;
         // Deep, softened tree shadows use checkerboard coverage. Their
         // depth is one step behind the trunk, never in front of it.
         if(tree && y>=a.y+a.h-a.h/32 && a.w>22 && p->ready<112)
@@ -182,10 +197,14 @@ static void road_layer(scene *s,packet *p,int y,int front)
     if(front){if(!s->cheap)forest(s,p,y);return;}
     race *r=s->user;
     int phase=64|((y&1)<<7);
+    // Fill the stage selector's open ground beyond the edge of the road.
+    if(r->mode==READY && y>road.skyline && !road.line[y][0].z)
+        compact_bar(s,p,0,320,1,2,road.drift*64,12288/(y-road.skyline+4),
+                    262144/(y-road.skyline+4),1024,0,0,0);
     strip bank=road.bank[y];
     if(bank.z && !s->cheap){
         int w=bank.h-bank.l;
-        if(w>0)compact_bar(s,p,bank.l,bank.h,bank.z,2|phase,0,8192/w,bank.d*84,
+        if(w>0)compact_bar(s,p,bank.l,bank.h,bank.z,2|phase,0,32768/w,bank.d*219,
                            1024,180/w,0,0);
     }
     for(int j=1;j>=0;j--){
@@ -196,41 +215,54 @@ static void road_layer(scene *s,packet *p,int y,int front)
         int edge=w/24+1;
         unsigned shoulder=r->course==2?0xe73f:r->course?0xb4ca:0x8b66;
         if(!s->cheap && !j && w>53 && m!=WOOD && r->quality) {
-            int du=8192/w;
-            if(l>0)compact_bar(s,p,0,l,2,phase|2,-l*du,du,a.d*103,1250,-180/l,0,0);
-            if(h<320)compact_bar(s,p,h,320,2,phase|2,0,du,a.d*103,1024,210/(320-h),0,0);
+            int du=32768/w;
+            if(l>0)compact_bar(s,p,0,l,2,phase|2,-l*du,du,a.d*219,1250,-180/l,0,0);
+            if(h<320)compact_bar(s,p,h,320,2,phase|2,0,du,a.d*219,1024,210/(320-h),0,0);
         }
         if(m==WOOD && !j){
             int water=tint(0x739b,0x1af1,(a.d*7u)%25);
             bar(s,p,0,320,3,water);
         }
         bar(s,p,l-edge,h+edge,a.z-1,shoulder);
-        if(s->cheap || w<12 || m==WOOD || m==ICE || (m==GRAVEL && r->course)){
-            bar(s,p,l,h,a.z,m==WOOD?(a.d%6<2?0x7ae6:0xb44a):m==ICE?0x957b:
+        if(s->cheap || w<12){
+            bar(s,p,l,h,a.z,m==WOOD?0x7ae6:m==ICE?0x957b:
                 m==SNOW?0xc61d:m==TARMAC?0x526a:0xa48b);
-        } else {
-            int du=(8192+w/2)/w;
-            int shade=m==MUD?32:m==SNOW?278:420;
-            // World-space canopy shade, near headlamp pool and far haze.
-            if(m==GRAVEL && (a.d/35)%5==1)shade=210;
-            if(a.z<470)shade=640;
-            int page=phase|(w>95?0:w>48?5:25);
-            int v=a.d*1024/10;
-            compact_bar(s,p,l,h,a.z,page,du/2,du,v,shade,190/w,0,0);
-            if(m==SNOW && a.z>600 && a.z<4200 && w>40 && !j){
-                int inset=w/6;
-                compact_bar(s,p,l+inset,h-inset,a.z+1,page,du*inset,du,v,716,0,0,0);
-            }
-            if(m==TARMAC && d%17<4 && w>52 && !j)
-                compact_bar(s,p,l+w/5,l+w/2,a.z+1,page,du*w/5,du,v,736,0,0,1);
+            continue;
         }
-        if(!s->cheap && w>32 && m!=WOOD) {
+        // Five repeats across the road. Match the mip switch to the new
+        // footprint. All layers share a station-anchored UV origin, even
+        // where the viewport clips most of the road off either side.
+        int du=(40960+w/2)/w;
+        int page=phase|(w>158?0:w>76?5:25);
+        int v=a.d*256;
+        int u=du/2+((a.d/32*13)&31)*256;
+        int shade=m==MUD?96:m==SNOW?512:m==ICE?244:384;
+        if(m==WOOD){
+            // Each plank samples a separate grain row between dark seams.
+            page=phase|1;
+            du=2048/w;
+            u=4096+du/2;
+            shade=a.d%6==0?0:a.d%6==1?736:256+(a.d/6%3)*96;
+            v=(8+a.d/6%8)*256;
+        }else if(m==GRAVEL){
+            if(r->course){page=phase|2;shade=1130;}
+            else shade=(a.d/35)%5==1?224:480;
+        }
+        if(a.z<470 && shade<640 && m!=WOOD)shade=640;
+        compact_bar(s,p,l,h,a.z,page,u,du,v,shade,190/w,0,0);
+        if(m==TARMAC && d%17<4 && w>52 && !j)
+            compact_bar(s,p,l+w/5,l+w/2,a.z+1,page,u+du*(w/5),du,v,736,0,0,1);
+        if(w>32 && m!=WOOD) {
             if(m==TARMAC) {
                 bar(s,p,l,l+edge/2,a.z+1,0xce39);bar(s,p,h-edge/2,h,a.z+1,0xce39);
-            } else if(d%13!=0){
+            } else if(!j && w>60){
+                // Tracks shade the same stones or ice as the base surface.
+                // Vary their width gradually with distance, never frame time.
+                int groove=w/35+w*abs(a.d%92-46)/1800;
                 for(int k=3;k<=5;k+=2){
-                    int x=l+w*k/8;
-                    bar(s,p,x-edge/2,x+edge/2,a.z+1,m==SNOW?0x94f8:0x8244);
+                    int x=w*k/8-groove;
+                    compact_bar(s,p,l+x,l+x+2*groove,a.z+1,page,u+x*du,du,v,
+                                shade-165,0,0,0);
                 }
             }
         }
@@ -256,13 +288,45 @@ static void fill(uint16_t *p,int l,int h,unsigned color)
     if(l<0)l=0;
     for(int x=l;x<h && x<320;x++)p[x]=color;
 }
+#include "hud_font.h"
+// Coverage is applied to the expanded LCD row, never to the indexed SPI stream.
+// Tabular figures keep timers and cockpit dials steady as the digits change.
+static inline int advance(unsigned i,int size)
+{
+    if(size==2)return i?hud_font_step_small[i-1]:6;
+    if(size==3)return i?hud_font_step_large[i-1]:9;
+    return 5*size;
+}
+static int label_width(const char *text,int size)
+{
+    int w=0;
+    for(;*text;text++){
+        unsigned ch=(uint8_t)*text;
+        w+=advance(ch<128?hud_font_index[ch]:0,size);
+    }
+    return w;
+}
 static void label(uint16_t *p,int x,int y,int size,const char *str,unsigned color)
 {
-    if(y<0 || y>=5*size)return;
-    while(*str && x<320) {
-        unsigned mask=glyph(*str++)>>(16-4*(y/size));
-        for(int j=0;j<4;j++,x+=size)if(mask&(8>>j))fill(p,x,x+size,color);
-        x+=size;
+    if(y<0 || y>=(size==1?6:5*size))return;
+    for(int step=0;*str && x<320;str++,x+=step) {
+        unsigned ch=(uint8_t)*str;
+        unsigned i=ch<128?hud_font_index[ch]:0;
+        step=advance(i,size);
+        if(!i)continue;
+        int width;
+        const uint8_t *row;
+        if(size==1){width=4;row=hud_font_micro[i-1];}
+        else if(size==2){width=10;row=hud_font_small[i-1];}
+        else if(size==3){width=14;row=hud_font_large[i-1];}
+        else if(size==7 && ch>='1' && ch<='3'){width=28;row=hud_font_count[ch-'1'];}
+        else continue;
+        row+=y*(width/2);
+        for(int j=0;j<width;j++) {
+            unsigned a=(row[j/2]>>((1-(j&1))*4))&15;
+            if(a && (unsigned)(x+j)<320)
+                p[x+j]=a==15?color:car_mix(color,p[x+j],(a*17+4)>>3);
+        }
     }
 }
 static const char *names[]={"PINE RIDGE","COPPER PASS","FROST VALLEY"};
@@ -312,13 +376,13 @@ static void hud(const race *r,uint16_t *p,int y)
         if(road.sedan && y>=179 && y<195){
             fill(p,8,121,INK);
             fill(p,8,11,AMBER);
-            label(p,17,y-184,1,"60E    V10    RWD",WHITE);
+            label(p,17,y-184,1,r->drift?"60E    V10   DRIFT":"60E    V10    RWD",WHITE);
         }
         label(p,9,y-207,2,"UP/DN",SOFT);label(p,70,y-207,2,types[r->model],WHITE);
         label(p,9,y-224,2,"L/R STAGE  TRIG MODE",SOFT);
         label(p,173,y-207,2,r->manual?"MAN":"AUTO",AMBER);
         if(y>=206 && y<235)fill(p,228,314,AMBER);
-        label(p,247,y-216,2,"OK GO",INK);
+        label(p,271-label_width("OK GO",2)/2,y-216,2,"OK GO",INK);
         return;
     }
     if(y<24 || y>=213) fill(p,0,320,INK);
@@ -331,12 +395,16 @@ static void hud(const race *r,uint16_t *p,int y)
         label(p,12,y-33,2,road.info,SOFT);
         if(pause){
             label(p,12,y-53,2,"UP ABS",WHITE);label(p,110,y-53,2,toggle(r->abs_on),MINT);
-            label(p,165,y-53,2,"DOWN TC",WHITE);label(p,266,y-53,2,toggle(r->tc),MINT);
+            label(p,165,y-53,2,"DOWN TC",WHITE);label(p,266,y-53,2,toggle(r->tc && !r->drift),MINT);
             label(p,12,y-70,2,"MOVE BOX",WHITE);label(p,110,y-70,2,r->manual?"MAN":"AUTO",MINT);
             label(p,165,y-70,2,"PRM SFX",WHITE);label(p,266,y-70,2,toggle(!r->sound_off),MINT);
             label(p,12,y-87,2,"SEL GHOST",WHITE);label(p,110,y-87,2,toggle(r->ghost_visible),MINT);
-            label(p,165,y-87,2,"RACK",WHITE);label(p,233,y-87,2,r->direct?"DIRECT":"SCALED",MINT);
-            label(p,12,y-106,2,"RIGHT RACK   TRIG QUIT",SOFT);
+            label(p,165,y-87,2,road.sedan?"R RACK":"RACK",WHITE);label(p,233,y-87,2,r->direct?"DIRECT":"SCALED",MINT);
+            if(road.sedan) {
+                label(p,12,y-106,2,"LEFT DRIFT",WHITE);
+                label(p,120,y-106,2,toggle(r->drift),r->drift?AMBER:MINT);
+                label(p,165,y-106,2,"TRIG QUIT",SOFT);
+            } else label(p,12,y-106,2,"RIGHT RACK   TRIG QUIT",SOFT);
         } else {
             label(p,12,y-54,2,names[r->course],SOFT);
             label(p,12,y-75,2,"TOTAL",SOFT);label(p,105,y-75,2,road.total,MINT);
@@ -351,7 +419,7 @@ static void hud(const race *r,uint16_t *p,int y)
     label(p,125,y-7,2,r->replay?"CH2 CAMERA":road.info,SOFT);
     int end=r->cars[0].s*320/length(r);
     if(y>=21 && y<24)fill(p,0,end,AMBER);
-    if(r->rate && !r->battery_warning) {
+    if(y>=7 && y<17 && r->rate && !r->battery_warning) {
         char fps[12];snprintf(fps,sizeof fps,"%u",r->rate/10);
         label(p,281,y-7,2,fps,MINT);
     }
@@ -366,7 +434,7 @@ static void hud(const race *r,uint16_t *p,int y)
         const rally_note *a=stages[r->course].notes+r->note;
         int dir=a->at<length(r)?a->dir:0;
         int left=dir?38:13;
-        if(y>=29 && y<55)fill(p,6,left+6+15*(int)strlen(road.call),INK);
+        if(y>=29 && y<55)fill(p,6,left+6+label_width(road.call,3),INK);
         int k=y-33;
         if(dir && k>=0 && k<19) {
             int x=21+dir*6;
@@ -379,8 +447,24 @@ static void hud(const race *r,uint16_t *p,int y)
             if(!a->severity && k>=5 && k<15)fill(p,x-2,x+2,WHITE);
         }
         label(p,left,y-35,3,road.call,r->cue?WHITE:AMBER);
-        if(*road.next && y>=57 && y<74)fill(p,6,22+10*(int)strlen(road.next),INK);
+        if(*road.next && y>=57 && y<74)fill(p,6,20+label_width(road.next,2),INK);
         label(p,13,y-60,2,road.next,WHITE);
+    }
+    if(r->drift && r->mode==RACING && !r->replay && y>=57 && y<80) {
+        bool sliding=r->slide_ticks>=10;
+        int offset=(int)clamp(2*r->slip_degrees,-59,59);
+        fill(p,186,315,INK);
+        label(p,191,y-60,2,"DRIFT",sliding?AMBER:SOFT);
+        if(sliding) {
+            unsigned n=abs(r->slip_degrees);
+            char angle[]={(char)('0'+n/10),(char)('0'+n%10),' ','D','E','G',0};
+            label(p,251,y-60,2,angle,WHITE);
+        }
+        if(y>=74 && y<77) {
+            fill(p,191,310,0x322a);
+            fill(p,offset<0?250+offset:250,offset<0?250:251+offset,sliding?AMBER:SOFT);
+        }
+        if(y>=72)fill(p,250,251,WHITE);
     }
     if(r->split_age && !r->replay) {
         if(y>30 && y<53)fill(p,181,320,INK);
@@ -389,45 +473,64 @@ static void hud(const race *r,uint16_t *p,int y)
     label(p,8,y-219,3,road.speed,WHITE);label(p,60,y-222,2,"KM/H",SOFT);
     if(y>=214)fill(p,113,144,AMBER);
     char gear[]={r->car.gear<0?'R':(char)('0'+r->car.gear),0};
-    label(p,122,y-219,3,gear,INK);
-    if(y>=220 && y<232)for(int j=0;j<16;j++)
-        fill(p,155+10*j,163+10*j,r->car.rpm>500*j?(j>12?0xfb07:MINT):0x322a);
+    label(p,121,y-219,3,gear,INK);
+    // Angled LED segments, with a separate amber shift band before redline.
+    if(y>=218 && y<=234)for(int j=0;j<16;j++) {
+        int x=152+10*j+(234-y)/3;
+        unsigned c=j>=13?0xfb07:j>=11?AMBER:MINT;
+        bool lit=r->car.rpm>500*j;
+        unsigned face=lit?c:car_mix(c,INK,6);
+        if(y==218 || y==219)face=car_mix(WHITE,face,lit?10:4);
+        if(y>=232)face=car_mix(face,INK,20);
+        int blend=(234-y)%3;
+        fill(p,x+1,x+8,face);
+        p[x]=car_mix(INK,face,blend*11);
+        p[x+8]=car_mix(face,INK,blend*11);
+    }
 }
+// Round each channel independently. Two interleaved shades retain half
+// steps in RGB565 without a temporal pattern or a second framebuffer.
+static uint16_t sky_sample(unsigned a,unsigned b,int t,int round)
+{
+    int red=(int)(a>>11)*t+(int)(b>>11)*(256-t);
+    int green=(int)((a>>5)&63)*t+(int)((b>>5)&63)*(256-t);
+    int blue=(int)(a&31)*t+(int)(b&31)*(256-t);
+    return (((red+round)>>8)<<11)|(((green+round)>>8)<<5)|((blue+round)>>8);
+}
+
 #include "windscreen.inc"
 static void finish_row(const scene *s,uint16_t *p,unsigned y)
 {
     const race *r=s->user;
     if(y>=24 && y<(unsigned)road.skyline) {
-        const uint16_t *sky=r->course==2?winter_sky:panorama[r->course?1:2];
+        const uint16_t *sky=r->course==2?winter_sky:r->course?copper_sky:pine_sky;
         int dy=(int)y-road.skyline+56;
-        unsigned bg=tint(r->course==2?0xc439:r->course?0xfc89:0xff59,
-                         r->course==2?0x109:r->course?0x596f:0x1bf7,(y-24)*32/(road.skyline-24));
+        unsigned low=r->course==2?0xc439:r->course?0xfc89:0xff59;
+        unsigned high=r->course==2?0x109:r->course?0x596f:0x1bf7;
+        int t=(y-24)*256/(road.skyline-24);
+        uint16_t bg[2]={sky_sample(low,high,t,64),sky_sample(low,high,t,192)};
         int sy=y-(road.skyline-43);
         // Unpack a single parallax layer per row. The sun touches at
         // most 67 columns, so leave the rest on a simple palette path.
         int shift=road.drift+(dy>35?road.drift/3:0);
         const uint16_t *tiles=dy<0?NULL:sky+16+dy*128;
-        int halo=r->course==2?7:34;
+        int halo=r->course==2?8:34;
         for(int x=0;x<320;x++)if(p[x]==SKY_KEY) {
             unsigned u=(x+shift)&511;
             unsigned n=tiles?(tiles[u>>2]>>(4*(u&3)))&15:0;
-            unsigned c=n?sky[n]:bg;
+            unsigned c=n?sky[n]:bg[(x+y)&1];
             int dx=x-road.sun;
             if(abs(dx)<halo && abs(sy)<halo){
                 int d=dx*dx+sy*sy;
-                if(!n && d<49)c=r->course==2?0xdedf:0xfffa;
-                else if(r->course!=2 && d<1156)c=car_mix(0xff11,c,(1156-d)/85);
+                if(r->course!=2 && d<1156)c=car_mix(0xff11,c,(1156-d)/85);
+                if(!n && d<56)c=car_mix(r->course==2?0xdedf:0xfffa,c,d<=40?32:2*(56-d));
             }
             p[x]=c;
         }
     }
     if(!road.view)hero_row(p,y);
     else if(road.view==3 && y>=24 && y<213) cockpit(r,p,y);
-    else if(road.view==1 && y>=189) {
-        int pad=1200/(y-184);
-        fill(p,pad,320-pad,0x1084);fill(p,pad+8,312-pad,road.sedan?0xad76:0xe926);
-        fill(p,144,176,WHITE);
-    }
+    else if(road.view==1 && y>=192 && y<213) bonnet(r,p,y-192);
     if(y>=24 && y<213 && r->mode==RACING) weather(r,p,y);
     hud(r,p,y);
     if(r->battery_warning && y<22) {
@@ -522,15 +625,17 @@ void race_scene(scene *s,race *game,unsigned frame)
         patch a=road_at(r,d);
         if(d<0)a.z=d;
         vec3 left=roadside(a,-a.width),right=roadside(a,a.width);
-        if(d>start && (left.z>1 || right.z>1 || prev.z>1 || last.z>1))
-            ribbon(prev,last,right,left,d-4,0);
+        if(d>start)ribbon(prev,last,right,left,d-4,0);
         if(d>start && (c || (d>=580 && d<=632))) {
             patch b=road_at(r,d-4);
             if(d<=0)b.z=d-4;
             bank_faces(s,b,a,d-4,1,c);bank_faces(s,b,a,d-4,-1,c);
         }
-        if(d>start && d>4 && r->quality && (left.z>2 || right.z>2) &&
-           c<2 && !(c==0 && d>576 && d<=632)) {
+        // The outer bank extends another 9 m and can still be in front of
+        // the camera when both road edges are behind it on a hairpin.
+        if(d>start && d>4 && r->quality && c<2 && !(c==0 && d>576 && d<=632) &&
+           (left.z>=RALLY_NEAR-9 || right.z>=RALLY_NEAR-9 ||
+            prev.z>=RALLY_NEAR-9 || last.z>=RALLY_NEAR-9)) {
             int side=c?1:d/120%2?1:-1;
             patch b=road_at(r,d-4);
             vec3 u=roadside(b,side*(b.width+9)),v=roadside(a,side*(a.width+9));
