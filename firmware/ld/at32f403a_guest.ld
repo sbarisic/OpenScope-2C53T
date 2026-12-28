@@ -129,7 +129,7 @@ SECTIONS
                    .rodata.garage .rodata.friction .rodata.ratio
                    .rodata.hud_font_index .rodata.hud_font_micro
                    .rodata.hud_font_small .rodata.hud_font_large .rodata.hud_font_step_*)
-    *arcade/voxel.o(.text.voxel_* .text.islands .text.shoreline)
+    *arcade/city.o(.text.city_column .text.city_background* .text.foreground* .text.city_pair .text.pavement .text.part .text.actor)
     *(.text.fast .text.fast.*)
     . = ALIGN(4);
     _efast = .;

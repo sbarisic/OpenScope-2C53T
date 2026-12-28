@@ -2,12 +2,12 @@
 
 The `gamedev` branch runs a dedicated gaming guest on the AT32F403A and a custom scanline processor in the Gowin FPGA. It keeps both processors busy while sending a 320 × 240 RGB565 image to the ST7789V. The games run without a PC. Use USB for measurements, development updates and frame capture.
 
-| Ridge Run | Beacon Isle |
+| Ridge Run | Palm Quay |
 | --- | --- |
-| ![Gravel stage using the chase camera](gpu22/pine.png) | ![Beacon Isle with two of five gems collected](gem.png) |
-| Start in practice or compete against the clock on three rally stages. | Collect the five gold beacons. Dig out blocks and use them to build steps. |
+| ![Gravel stage using the chase camera](gpu22/pine.png) | ![Palm Quay in the software renderer](quay/drive.png) |
+| Start in practice or compete against the clock on three rally stages. | Take delivery jobs, swap cars and explore the coast. |
 
-The 2C53T checks each FPGA row against the software reference, draws the car and instruments on the MCU and sends the completed image over USB. This verifies pixels but cannot measure physical panel tearing.
+Palm Quay images here show the 320 × 240 software renderer. For handheld captures, the 2C53T checks each FPGA row against the software reference, draws the car and instruments on the MCU and sends the completed image over USB. This verifies pixels but cannot measure physical panel tearing.
 
 ## Preview the current build
 
@@ -24,9 +24,9 @@ scripts\gpu_preview.cmd --verify
 scripts\gpu_preview.cmd
 ```
 
-The Windows preview starts muted. Press **M** to play the same procedural engine, tyre and island effects through the PC. Switch away from the window to silence playback. The headless check only evaluates samples in memory.
+The Windows preview starts muted. Press **M** to play the same procedural engine and tyre effects through the PC. Switch away from the window to silence playback. The headless check only evaluates samples in memory.
 
-Press **1** for Ridge Run, **2** for Beacon Isle or **3** for the GPU demo. Press **P** to toggle the pilot. Use arrows to drive, Space or Enter for OK and Esc to exit. Press T to select the event, H for handbrake, C for MOVE, V for SELECT, A and D for CH1 and CH2, and R for recovery. In Beacon Isle, A and D strafe, Q digs, E builds and N generates an island.
+Press **1** for Ridge Run, **2** for Palm Quay or **3** for the GPU demo. Press **P** to toggle the pilot. Use arrows to drive, Space or Enter for OK and Esc to exit. Press T to select the event, H for handbrake, C for MOVE, V for SELECT, A and D for CH1 and CH2, and R for recovery. In Palm Quay, Q enters or leaves a car, E takes a job or switches weapons on foot, N toggles the map, A slides or fires, and D sprints on foot.
 
 F1–F3 compare native, four-fifths and half rows in the preview. F4–F9 reset to six practice points at 0, 95, 205, 272, 385 and 535 metres. The preview runs the game code and pixel interpreter on the PC. Measure frame rate and SPI timing on the handheld.
 
@@ -72,11 +72,37 @@ Try the gravel practice stage at about 50 km/h. Hold UP and steer into a bend, t
 
 The horizontal bar measures signed sideslip. The angle appears after 0.1 seconds of sustained rear slip above 5 m/s. Straight wheelspin, impacts and airborne time do not qualify. Drift uses a simulated limited-slip rear differential, slower throttle response and quicker countersteering. The automatic gearbox checks road speed before upshifting under wheelspin. These are game tuning choices.
 
-## Building on Beacon Isle
+## Exploring Palm Quay
 
-![Build view showing a highlighted tile](aim.png) ![The same tile after digging one block](dug.png)
+Press **CH2** or choose **Palm Quay** at the launcher. You start in a silver sedan on the waterfront grid. Stop beside a parked car, press **MOVE** to get out, walk up to the other car and press **MOVE** again. Nine cars are available across 36 blocks. The traffic moves independently. The chase camera uses a lightweight 10–12 panel car body. On foot, the shoulder camera follows an articulated character with a distance-based stride, moving arms, a weapon stance and recoil. The handheld and interactive preview render the background at 320 × 120, then composite the player and instruments at 320 × 240. The waterfront has sailboats, street lamps, café umbrellas and 84 moving pedestrians.
 
-Press **AUTO** to pause, **OK** to switch between Scout and Build cameras, then **AUTO** to resume. Build looks down at the square 1.6 metres ahead. The number in the lower right shows its height. Dig with MOVE and place with SELECT. The top right shows how many blocks you carry. Both views use the same controls. Gold beacons are protected until collected.
+| Driving | Walking |
+| --- | --- |
+| ![Palm Quay from behind the sedan](quay/waterfront.png) | ![Out of the car on the boulevard](quay/walk.png) |
+
+| Uptown delivery | On foot during a pursuit |
+| --- | --- |
+| ![Current objectives at top left](quay/job.png) | ![Over-shoulder view with ammo, health and a responding patrol](quay/action.png) |
+
+* Press **SELECT** in a car to take a 45-second delivery. Follow the gold marker. Reach it in a car to collect 100 plus a time bonus. Each successful job advances to the next of six destinations. If you run out of time, press SELECT to try again.
+* The minimap faces north. Mint shows your position and direction. **TRIGGER** opens the full map with white dots for parked cars. The map and pause screens freeze the delivery timer.
+* On foot, turn toward a visible target and watch the crosshair turn gold. Hold CH1 to fire. SELECT switches between a 10-round pistol and a 24-round SMG. Empty magazines reload automatically. A shot startles nearby pedestrians. A hit makes a pedestrian fall and temporarily takes them out of play.
+* A hard collision or firing a weapon attracts a patrol. Keep more than 45 metres away for 3.5 seconds or let the pursuit timer expire. A hit raises the alert to two diamonds. Officers can leave their vehicle and fire back. Shooting an officer raises the alert to three diamonds and can bring reinforcements. Getting caught or losing all health costs up to 100 and cancels the delivery. Health regenerates once pursuit ends.
+* The upper left lists your objective, distance and remaining time. Cash and speed sit at the bottom of the full-height view. On foot, weapon, ammunition and health replace the speed display. **OK** pauses and shows controls.
+
+### Palm Quay on the 2C53T
+
+These are short tests on one handheld at 240 MHz core and 60 MHz SPI. Firmware CRC `fb3f23b8` was verified after the restart. Each automated route ran for seven seconds. The timing counters measure completed frame transfers and exclude panel scanout.
+
+| Scene | Previous full-row FPS | Paired background FPS | Worst paired frame |
+| --- | ---: | ---: | ---: |
+| Delivery | 20.13 | 34.37 | 30.17 ms |
+| Sprint | 19.12 | 32.82 | 31.27 ms |
+| Pursuit on foot with gunfire | 19.38 | 33.80 | 31.11 ms |
+| Patrol chase by car | 19.53 | 33.04 | 31.64 ms |
+| Waterfront | 17.47 | 35.20 | 30.11 ms |
+
+Three additional runs used USB button events with sound enabled. Driving averaged 33.19 FPS, sprinting 32.79 FPS and firing the SMG 32.84 FPS. The last run registered 32 shots, a three-diamond alert and a deployed officer. Across the eight runs, all 1,718 frames finished within 40 ms. The longest took 32.39 ms. All eight finished at the highest scene quality. These results cover about 51 seconds of gameplay.
 
 ## Playing
 
@@ -84,23 +110,21 @@ Both games show **LOW BAT** at the top when a filtered reading reaches 3.50 V or
 
 LEFT and RIGHT select a game. OK launches it. CH1 and CH2 are direct shortcuts. MENU leaves a game. POWER exits from the launcher. SELECT opens the display tests. PRM on the launcher cycles through SPI speeds. The star marks the experimental 60 MHz setting.
 
-| Control | Ridge Run | Beacon Isle |
+| Control | Ridge Run | Palm Quay |
 | --- | --- | --- |
 | UP / DOWN | Select car on the grid, throttle / brake on the road | Forward / reverse |
 | LEFT / RIGHT | Choose a stage in Time Trial, steer during play | Turn |
-| OK | Start, skip countdown, pause, resume or retry | Jump, change camera while paused or replay after finishing |
-| AUTO | Return to the road | Pause or resume |
-| CH1 / CH2 | Manual downshift / upshift, replay in Pause or Results | Strafe |
-| MOVE / SELECT | Cycle driving camera / toggle notes | Dig / place ahead |
-| TRIGGER | Choose event at the start | Generate a new island |
+| OK | Start, skip countdown, pause, resume or retry | Pause or resume |
+| AUTO | Return to the road | Return to an intersection |
+| CH1 / CH2 | Manual downshift / upshift, replay in Pause or Results | Slide in car or fire on foot / sprint on foot |
+| MOVE / SELECT | Cycle driving camera / toggle notes | Enter or exit car / take job or switch weapon on foot |
+| TRIGGER | Choose event at the start | Toggle map |
 | PRM | Handbrake, or mute while paused | Mute or unmute |
 | SAVE | Toggle FPS | Toggle FPS |
 
-Each island has its own layout, starting terrain and five collectible beacons. The small cyan number next to the timer identifies the island modulo 1,000. The arrow shows the direction you face on the map. Finish an island and press OK to retry for a better time. TRIGGER generates a new island and clears the previous best.
+Both games use procedural engine sounds. Palm Quay switches to short gunshot effects on foot and silences sound during pause and map use. The mute setting follows you between games. Scene tests stay silent.
 
-Racing uses engine, tyre and impact effects. Beacon Isle plays short cues when you jump, dig, place a block, collect a beacon or finish an island. The mute setting follows you between games. The full `drive` benchmarks exercise the racing audio. Scene tests stay silent.
-
-Both games start at **60 MHz SPI** with the core at 240 MHz. This exceeds the SPI rating. Use PRM at the launcher to select 30 MHz (240 MHz core) or 48 MHz (192 MHz core) if you see artifacts or instability. An error on return from a game selects 30 MHz. The launcher returns to the 240 MHz core on exit from play. All game state is volatile. Rebooting loses the session best and island edits.
+Both games start at **60 MHz SPI** with the core at 240 MHz. This exceeds the SPI rating. Use PRM at the launcher to select 30 MHz (240 MHz core) or 48 MHz (192 MHz core) if you see artifacts or instability. An error on return from a game selects 30 MHz. The launcher returns to the 240 MHz core on exit from play. All game state is volatile. Rebooting loses the session best and city progress.
 
 ## Building
 
@@ -114,7 +138,7 @@ bash fpga/build_gpu.sh
 make -C firmware -f gpu.mk -j8 MANAGED=1 build/arcade/arcade.arc3
 ```
 
-The test script checks the rally physics, timing, packet bounds and replays, alongside the update, audio and island tests. The legacy circuit fixtures exercise 13,320 crowded scenes and 3,000 close formations. It then runs SPI tests and compares two cube frames, all three courses and one island scene in Icarus Verilog. Add `REPLAY=1` for full circuit replays at five display rates. For the rally use the Windows preview verification command above. Set `STRESS_POSES=100000` with `SANITIZE=1` to extend both the racing and island memory checks. The build simulates the transport and span core before place and route. The generated header contains a compressed nonzero byte stream followed by its bitmap in one member. The FPGA build checks the firmware loader against every bit of the final SSPI file. The MCU checks the CRC of the complete expanded wire image before shifting it into volatile FPGA configuration memory.
+The test script checks the rally physics, timing, packet bounds and replays, alongside the update, audio, Palm Quay and legacy island tests. The legacy circuit fixtures exercise 13,320 crowded scenes and 3,000 close formations. It then runs SPI tests and compares two cube frames, all three courses and one island scene in Icarus Verilog. Add `REPLAY=1` for full circuit replays at five display rates. For the rally use the Windows preview verification command above. Set `STRESS_POSES=100000` with `SANITIZE=1` to extend both the racing and island memory checks. The build simulates the transport and span core before place and route. The generated header contains a compressed nonzero byte stream followed by its bitmap in one member. The FPGA build checks the firmware loader against every bit of the final SSPI file. The MCU checks the CRC of the complete expanded wire image before shifting it into volatile FPGA configuration memory.
 
 ### Check the compiled renderer
 
@@ -187,9 +211,9 @@ Use a fresh filename for each capture. A `.png` suffix saves a viewable image. O
 
 Run `python scripts/test_gpu_host.py` to test the console helpers with a fake device. For the bit-level SPI simulation, use `bash scripts/gpu_replay.sh` with Verilator. Pass `1` for every simulation tick. The full test can take tens of minutes.
 
-Run `gpu_controls.py` from the fresh launcher with both games idle and the default 60 MHz profile selected. It launches each game, moves on the island, checks the camera and block inventory with sound muted, switches the race course, time trial and replay cameras, stops each game and checks the clock and running image after each return.
+Run `gpu_controls.py` from the fresh launcher with both games idle and the default 60 MHz profile selected. It launches each game, checks entering and leaving a car, accepting a job and toggling the map on city builds, switches the race course, time trial and replay cameras, stops each game and checks the clock and running image after each return.
 
-On a matching guest at the idle 240 MHz launcher, `python scripts/gpu_games.py SERIAL NEW_FOLDER` checks RAM and representative frames, then measures eighteen silent scenes on GPU 2.1, including both replay views. GPU 2.0 runs the original fourteen scenes. This test temporarily selects the 192 MHz core and 48 MHz SPI and switches back on success. Use `--speed 60` for the default game clock or `--speed 30` for the slower setting. Both keep the core at 240 MHz. On a failure the script stops at the failing stage. Check status and the clock before continuing. Device commands never retry an update.
+On a matching guest at the idle 240 MHz launcher, `python scripts/gpu_games.py SERIAL NEW_FOLDER` checks RAM and representative frames, then measures eighteen silent scenes on GPU 2.1, including both replay views. Palm Quay builds use the boulevard and waterfront for the two city trials. GPU 2.0 runs the original fourteen scenes. This test temporarily selects the 192 MHz core and 48 MHz SPI and switches back on success. Use `--speed 60` for the default game clock or `--speed 30` for the slower setting. Both keep the core at 240 MHz. On a failure the script stops at the failing stage. Check status and the clock before continuing. Device commands never retry an update.
 
 Run `python scripts/gpu_drive.py SERIAL runs.jsonl 0 1 4 6 7 8 9` from the idle launcher for all stages followed by practice in each camera. Use a fresh filename and keep USB connected. The [protocol](protocol.md) lists alternate car runs. For a silent test use `python scripts/gpu_pilot.py SERIAL pine pine.json --speed 30` or choose `copper`.
 

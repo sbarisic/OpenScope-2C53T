@@ -31,6 +31,9 @@ endif
 HAL_C := $(filter at32f403a_lib/% FreeRTOS/%,$(C_SOURCES))
 BOARD := $(addprefix src/drivers/,buzzer_pwm.c button_scan.c lcd.c power.c watchdog.c battery.c boot_asset.c usb_debug.c fault.c rtt.c dfu_boot.c)
 FILES := $(HAL_C) $(BOARD) src/at32f403a_407_clock.c src/tasks/keys.c $(wildcard src/gpu/*.c)
+ifeq ($(MANAGED),1)
+FILES := $(filter-out src/gpu/voxel.c,$(FILES))
+endif
 OBJS := $(addprefix $(DOBJ)/,$(notdir $(FILES:.c=.o))) $(DOBJ)/startup.o
 vpath %.c $(sort $(dir $(FILES)))
 # Keep the renderer, DMA path, interrupt handlers and timer loops fast.

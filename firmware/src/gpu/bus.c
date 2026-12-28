@@ -96,7 +96,7 @@ unsigned configure(void)
 #define PANEL DMA2_CHANNEL1
 #define HALF ((1u<<10)|(1u<<8))
 _Static_assert(sizeof(struct graphics)<=UPDATE_LIMIT,"scene RAM budget");
-island *world(void) {return &storage.gfx.voxel;}
+secondary *world(void) {return &storage.gfx.voxel;}
 static uint32_t saved[2];
 static uint16_t dummy;
 static uint32_t panel_start;
@@ -224,6 +224,7 @@ static bool panel_finish(dma_channel_type *ch)
 static void index_clear(void) { queued.copies=0;queued.draining=false; }
 #endif
 static unsigned cast_cycles;
+#ifndef GPU_RALLY
 static void profile_column(void)
 {
     unsigned tick=DWT->CYCCNT;
@@ -231,6 +232,7 @@ static void profile_column(void)
     cast_cycles+=DWT->CYCCNT-tick;
 }
 
+#endif
 static void prepare_next(void);
 static bool pending_line;
 static bool spi_words(uint16_t *src,volatile uint16_t *dst,unsigned n,bool work)
@@ -255,6 +257,7 @@ static bool spi_words(uint16_t *src,volatile uint16_t *dst,unsigned n,bool work)
         if (DWT->CYCCNT-start>budget) return fail(15);
         if (work) geometry();
         if (pending_line) prepare_next();
+#ifndef GPU_RALLY
 #ifdef GPU_INDEX_TEST
         else if (n==160 && (run.path==ISLAND || run.path==ISLAND_FAST) &&
                  world()->next_column<VIEW_W && DWT->CYCCNT-start+1024 < n*(64u<<run.br))
@@ -265,6 +268,7 @@ static bool spi_words(uint16_t *src,volatile uint16_t *dst,unsigned n,bool work)
         else if ((run.path==ISLAND || run.path==ISLAND_FAST) && n==320 && world()->next_column<VIEW_W &&
                  DWT->CYCCNT-start+12500 < n*(64u<<run.br))
             profile_column();
+#endif
     }
     SPI3->ctrl2=0;
     TX->ctrl=RX->ctrl=0;

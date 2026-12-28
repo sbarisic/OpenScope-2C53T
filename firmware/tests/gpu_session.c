@@ -127,6 +127,7 @@ static void step(unsigned n)
         session_step(ms);
     }
 }
+#ifndef GPU_RALLY
 static race drive(unsigned period,unsigned start_time)
 {
     static const struct { unsigned at,keys; } sequence[]={
@@ -215,6 +216,8 @@ static void combinations(void)
     puts("PASS simulated keypad: debounce, throttle/brake plus steering, phantom MENU suppression");
 }
 
+#endif
+
 // No real port. Accept one newline-delimited message at a time from the
 // Python transport harness. An @ line advances simulated time locally.
 static int bridge(void)
@@ -290,6 +293,35 @@ int main(int argc,char **argv)
     puts("PASS clock transitions, bounds, injected ACK failure, restore and lockout");
     return 0;
 #endif
+#ifdef GPU_RALLY
+    // Compare every post-composite pixel, including the first and last
+    // LCD rows, after the simulated indexed SPI and asynchronous DMA path.
+    render=true;
+    issue("pad 4 200\n","OK\n");
+    step(12);
+    assert(active && interactive && run.path==ISLAND_FAST && index_enabled);
+    assert(world()->driving==1 && playing);
+    check_power(3500,0,false);
+    physical_event((key_event_t){ms,KEY(BTN_SELECT),0,0});
+    step(3);
+    physical_event((key_event_t){ms,0,0,0});
+    step(3);
+    assert(world()->battery_warning);
+    assert(world()->clock && written==WIDTH*HEIGHT);
+    scene *s=&storage.gfx.scene;
+    city_scene(s,world());
+    for(unsigned y=0;y<HEIGHT;y+=2){
+        packet row;
+        uint16_t pair[WIDTH*2];
+        encode_line(s,&row,y);
+        assert(reference(&row,pair,atlas));
+        city_pair(s,pair,y);
+        assert(!memcmp(pixels+y*WIDTH,pair,sizeof pair));
+    }
+    issue("stop\n","OK\n");
+    assert(!active && !dma && !playing);
+    puts("PASS Palm Quay full HUD and scene, indexed DMA against RGB565 reference");
+#else
     char exact[193];
     memset(exact,'x',sizeof exact-1);
     exact[192]=0;
@@ -465,4 +497,5 @@ int main(int argc,char **argv)
     printf("PASS physical input timeline, 1..70 ms frame periods, tick wrap, %u ticks\n",base.elapsed);
     combinations();
     puts("PASS sessions: USB handoff, DTR, idle, clock, staging lifetime, controls and mute");
+#endif
 }

@@ -45,7 +45,7 @@ def machine(folder,name):
         # A larger car pushed the encoder through the fast flash boundary.
         # Check the final addresses even if an object path stops matching.
         for hot in ('encode_line', 'compact_bar', 'race_scene', 'race_tick',
-                    'engine_fill', 'TMR6_GLOBAL_IRQHandler', 'voxel_column'):
+                    'engine_fill', 'TMR6_GLOBAL_IRQHandler', 'city_column'):
             assert base <= sym[hot] < sym['_efast'] <= 0x08020000, hot
     entry = int((folder/(name+'.entry')).read_text().split()[0],16)
     shim = (folder/(name+'.shim')).read_bytes()
@@ -97,7 +97,7 @@ def run(folder, count_columns=False):
     column_instructions = 0
     if count_columns:
         from unicorn import UC_HOOK_CODE
-        start = sym['voxel_column']
+        start = sym.get('city_column') or sym['voxel_column']
         end = min(address for address in sym.values() if address > start)
 
         def visit(uc, address, size, data):
@@ -135,7 +135,7 @@ def run(folder, count_columns=False):
     (folder/'target.capture').write_bytes(recording)
     if count_columns:
         assert column_instructions > 0
-        print(f'{column_instructions} voxel_column instruction hooks in eight island fixtures')
+        print(f'{column_instructions} column instruction hooks in eight secondary fixtures')
     print(f'{packets} ARM packets identical to native')
     print(f'{CASES} ARM scenes, {total} pixels differ from native, deepest stack write {peak} bytes')
 
@@ -144,7 +144,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('folder',type=Path,nargs='?',default=Path('firmware/build/gpu-index'))
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--count-columns',action='store_true',help='count voxel_column instruction hooks')
+    mode.add_argument('--count-columns',action='store_true',help='count column instruction hooks')
     mode.add_argument('--cdc',action='store_true',help='test the USB receive handler instead')
     args=parser.parse_args()
     if args.cdc:

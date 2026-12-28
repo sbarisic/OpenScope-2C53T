@@ -80,6 +80,8 @@ def run(port, folder, speed, seconds, busy):
     folder.mkdir(exist_ok=False)
     features = query(port, '?').split()
     scenes = RALLY_SCENES if 'rally' in features else SCENES21 if 'gpu21' in features else SCENES
+    if 'city' in features:
+        scenes = scenes[:-2] + (('Palm Quay boulevard', 'island', 0), ('Palm Quay coast', 'islandfast', 3))
     metadata = dict(bytes=size, crc32=f'{crc:08x}', spi_mhz=speed, seconds=seconds,
                     queries=busy, scenes=scenes)
     (folder/'run.json').write_text(json.dumps(metadata, indent=2))
@@ -114,7 +116,9 @@ def run(port, folder, speed, seconds, busy):
                 if uploads < 18 or (uploads-18)%4:
                     raise RuntimeError('invalid texture page replacement count')
             expected = (expected*r['frames']+uploads)/r['frames']
-        if not (121 <= packets < 241 if path == 'islandfast' else packets == expected):
+        if path == 'islandfast' and 'city' in features:
+            expected = 121
+        if not (121 <= packets < 241 if path == 'islandfast' and 'city' not in features else packets == expected):
             raise RuntimeError('unexpected packet count')
         rows.append(dict(scene=name, fps=r['fps'], p50_ms=r['p50_ms'], p99_ms=r['p99_ms'],
                          worst_ms=r['max_ms'], packets=packets, spi_bytes=p['wire_per_frame'],
@@ -145,4 +149,8 @@ if __name__ == '__main__':
         time.sleep(.25)
         port.reset_input_buffer()
         results = run(port, args.new_folder, args.speed, args.seconds, args.busy)
-        print(f"Compact island throughput relative to normal: {results[-1]['fps']/results[-2]['fps']:.2f}x")
+        if results[-1]['scene'].startswith('Palm Quay'):
+            for row in results[-2:]:
+                print(f"{row['scene']}: {row['fps']} FPS")
+        else:
+            print(f"Compact island throughput relative to normal: {results[-1]['fps']/results[-2]['fps']:.2f}x")

@@ -25,7 +25,7 @@ if ! gcc -march=native -dM -E - </dev/null | grep -E '^#define (__FMA__|__ARM_FE
     echo "An FMA-capable native compiler target is required for packet parity." >&2
     exit 1
 fi
-gcc "${C[@]}" -march=native -ffp-contract=fast "$T" "$G"/{raster,race,voxel}.c -lm -o "$O/target-ref"
+gcc "${C[@]}" -march=native -ffp-contract=fast "$T" "$G"/{raster,race,voxel,city}.c -lm -o "$O/target-ref"
 "$O/target-ref" > "$O/target.frames"
 "${P}gcc" "${C[@]}" -mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16 \
     -DTARGET_FIXTURE -nostdlib -Wl,--just-symbols="$O/$ELF",-Ttext=0x08100000,-e,fixture \

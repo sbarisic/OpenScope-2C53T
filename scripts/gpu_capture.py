@@ -27,6 +27,10 @@ def png(pixels):
 
 
 def capture(port, name, preset):
+    if name == 'citycheck':
+        if 'city' not in query(port, '?').split():
+            raise ValueError('Palm Quay requires a city-capable guest')
+        name = 'islandcheck'  # preserve the second game's USB path ID
     if name not in ('compare', 'racecheck', 'islandcheck') or preset not in range(24 if name=='racecheck' else 8):
         raise ValueError('invalid capture path or preset')
     path = PATHS.index(name)
@@ -62,7 +66,7 @@ def capture(port, name, preset):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('serial')
-    p.add_argument('path', choices=['racecheck', 'compare', 'islandcheck'])
+    p.add_argument('path', choices=['racecheck', 'compare', 'islandcheck', 'citycheck'])
     p.add_argument('preset', type=int, choices=range(24))
     p.add_argument('output', type=Path, help='new .png file or raw little-endian RGB565 output')
     a = p.parse_args()

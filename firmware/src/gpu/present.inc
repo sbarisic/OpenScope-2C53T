@@ -41,8 +41,12 @@ static bool present(void)
     if (land) world()->quality=run.budget.level;
     if (is_race(run.path))
         race_scene(&g->scene,&game,run.frames);
+#ifdef GPU_RALLY
+    else if (land || run.path==ISLAND_CHECK) city_scene(&g->scene,world());
+#else
     else if (land && run.frames && world()->draw) voxel_prepare(&g->scene,world(),true);
     else if (land || run.path==ISLAND_CHECK) voxel_scene(&g->scene,world());
+#endif
     else demo(&g->scene,run.frames+(run.path==CUBE_CHECK?29*run.pattern:0));
     run.scene_us+=(DWT->CYCCNT-tick)/US;
     bool compare=run.path==CUBE_CHECK || run.path==RACE_CHECK || run.path==ISLAND_CHECK;
@@ -114,7 +118,12 @@ static bool present(void)
         }
         previous=0x800|cmd[1];
         unsigned copies=race_scale?race_rows(path,game.mode,y):
-                        compact?voxel_rows(world(),y):1;
+#ifdef GPU_RALLY
+                        run.path==ISLAND_FAST?2:
+#else
+                        compact?voxel_rows(world(),y):
+#endif
+                        1;
         next_row=y+copies;
         next_slot=slot^1;
         pending_line=y<240 && !compare && run.path!=SERIALIZED;
@@ -141,8 +150,14 @@ static bool present(void)
 #endif
         if (buffered && y) {
             uint16_t *line=g->repeat[slot];
-            if (g->scene.composite) g->scene.composite(&g->scene,line,y-repeat);
-            if (repeat==2) memcpy(line+320,line,640);
+#ifdef GPU_RALLY
+            if (run.path==ISLAND_FAST) city_pair(&g->scene,line,y-repeat);
+            else
+#endif
+            {
+                if (g->scene.composite) g->scene.composite(&g->scene,line,y-repeat);
+                if (repeat==2) memcpy(line+320,line,640);
+            }
             if (draining && !panel_finish(PANEL)) return false;
             panel_start_dma(PANEL,line,320*repeat);
             draining=true;
@@ -175,7 +190,9 @@ static bool present(void)
     }
 #endif
     if (draining && !panel_finish(PANEL)) return false;
+#ifndef GPU_RALLY
     if (land) while (world()->next_column<VIEW_W) profile_column();
+#endif
     run.packets+=submitted+uploads;
     resident_pack=g->scene.skipped?NULL:g->scene.materials;
     resident_verge=g->scene.verge;

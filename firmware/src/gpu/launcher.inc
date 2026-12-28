@@ -22,6 +22,23 @@ static void artwork(unsigned which,int y,uint16_t *line)
             if (y>=67 && y<71 && abs(x-71)<20) c=abs(x-71)>8?0xff14:0x5906;
             if (y>=74 && y<77 && abs(x-71)>11 && abs(x-71)<21) c=0;
         } else {
+#ifdef GPU_RALLY
+            // Shaded hotel fronts, sea wall and a palm over the boulevard.
+            c=tint(0xff7a,0x453c,y*32/50>32?32:y*32/50);
+            if(dx*dx+dy*dy<145)c=0xfffd;
+            if(y>=44)c=y>56?0xeed6:0x3577;
+            int edge=abs(x-66),depth=y-46;
+            if(depth>0 && edge<depth*2)c=abs(edge-depth)<2?0xf6c9:0x632c;
+            if(x<65 && y>8+x/2 && y<70-x/3) {
+                c=x<33?0xf5b2:0xb6b6;
+                if((y+x/6)%8<4 && x%9>2)c=0x33b0;
+                if((y+x/6)%8==4)c=0xff9a;
+            }
+            int u=x-119,t=abs(u);
+            if(y>21 && y<68 && abs(u-(y-22)/9)<2)c=0x49a5;
+            if(t<23 && (abs(y-17-t*t/35)<4 || abs(y-25+t/3-t*t/31)<3))c=0x2307;
+            if(t<10 && abs(y-15+t/2)<4)c=0x4467;
+#else
             if (y>41) c=0x259c;
             for (int i=0;i<4;i++) {
                 int u=x-(i==0?105:i==1?25:i==2?68:127);
@@ -34,6 +51,7 @@ static void artwork(unsigned which,int y,uint16_t *line)
             if (x>=61 && x<75 && y>=22 && y<26) c=0xffff;
             if (x>14 && x<23 && y>=26 && y<51) c=0x884a;
             if (x>7 && x<30 && y>=16 && y<38) c=x<18?0x46ed:0x14e9;
+#endif
         }
         line[x]=c;
     }
@@ -88,20 +106,21 @@ static void launcher(void)
             lcd_fill_rect(x,37,2,84,fill);
             lcd_fill_rect(x+146,37,2,84,fill);
             lcd_fill_rect(x,121,148,30,fill);
-            lcd_draw_string(x+(i?30:38),128,i?"BEACON ISLE":
 #ifdef GPU_RALLY
-                "RIDGE RUN"
+            lcd_draw_string(x+38,128,i?"PALM QUAY":"RIDGE RUN"
 #else
-                "NIGHT RUN"
+            lcd_draw_string(x+(i?30:38),128,i?"BEACON ISLE":"NIGHT RUN"
 #endif
                 ,i==focus?bg:white,fill);
         }
         // Fixed-width labels overwrite the old instructions directly.
-        lcd_draw_string(12,162,focus?"Arrows move  OK jump  CH1/2 strafe":"Up throttle  Down brake  L/R steer",white,bg);
-        lcd_draw_string(12,181,focus?"MOVE dig  SELECT build  AUTO pause    ":
 #ifdef GPU_RALLY
+        lcd_draw_string(12,162,focus?"Arrows drive/walk  MOVE enter/exit":"Up throttle  Down brake  L/R steer",white,bg);
+        lcd_draw_string(12,181,focus?"SELECT job  TRIGGER map  OK pause     ":
             "OK start/pause  AUTO reset  PRM slide "
 #else
+        lcd_draw_string(12,162,focus?"Arrows move  OK jump  CH1/2 strafe":"Up throttle  Down brake  L/R steer",white,bg);
+        lcd_draw_string(12,181,focus?"MOVE dig  SELECT build  AUTO pause    ":
             "OK start/pause  AUTO recover  PRM mute"
 #endif
             ,dim,bg);

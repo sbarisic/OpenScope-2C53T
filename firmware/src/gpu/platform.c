@@ -102,7 +102,7 @@ static void menu(void)
     lcd_draw_string(14,97,reply,0xffff,0);
     snprintf(reply,sizeof reply,"Boot %u    Error %u    %u mV",fault,run.error,battery_read_mv());
     lcd_draw_string(14,123,reply,(fault||run.error)?0xf800:0x07e0,0);
-    lcd_draw_string(14,142,"CH1 Race   CH2 Island",0xfd20,0);
+    lcd_draw_string(14,142,"CH1 Race   CH2 Game",0xfd20,0);
     lcd_draw_string(14,160,"Arrows  Path / Speed",0xffff,0);
     lcd_draw_string(14,182,"MOVE Pattern  OK Stress",0xffff,0);
     lcd_draw_string(14,204,"MENU Stop     POWER Exit",0xffff,0);

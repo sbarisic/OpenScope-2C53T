@@ -12,12 +12,16 @@ C=(-std=c11 -O2 -Wall -Wextra -Werror -I"$G" -I"$O")
 python3 scripts/gpu_font.py firmware/src/fonts/can_font.h "$O/gpu_font_data.h"
 gcc "${C[@]}" -DGPU_RALLY firmware/tests/gpu_rally.c "$G"/raster.c -lm -o "$O/rally"
 "$O/rally" "$O/handling.csv"
+gcc "${C[@]}" -DGPU_RALLY firmware/tests/gpu_city.c "$G"/{raster,race,city}.c -lm -o "$O/city"
+"$O/city"
 gcc "${C[@]}" firmware/tests/gpu_phase.c -lm -o "$O/phase"
 "$O/phase"
 gcc "${C[@]}" -I"$O" firmware/tests/gpu_font.c -o "$O/font"
 "$O/font"
 gcc "${C[@]}" -I"$O" -Ifirmware/src/drivers firmware/tests/gpu_launcher.c "$G"/raster.c -lm -o "$O/launcher"
 "$O/launcher"
+gcc "${C[@]}" -DGPU_RALLY -Ifirmware/src/drivers firmware/tests/gpu_launcher.c "$G"/raster.c -lm -o "$O/city-launcher"
+"$O/city-launcher"
 gcc "${C[@]}" firmware/tests/gpu_console.c -o "$O/console"
 "$O/console"
 gcc "${C[@]}" firmware/tests/gpu_upload.c -o "$O/upload"
@@ -34,6 +38,10 @@ gcc "${C[@]}" firmware/tests/gpu_material.c -lm -o "$O/material"
 "$O/material"
 python3 scripts/test_gpu_host.py
 python3 scripts/test_gpu_controls.py "$O/session"
+gcc "${C[@]}" -DGPU_INDEX_TEST -DGPU_RALLY -Ifirmware/src/ui -Ifirmware/src/tasks firmware/tests/gpu_session.c firmware/src/tasks/keys.c \
+    "$G"/{raster,race,city,engine}.c -lm -o "$O/city-session"
+"$O/city-session"
+python3 scripts/test_gpu_controls.py "$O/city-session" --city
 gcc "${C[@]}" firmware/tests/gpu_padding.c -lm -o "$O/padding"
 "$O/padding"
 for test in properties mapping race trial voxel explore trace load islands present grid cost; do

@@ -18,13 +18,15 @@ static unsigned count;
 static unsigned inject,inject_row=7;
 static bool fail(unsigned code) {run.error=code;return false;}
 static void watchdog_feed(void) {}
-island *world(void) {return &storage.gfx.voxel;}
+secondary *world(void) {return &storage.gfx.voxel;}
 static void lcd_set_window(unsigned x,unsigned y,unsigned w,unsigned h)
 {
     assert(!x && !y && w==320 && h==240);
     written=0;
 }
+#ifndef GPU_RALLY
 static void profile_column(void) {voxel_column(world());}
+#endif
 static void panel_start_dma(unsigned ch,uint16_t *src,unsigned n)
 {
     assert(ch==1 && !draining && (n==320 || n==640));
@@ -124,8 +126,10 @@ static bool spi_words(uint16_t *src,volatile uint16_t *dst,unsigned n,bool work)
 #endif
     assert(reference(&p,line,atlas));
     old_tag=tag;
+#ifndef GPU_RALLY
     if (overlap && world()->next_column<VIEW_W && run.path==ISLAND_FAST)
         profile_column();
+#endif
     return true;
 }
 #include "present.inc"

@@ -75,7 +75,9 @@ Each tuple gives the span engine 64 clocks. The scheduler accounts for the two p
 
 ## Row reuse
 
-The `islandfast` path uses the same wire format. It numbers packets in submission order so a skipped row cannot cause two consecutive operations to use the same FPGA bank. Where two terrain rows match and neither has an overlay, it submits one row and duplicates the result in SRAM. Alternating DMA buffers hold up to 640 pixels each. The MCU waits for the previous LCD transfer before starting the next one and drains the last transfer before returning. The launcher uses this path. The `island` benchmark still sends every row.
+When the USB banner contains `city`, Palm Quay occupies the second game slot. The existing transport IDs for `islandcheck`, `island` and `islandfast` stay unchanged. The handheld uses `islandfast`, with 120 background rows plus a drain packet. The MCU duplicates each background and draws the character or car and HUD separately for each physical LCD row. The `island` development path and single-frame comparisons still send all 240 rows plus a drain packet. The FPGA draws road and sky spans. The MCU composites the textured buildings, actors, player and HUD after palette expansion. Use `python scripts/gpu_capture.py SERIAL citycheck 2 delivery.png` for the first job. Presets 0–7 cover free roam, walking, delivery, waterfront, pursuit, map, pause and an on-foot pursuit.
+
+On legacy voxel builds the `islandfast` path uses the same wire format. It numbers packets in submission order so a skipped row cannot cause two consecutive operations to use the same FPGA bank. Where two terrain rows match and neither has an overlay, it submits one row and duplicates the result in SRAM. Alternating DMA buffers hold up to 640 pixels each. The MCU waits for the previous LCD transfer before starting the next one and drains the last transfer before returning. The launcher uses this path. The `island` benchmark still sends every row.
 
 The experimental `race192` and `race120` trials use the same DMA pipeline. During racing they send four scene rows per five or one per two, respectively. All 320 columns are already available, so there is no horizontal downsampling. The upper and lower instrumentation, start, pause and results stay at full resolution. The paths send 204 or 147 packets per racing frame, including the final drain, compared with 241 for native. A skipped row can contain the leading edge of a triangle. The active list still consumes its starts in order. Only the scenery is approximated.
 
@@ -88,6 +90,7 @@ Use a single USB client. The parser accepts at most 63 printable characters and 
 | `status`, `clock` | Counters, supply estimate, clock and tick information |
 | `profile` | Payload words, row peak, primitive count, scene setup, encoding and overlapped column times in microseconds, packet count and quality transitions |
 | `times OFFSET` | After stopping, up to 24 durations in core cycles. Offset zero is the oldest of the last 4,096 frames. |
+| `city` | Palm Quay tick, car (0 on foot), cash, jobs completed, pursuit ticks, pause, map, job ticks remaining position in metres, health, alert level, weapon index, ammo, shots and officer deployment. Timers use 100 ticks per second. |
 | `race`, `island` | Progress and session counters. In a rally build `t` counts 10 ms ticks, `best` and `ghost` use ms and `trial` indicates championship. The legacy lap and position fields remain at 1. |
 | `vehicle` | Body, preview timer, replay flag, camera angle and samples in the tape |
 | `rally` | Event kind, metres, gear, RPM, longitudinal cm/s, yaw rate in milliradians/s, camera, notes, assists, damage, penalties and finish in ms, gates and landings. Drift-capable guests append `drift` (enabled), `slip_deg` (signed body sideslip, positive right) and `slide_ms` (current continuous slide). `tc` reports effective traction control. |
@@ -108,7 +111,7 @@ Scene setup, encoding and column rendering overlap DMA to different degrees. The
 
 ## Indexed racing returns
 
-The default FPGA and MCU builds include indexed returns. The `idx` capability in the USB banner indicates automatic format selection. Racing, including comparisons and reduced row modes, uses indexed transfers where possible. Beacon Isle and the cube default to RGB565. The long USB `pilot` benchmark always uses RGB565 to keep the race within its 4,096 timing slots.
+The default FPGA and MCU builds include indexed returns. The `idx` capability in the USB banner indicates automatic format selection. Racing, including comparisons and reduced row modes, uses indexed transfers where possible. Palm Quay uses indexed transfers in both play paths. Legacy Beacon Isle and the cube default to RGB565. The long USB `pilot` benchmark always uses RGB565 to keep the race within its 4,096 timing slots.
 
 From the idle launcher, `index 1` requests indexing for USB trials and `index 0` forces RGB565. Use `index 2` to restore automatic selection. Handheld launches always select by game. The `index` query reports enable state, shortened packets, tagged returns and expansion cycles for the most recent run. See the [measurements](benchmark.md#lossless-8-bit-return-experiment).
 

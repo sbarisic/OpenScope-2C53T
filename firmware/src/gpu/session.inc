@@ -68,6 +68,16 @@ static void command(char *s)
         if (pressed) keypress(pressed);
         return;
     }
+#ifdef GPU_RALLY
+    if (!strcmp(s,"city") && island_valid && !rx.staged) {
+        city *v=world();
+        snprintf(reply,sizeof reply,"CITY t=%u car=%d cash=%d jobs=%u heat=%d paused=%u map=%u job=%d x=%d z=%d hp=%d stars=%d weapon=%d ammo=%d shots=%u cop=%d\n",
+                 v->ticks,v->driving,v->cash,v->jobs,v->heat,v->paused,v->map,v->clock,(int)v->x,(int)v->z,
+                 v->health,v->stars,v->weapon,v->rounds[v->weapon],v->shots,v->deployed);
+        answer(reply);
+        return;
+    }
+#else
     if (!strcmp(s,"island") && island_valid && !rx.staged) {
         island *v=world();
         snprintf(reply,sizeof reply,"ISLAND t=%u gems=%u stock=%u done=%u paused=%u builder=%u\n",
@@ -75,6 +85,7 @@ static void command(char *s)
         answer(reply);
         return;
     }
+#endif
 #ifdef GPU_RALLY
     if (!strcmp(s,"physics")) {
         snprintf(reply,sizeof reply,"SOLVER ticks=%u avg_cycles=%u max_cycles=%u backlog=%u\n",
@@ -169,7 +180,7 @@ static void command(char *s)
     if (!strcmp(s,"?")) {
         snprintf(reply,sizeof reply,"GPU1 %uMHz cpu dma1 dma2 ram direct lines baseline compare cube serial racecheck race islandcheck island islandfast profile mesa race192 race120 trial pilot gpu2 gpu21 park replay"
 #ifdef GPU_RALLY
-                 " rally gpu22"
+                 " rally gpu22 city"
 #endif
 #ifdef GPU_INDEX_TEST
                  " idx"
@@ -377,7 +388,11 @@ static void session_step(unsigned now)
         changed|=(*warning!=low_power);
         *warning=low_power;
         bool still=racing ? !game.replay && ((game.mode==READY && !game.showcase) || game.mode==PAUSED || (game.mode==FINISHED && !game.finish_view)) :
+#ifdef GPU_RALLY
+                            world()->paused || world()->map;
+#else
                             world()->paused || world()->done;
+#endif
         if (panel_idle(&static_frames,still,changed,racing?1:2)) {
             // Keep the scanner, power manager and console responsive.
             vTaskDelay(1);

@@ -5,7 +5,13 @@
 #include "quality.h"
 extern race game;
 #include "voxel.h"
-island *world(void);
+#ifdef GPU_RALLY
+#include "city.h"
+typedef city secondary;
+#else
+typedef island secondary;
+#endif
+secondary *world(void);
 
 enum path { CPU, DMA1_LCD, DMA2_LCD, RAM_CHECK, DIRECT, BUFFERED, BASELINE, CUBE_CHECK, CUBE, SERIALIZED, RACE_CHECK, RACE, ISLAND_CHECK, ISLAND, ISLAND_FAST, RACE_192, RACE_120, PATHS };
 static inline bool scaled_race(unsigned path)

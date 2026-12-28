@@ -11,7 +11,7 @@
 #include <assert.h>
 
 static scene canvas;
-static island field;
+static secondary field;
 static race track;
 static uint16_t screen_pixels[HEIGHT][WIDTH],tex[TEX_WORDS];
 static unsigned mode,steps,frame_id,peak,density=RACE;
@@ -25,16 +25,27 @@ static void reset(unsigned game)
     frame_id=steps=peak=0;
     race_init(&track);
     track.detail=density==RACE?0:density==RACE_192?1:2;
+#ifdef GPU_RALLY
+    city_begin(&field);
+#else
     voxel_begin(&field,1);
+#endif
 }
 
 static void advance(unsigned held,unsigned press)
 {
+#ifdef GPU_RALLY
+    if(mode==1)race_tick(&track,held,press);
+    if(mode==2)city_tick(&field,held,press);
+    sound_tick(0,0,0);
+    field.gunshot=false;
+#else
     unsigned gems=field.found,stock=field.blocks;
     float vy=field.vy;
     if (mode==1) race_tick(&track,held,press);
     if (mode==2) voxel_tick(&field,held,press);
     sound_tick(gems,stock,vy);
+#endif
     steps++;
 }
 
@@ -42,7 +53,11 @@ static void render(void)
 {
     packet line;
     if (mode==1) race_scene(&canvas,&track,steps);
+#ifdef GPU_RALLY
+    else if(mode==2)city_scene(&canvas,&field);
+#else
     else if (mode==2) voxel_scene(&canvas,&field);
+#endif
     else demo(&canvas,steps/3);
     if (upload_count(&canvas)) {
         for (unsigned i=0;i<upload_count(&canvas);i++) {
@@ -56,6 +71,17 @@ static void render(void)
             fprintf(stderr,"Bad packet in scene %u at tick %u row %u\n",mode,steps,y);
             exit(1);
         }
+#ifdef GPU_RALLY
+        if(mode==2){
+            uint16_t pair[2*WIDTH];
+            memcpy(pair,screen_pixels[y],sizeof screen_pixels[y]);
+            city_pair(&canvas,pair,y);
+            memcpy(screen_pixels[y],pair,sizeof screen_pixels[y]);
+            memcpy(screen_pixels[y+1],pair+WIDTH,sizeof screen_pixels[y+1]);
+            y+=2;
+            continue;
+        }
+#endif
         if (canvas.composite) canvas.composite(&canvas,screen_pixels[y],y);
         unsigned n=mode==1?race_rows(density,track.mode,y):1;
         if (n==2) memcpy(screen_pixels[y+1],screen_pixels[y],sizeof screen_pixels[y]);
@@ -69,7 +95,11 @@ static void render(void)
 static void pilot(void)
 {
     if (mode==1) advance(race_pilot(&track),track.mode==READY?PAUSE:0);
+#ifdef GPU_RALLY
+    else if(mode==2){city_demo(&field);sound_tick(0,0,0);steps++;}
+#else
     else if (mode==2) advance(voxel_pilot(&field),!field.done && steps%72==0?PAUSE:0);
+#endif
     else advance(0,0);
 }
 
@@ -91,6 +121,16 @@ static void check_audio(void)
     advance(0,PAUSE);
     assert(!audible_block());
     reset(2);
+#ifdef GPU_RALLY
+    advance(GO,0);
+    assert(audible_block());
+    advance(0,GUIDE);
+    assert(!field.driving && !audible_block());
+    advance(STRAFE_L,STRAFE_L);
+    assert(field.shots==1 && audible_block());
+    for(int i=0;i<8;i++)advance(0,0);
+    assert(!audible_block());
+#else
     advance(0,DIG);
     assert(audible_block() && field.blocks==1);
     advance(0,PLACE);
@@ -101,17 +141,18 @@ static void check_audio(void)
     assert(audible_block());
     advance(0,RESET_CAR);
     assert(!audible_block());
+#endif
     reset(3);
     advance(0,0);
     assert(!audible_block());
-    puts("PASS preview audio: race, dig, place, jump, pause and silence");
+    puts("PASS preview audio and silence");
 }
 
 static int verify(void)
 {
     check_audio();
     race finish[COURSES]={0};
-    island ending={0};
+    static secondary ending;
     for (int hz=20;hz<=60;hz+=10) {
         for (unsigned course=0;course<COURSES;course++) {
             reset(1);
@@ -134,7 +175,7 @@ static int verify(void)
             else if (finish[course].elapsed!=track.elapsed || finish[course].record!=track.record ||
                      finish[course].contacts!=track.contacts || finish[course].passes!=track.passes) return 1;
             printf("%s %d Hz, %u frames, %.2f s, %u contacts, peak %u\n",
-                   #ifdef GPU_RALLY
+#ifdef GPU_RALLY
                      course==2?"Frost Valley":course?"Copper Pass":"Pine Ridge",
 #else
                      course==2?"Pine Park":course?"Red Mesa":"Night Run",
@@ -142,6 +183,17 @@ static int verify(void)
                      hz,frame_id,track.elapsed*.01,track.contacts,peak);
         }
         reset(2);
+#ifdef GPU_RALLY
+        while(steps<800){
+            unsigned next=(frame_id+1)*100/hz;
+            while(steps<next && steps<800)pilot();
+            render();
+        }
+        if(field.jobs!=1 || !field.cash)return 1;
+        if(hz==20)ending=field;
+        else if(ending.cash!=field.cash || ending.z!=field.z)return 1;
+        printf("Palm Quay %d Hz, %u frames, %d cash, peak %u\n",hz,frame_id,field.cash,peak);
+#else
         while (steps<3000 && !field.done) {
             unsigned next=(frame_id+1)*100/hz;
             while (steps<next && !field.done)
@@ -152,6 +204,7 @@ static int verify(void)
         if (hz==20) ending=field;
         else if (ending.ticks!=field.ticks || ending.x!=field.x || ending.z!=field.z) return 1;
         printf("Island %d Hz, %u frames, %.2f s, peak %u\n",hz,frame_id,field.ticks*.01,peak);
+#endif
     }
     reset(3);
     for (steps=0;steps<630;steps+=3) render();
@@ -169,7 +222,7 @@ static void title(HWND win)
 {
     const char *path=density==RACE?"native":density==RACE_192?"4/5 rows":"half rows";
     char text[164];
-    snprintf(text,sizeof text,"Arcade  |  1 Race   2 Island   3 Cube   P Pilot %s   M Sound %s   F1-F3 %s   Esc Exit",
+    snprintf(text,sizeof text,"Arcade  |  1 Ridge Run   2 Palm Quay   3 Cube   P Pilot %s   M Sound %s   F1-F3 %s   Esc Exit",
              automatic?"ON":"OFF",effects?"ON":"OFF",path);
     SetWindowTextA(win,text);
 }
@@ -188,7 +241,7 @@ static unsigned button(WPARAM key)
     case 'Q':return DIG;
     case 'E':return PLACE;
     case 'N':return NEW_ISLAND;
-    #ifdef GPU_RALLY
+#ifdef GPU_RALLY
     case 'H':return HANDBRAKE;
     case 'C':return CAM;
     case 'V':return NOTES;
@@ -222,7 +275,7 @@ static LRESULT CALLBACK window(HWND win,UINT msg,WPARAM key,LPARAM flags)
         }
         if (key=='P') {
             automatic=!automatic;
-            if (automatic && (track.mode==FINISHED || field.done)) {
+            if (automatic && (track.mode==FINISHED || mode==2)) {
                 unsigned course=track.course;
                 bool trial=track.trial;
                 reset(mode);
@@ -296,7 +349,7 @@ static int play(void)
     RECT rect={0,0,960,720};
     DWORD style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
     AdjustWindowRect(&rect,style,FALSE);
-    HWND win=CreateWindowA(wc.lpszClassName,"Arcade   |   1 Night Run     2 Beacon Isle     3 GPU demo     Esc Exit",
+    HWND win=CreateWindowA(wc.lpszClassName,"OpenScope Arcade",
         style,CW_USEDEFAULT,CW_USEDEFAULT,rect.right-rect.left,rect.bottom-rect.top,NULL,NULL,wc.hInstance,NULL);
     if (!win) return 1;
     reset(1);

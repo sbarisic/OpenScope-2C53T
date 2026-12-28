@@ -72,6 +72,18 @@ def acceptance(executable):
 
 
 if __name__ == '__main__':
+    if sys.argv[2:] == ['--city']:
+        with subprocess.Popen([str(Path(sys.argv[1]).resolve()), '--render'],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+            port = Firmware(process)
+            try:
+                gpu_controls.test(port, port.advance)
+            finally:
+                process.stdin.close()
+            if process.wait(timeout=5):
+                raise RuntimeError('city harness failed')
+        print('PASS Palm Quay and Ridge Run controls through the C renderer and DMA handlers')
+        sys.exit(0)
     with subprocess.Popen([str(Path(sys.argv[1]).resolve()), '--bridge'],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         port = Firmware(process)

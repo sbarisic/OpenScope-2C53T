@@ -55,6 +55,10 @@ static void advance_to(unsigned now)
         if (synthetic && (int32_t)(physics_at-release_at)>=0) {synthetic=0;swallowed&=mask;}
         unsigned held=keys_to_game((mask|synthetic)&~swallowed)|action;
         if (land) {
+#ifdef GPU_RALLY
+            if(interactive)city_tick(world(),held,action);
+            else city_demo(world());
+#else
             island *v=world();
             unsigned before=v->found,stock=v->blocks;
             float vy=v->vy;
@@ -66,6 +70,7 @@ static void advance_to(unsigned now)
                 else if (sound<BEACON && v->blocks!=stock) sound=v->blocks>stock?CHISEL:BUILD;
                 else if (sound==NONE && v->vy>0 && vy<=0) sound=HOP;
             }
+#endif
         } else {
             unsigned controls=interactive?held:race_pilot(&game);
 #ifdef GPU_RALLY
@@ -102,6 +107,22 @@ static void play_tick(void)
 {
     advance_to(xTaskGetTickCount());
     if (interactive && run.path==ISLAND_FAST) {
+#ifdef GPU_RALLY
+        city *v=world();
+        bool fire=v->gunshot;
+        v->gunshot=false;
+        if(!muted && !v->paused && !v->map && !v->driving){
+            if(audible && (sound!=SHOT || engine_finished() || fire))quiet();
+            sound=SHOT;
+            if(fire){engine_cue(SHOT);arcade_pwm_start();audible=true;}
+        }else if(!muted && v->driving && !v->paused && !v->map){
+            if(sound==SHOT && audible)quiet();
+            sound=NONE;
+            if(!audible)engine_reset();
+            engine_fill(&v->motor);
+            if(!audible){arcade_pwm_start();audible=true;}
+        }else if(audible)quiet();
+#else
         if (audible && (world()->paused || !world()->ticks || engine_finished())) quiet();
         if (sound!=NONE && !muted) {
             if (audible) quiet();
@@ -110,6 +131,7 @@ static void play_tick(void)
             audible=true;
         }
         sound=NONE;
+#endif
         return;
     }
     if (run.path!=RACE && run.path!=RACE_CHECK) return;
@@ -172,7 +194,11 @@ static void start(unsigned path,unsigned br,unsigned pat,unsigned sec,unsigned n
     static_frames=0;
     run.path=path;
 #ifdef GPU_INDEX_TEST
-    index_enabled=usb && index_policy<2 ? index_policy!=0 : is_race(path);
+    bool indexed=is_race(path);
+#ifdef GPU_RALLY
+    indexed|=path==ISLAND || path==ISLAND_FAST;
+#endif
+    index_enabled=usb && index_policy<2 ? index_policy!=0 : indexed;
 #endif
     run.br=br;
     run.pattern=pat;
@@ -180,13 +206,18 @@ static void start(unsigned path,unsigned br,unsigned pat,unsigned sec,unsigned n
     // The compact path repeats only identical rows. Leave the direct
     // path selectable through USB for paired measurement runs.
     if (interactive && path==ISLAND) run.path=ISLAND_FAST;
-    // The launcher shares CH1 and CH2 with island strafe.
+    // Do not pass a held launcher shortcut through to the game.
     swallowed=(mask|synthetic)&(KEY(BTN_CH1)|KEY(BTN_CH2));
     island_valid=path==ISLAND || path==ISLAND_FAST || path==ISLAND_CHECK;
     if (island_valid) {
-        voxel_begin(world(),1);
         action=0;
+#ifdef GPU_RALLY
+        city_begin(world());
+        if (usb) city_preset(world(),pat);
+#else
+        voxel_begin(world(),1);
         if (usb) island_preset(world(),pat);
+#endif
         physics_at=xTaskGetTickCount();
     }
     if (is_race(path)) {

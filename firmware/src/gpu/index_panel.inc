@@ -28,8 +28,14 @@ static bool index_submit(void)
         index_cycles+=DWT->CYCCNT-before;
     } else memcpy(line,input,640);
     scene *s=&storage.gfx.scene;
-    if (s->composite) s->composite(s,line,queued.source);
-    if (queued.copies==2) memcpy(line+320,line,640);
+#ifdef GPU_RALLY
+    if (run.path==ISLAND_FAST) city_pair(s,line,queued.source);
+    else
+#endif
+    {
+        if (s->composite) s->composite(s,line,queued.source);
+        if (queued.copies==2) memcpy(line+320,line,640);
+    }
     if (queued.draining && !panel_finish(PANEL)) return false;
     panel_start_dma(PANEL,line,320*queued.copies);
     queued.copies=0;

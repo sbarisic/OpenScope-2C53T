@@ -60,11 +60,8 @@ static void body_face(int texture,unsigned shade,body_point a,body_point b,body_
 #ifdef GPU_RALLY
 #include "sedan.inc"
 #endif
-static void hero_setup(const race *r,float dx,float eye,float z,float yaw)
+static void hero_prepare(const race *r,float dx,float eye,float z,float yaw)
 {
-    int base=r->model*4;
-    float roof=r->model==1?1.39f:r->model==2?1.18f:1.30f;
-    float rear=r->model==1?-1.26f:-.85f;
     hero.sn=gpu_sin(yaw);hero.cs=gpu_cos(yaw);
     hero.spin=gpu_cos(r->cars[0].s*2.85f);hero.roll=gpu_sin(r->cars[0].s*2.85f);
     memset(hero.rows,0,sizeof hero.rows);
@@ -86,6 +83,13 @@ static void hero_setup(const race *r,float dx,float eye,float z,float yaw)
     hero.ground=road.horizon+eye*road.lens/z;
     hero.radius=(1.34f+1.6f*fabsf(hero.sn))*road.lens/z;
     hero.drop=(.24f+2.6f*eye/z)*road.lens/z;
+}
+static void hero_setup(const race *r,float dx,float eye,float z,float yaw)
+{
+    hero_prepare(r,dx,eye,z,yaw);
+    int base=r->model*4;
+    float roof=r->model==1?1.39f:r->model==2?1.18f:1.30f;
+    float rear=r->model==1?-1.26f:-.85f;
     unsigned shade=!r->course && !road.skyline?19:32;
     #define V(X,Y,Z) ((body_point){X,Y,Z})
 #ifdef GPU_RALLY

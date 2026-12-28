@@ -4,7 +4,7 @@
 
 int main(void)
 {
-    for (enum cue c=HOP;c<=COMPLETE_ISLE;c++) {
+    for (enum cue c=HOP;c<=SHOT;c++) {
         engine_cue(c);
         unsigned energy=0,first=0,last=0;
         while (!engine_finished()) {

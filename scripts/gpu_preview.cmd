@@ -14,7 +14,7 @@ pushd firmware\build\gpu-preview
 set "G=..\..\src\gpu"
 python ..\..\..\scripts\gpu_art.py --out gpu_road_art.inc
 if errorlevel 1 exit /b 1
-cl /nologo /std:c11 /experimental:c11atomics /O2 /W3 /wd4244 /DGPU_RALLY /D_CRT_SECURE_NO_WARNINGS /I"%G%" /I. ..\..\tests\gpu_preview.c "%G%\raster.c" "%G%\race.c" "%G%\voxel.c" "%G%\engine.c" user32.lib gdi32.lib winmm.lib /Fe:arcade.exe
+cl /nologo /std:c11 /experimental:c11atomics /O2 /W3 /wd4244 /DGPU_RALLY /D_CRT_SECURE_NO_WARNINGS /I"%G%" /I. ..\..\tests\gpu_preview.c "%G%\raster.c" "%G%\race.c" "%G%\city.c" "%G%\engine.c" user32.lib gdi32.lib winmm.lib /Fe:arcade.exe
 if errorlevel 1 exit /b 1
 arcade.exe %*
 set "STATUS=%ERRORLEVEL%"

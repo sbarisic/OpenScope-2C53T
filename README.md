@@ -2,12 +2,14 @@
 
 Turn the 2C53T into a handheld arcade. The AT32 runs the games, a custom Gowin FPGA design draws the scene one row at a time, and DMA streams the result to the 320 × 240 display.
 
-| Ridge Run | Beacon Isle |
+| Ridge Run | Palm Quay |
 | --- | --- |
-| ![Silver WMB 60E on the Pine Ridge start screen](docs/gpu/gpu22/wmb.png) | ![A gold beacon catches the sunlight on the first island](docs/gpu/island.png) |
-| Drive a timed gravel, tarmac or snow stage. Manage damage between stages in a three-stage rally. | Explore a voxel island, dig and place blocks, and find five gold beacons. |
+| ![Silver WMB 60E on the Pine Ridge start screen](docs/gpu/gpu22/wmb.png) | ![Daytime waterfront drive in the Palm Quay PC renderer](docs/gpu/quay/waterfront.png) |
+| Drive a timed gravel, tarmac or snow stage. Manage damage between stages in a three-stage rally. | Explore the waterfront on foot or by car, deliver cargo and outrun patrols. |
 
 Start **Ridge Run** with CH1. Press **TRIGGER** twice to try the 600 m gravel practice stage. The silver-grey **WMB 60E** is selected by default. Change cars with UP or DOWN and press OK. Press MOVE while driving to cycle through chase, bonnet, bumper and cockpit views. Wait for the countdown before accelerating. Use PRM for the handbrake and AUTO to recover with a five-second penalty.
+
+Start [**Palm Quay**](docs/gpu/README.md#exploring-palm-quay) with CH2. Press SELECT for your first delivery and drive north toward the gold marker. Use MOVE to get out and TRIGGER for the street map. On foot, CH2 sprints, SELECT swaps weapons and CH1 fires. The city images are software renders at 320 × 240. [Handheld tests](docs/gpu/README.md#palm-quay-on-the-2c53t) averaged 32.8–35.2 FPS.
 
 See [controls and driving tips](docs/gpu/README.md#driving-ridge-run), [GPU 2.2 measurements and captures](docs/gpu/gpu-2.2-results.md) and [the GPU 2.1 circuit baseline](docs/gpu/gpu-2.1-results.md). Both games default to 60 MHz SPI at a 240 MHz core clock. The star marks the above-spec SPI speed. Press PRM in the launcher to select 30 or 48 MHz.
 

@@ -8,12 +8,26 @@ static uint8_t block[CHUNK];
 static void sound_tick(unsigned gems,unsigned stock,float vy)
 {
     if (!effects) return;
+#ifdef GPU_RALLY
+    (void)gems;(void)stock;(void)vy;
+    if(mode==2 && !field.paused && !field.map && !field.driving){
+        if(field.gunshot){engine_cue(SHOT);running=single=true;}
+        else if(!single)running=false;
+        field.gunshot=false;
+    }else if(mode==2 && !field.paused && !field.map && field.driving){
+        if(!running || single)engine_reset();
+        engine_fill(&field.motor);
+        running=true;single=false;
+    }else
+#endif
     if (mode==1 && (track.mode==RACING || track.mode==COUNTDOWN)) {
         if (!running || single) engine_reset();
         engine_fill(&track);
         running=true;
         single=false;
-    } else if (mode==2 && !field.paused && field.ticks) {
+    }
+#ifndef GPU_RALLY
+    else if (mode==2 && !field.paused && field.ticks) {
         enum cue sound=NONE;
         if (field.found>gems) sound=field.done?COMPLETE_ISLE:BEACON;
         else if (stock!=field.blocks) sound=stock>field.blocks?BUILD:CHISEL;
@@ -22,7 +36,9 @@ static void sound_tick(unsigned gems,unsigned stock,float vy)
             engine_cue(sound);
             single=running=true;
         }
-    } else running=false;
+    }
+#endif
+    else running=false;
     for (unsigned i=0;i<CHUNK;i++) {
         if (running && single && engine_finished()) running=false;
         int v=running?engine_sample()-128:0;

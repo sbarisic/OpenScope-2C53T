@@ -69,6 +69,12 @@ void engine_cue(enum cue sound)
             osc+=2500+12*i;
             wave=triangle_wave(osc)/2;
             break;
+        case SHOT:
+            noise=noise*1664525u+1013904223u;
+            osc+=2600-4*i;
+            wave=(int)(noise>>25)-64+triangle_wave(osc)*3/4;
+            attack=i<3?i*8:24;
+            break;
         case CHISEL:
             noise=noise*1664525u+1013904223u;
             wave=(int)(noise>>25)-64;

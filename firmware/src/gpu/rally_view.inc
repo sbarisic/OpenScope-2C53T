@@ -538,6 +538,54 @@ static void finish_row(const scene *s,uint16_t *p,unsigned y)
     }
 }
 
+// Only one game owns the row compositor. Rebind every piece of lighting
+// and projection state used by hero_setup when entering the city.
+#include "city.h"
+#include "runner.inc"
+// This setup runs once per frame. Keep it outside race.o's fast .text.*,
+// leaving the depth/composite loop in the zero-wait region.
+#if defined(__GNUC__) && defined(__arm__)
+__attribute__((section(".text_city_setup")))
+#endif
+void street_player(const city *v,float yaw)
+{
+    const race *r=&v->motor;
+    road.horizon=95;road.lens=180;road.skyline=95;road.sedan=r->model==2;
+    road.drift=(int)(r->camera_yaw*82);
+    road.pitch=road.roll=road.air=0;
+    road.damage=road.dirt=0;road.brake=r->braking;
+    if(!v->driving){runner(v,yaw);return;}
+    // The street camera stays behind the player. Keep the textured
+    // rear and silhouette but omit the detailed rally loft and interior.
+    hero_prepare(r,0,2.52f,7.2f,yaw);
+    int base=r->model*4;
+    float z=road.sedan?2.36f:2.06f;
+    float roof=r->model==1?1.48f:1.39f;
+    float rear=r->model==1?-1.23f:-.84f;
+#define SV(x,y,z) ((body_point){x,y,z})
+    body_face(base+3,32,SV(-.91f,.96f,-z),SV(.91f,.96f,-z),SV(.91f,.14f,-z),SV(-.91f,.14f,-z));
+    body_face(base,31,SV(-.91f,.96f,-z),SV(.91f,.96f,-z),SV(.91f,.96f,-1.47f),SV(-.91f,.96f,-1.47f));
+    body_face(12,28,SV(-.74f,roof,rear),SV(.74f,roof,rear),SV(.91f,.96f,-1.47f),SV(-.91f,.96f,-1.47f));
+    body_face(base,32,SV(-.74f,roof,rear),SV(.74f,roof,rear),SV(.74f,roof,.6f),SV(-.74f,roof,.6f));
+    for(int i=-1;i<=1;i+=2){
+        float w=.91f*i,t=.74f*i;
+        body_face(-0x1083,32,SV(.63f*i,.31f,-z+.23f),SV(w,.31f,-z+.23f),
+                  SV(w,.01f,-z+.23f),SV(.63f*i,.01f,-z+.23f));
+        body_face(base+1,26,SV(w,.96f,-z),SV(w,.96f,z),SV(w,.14f,z),SV(w,.14f,-z));
+        body_face(12,23,SV(t,roof,rear),SV(t,roof,.6f),SV(w,.96f,1.34f),SV(w,.96f,-1.47f));
+        if(fabsf(yaw)>.08f && yaw*i<0)
+            for(int j=-1;j<=1;j+=2){
+                float m=j*1.41f,b=i*.94f;
+                body_face(13,28,SV(b,.74f,m-.37f),SV(b,.74f,m+.37f),SV(b,0,m+.37f),SV(b,0,m-.37f));
+            }
+    }
+#undef SV
+}
+void street_row(uint16_t *pixels,int y){hero_row(pixels,y);}
+void street_label(uint16_t *pixels,int x,int y,int size,const char *text,unsigned color)
+{
+    label(pixels,x,y,size,text,color);
+}
 static void ghost(scene *s,race *r)
 {
     ghost_bank *bank=r->ghosts;

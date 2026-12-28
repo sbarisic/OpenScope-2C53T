@@ -30,7 +30,26 @@ def test(port, delay=time.sleep):
         if (not r['busy'] or r['path'] not in ((path,'islandfast') if path=='island' else (path,)) or r['hz'] != 240000000 or r['br'] != 0
                 or r['err'] or r['fault'] or r['abort'] or not r['frames']):
             raise RuntimeError(r)
-        if path == 'island':
+        if path == 'island' and 'city' in query(port,'?').split():
+            def city_key(button):
+                if query(port, f'pad {button} 80') != 'OK':
+                    raise RuntimeError(f'key {button}')
+                delay(.22)
+                return metrics(port, 'city', 'CITY')
+            stats = metrics(port, 'city', 'CITY')
+            if not stats['car'] or city_key(8)['car']:
+                raise RuntimeError('exit car')
+            if 'shots' in stats:
+                if city_key(16)['weapon'] != 1 or not city_key(2)['shots']:
+                    raise RuntimeError('weapon switch or fire')
+            if not city_key(8)['car']:
+                raise RuntimeError('re-enter car')
+            if not city_key(16)['job'] or not city_key(32)['map'] or city_key(32)['map']:
+                raise RuntimeError('job and map controls')
+            later = city_key(1024)
+            if later['t'] <= stats['t']:
+                raise RuntimeError('city stopped')
+        elif path == 'island':
             stats = metrics(port, 'island', 'ISLAND')
             if 'builder' in stats:
                 def press(mask):

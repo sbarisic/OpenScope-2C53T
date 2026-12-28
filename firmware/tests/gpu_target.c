@@ -33,12 +33,21 @@ unsigned fixture(struct graphics *g,unsigned id,struct output *out)
         out->ticks=r.elapsed;
         out->progress=r.lap*100+r.position;
     } else if (id<32) {
+#ifdef GPU_RALLY
+        city *v=&g->voxel;
+        city_begin(v);
+        city_preset(v,id-24);
+        city_scene(s,v);
+        out->ticks=v->ticks;
+        out->progress=v->jobs;
+#else
         island *v=&g->voxel;
         voxel_begin(v,1);
         island_preset(v,id-24);
         voxel_scene(s,v);
         out->ticks=v->ticks;
         out->progress=v->found;
+#endif
     } else {
         unsigned tick=(id-32)*29;
         demo(s,tick);
