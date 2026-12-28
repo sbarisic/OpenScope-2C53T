@@ -359,6 +359,9 @@ static void draw_bar(void)
     u.bar_valid=true;
 }
 
+#ifdef RS3_CAN
+#include "rs3_system.h"
+#endif
 static void control(cm_session *s,unsigned k)
 {
     int8_t slot=softkey_slot_for_button(k);
@@ -711,6 +714,15 @@ static void draw_frame(void)
     while (take!=put) {
         unsigned key=keys[take];
         take=(take+1)&15;
+#ifdef RS3_CAN
+        if(key<=BTN_POWER) rs_key_sound(key);
+        if(key==BTN_SAVE && !sys_panel.open) {system_open(); continue;}
+        if(sys_panel.open && key!=CL_KEY_EXIT && key!=CL_KEY_RESET) {
+            system_key(key);
+            if(!sys_panel.open) cl_ui_invalidate();
+            continue;
+        }
+#endif
         if (key==CL_KEY_RESET) {
             reset_pending=true;
             cl_request(false,false);
@@ -722,6 +734,9 @@ static void draw_frame(void)
         } else if (!u.restart) control(s,key);
         if (u.exiting) { u.valid[0]=0; return; }
     }
+#ifdef RS3_CAN
+    if(sys_panel.open) {system_draw();return;}
+#endif
     if (cl_state==CL_FAULT)
         line(0,3,0,"CAN fault: %s    PRM setup",faults[cl_error]);
     else {

@@ -13,6 +13,9 @@ static setting_row_t root_setting(unsigned i)
     static const char *const themes[]={"Dark Blue","Classic Green","High Contrast","Night Red"};
     static const char *const boot[]={"Scope","Meter"};
     switch (i) {
+#ifdef RS3_SCOPE
+    case SET_GLOBAL: return SET_LINK("System settings",">");
+#endif
     case SET_OSC: return SET_LINK("Oscilloscope",">");
     case SET_SOUND: return SET_LINK("Sound and light",">");
     case SET_SHUTDOWN: return SET_OPTIONS("Auto shutdown",times,auto_off_index());
@@ -230,10 +233,30 @@ static void apply_setting(unsigned d,unsigned row,unsigned n)
     } else sound_apply(d,row,n);
 }
 
-void settings_edit_cancel(void) {choice=notice=0; ++revision;}
+#ifdef RS3_SCOPE
+#include "rs3_system.h"
+#endif
+void settings_edit_cancel(void) {
+#ifdef RS3_SCOPE
+    if(sys_panel.open) {theme_set(sys_panel.original);sys_panel.open=0;}
+#endif
+    choice=notice=0; ++revision;
+}
 bool settings_edit_open(void) {return choice!=0;}
 bool settings_edit_key(button_id_t key)
 {
+#ifdef RS3_SCOPE
+    if(sys_panel.open) {
+        if(key==BTN_POWER) return false;
+        system_key(key);
+        ++revision;
+        return true;
+    }
+    if(!settings_depth && settings_selected==SET_GLOBAL && key==BTN_OK && !choice) {
+        system_open();
+        return true;
+    }
+#endif
     unsigned d=settings_depth,row=d?settings_sub_selected:settings_selected;
     const page_t *p=page_at(d);
     if (!p || row>=p->count) {settings_edit_cancel();return false;}

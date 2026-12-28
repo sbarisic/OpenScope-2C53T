@@ -121,6 +121,9 @@ void draw_settings_screen(void)
         return;
     }
 #endif
+#ifdef RS3_SCOPE
+    if(sys_panel.open) {system_draw();return;}
+#endif
     unsigned d=settings_depth;
     const page_t *page=page_at(d);
     if (page) {draw_page(page,d);return;}

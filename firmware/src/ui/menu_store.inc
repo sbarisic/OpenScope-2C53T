@@ -16,7 +16,8 @@ static unsigned scan_menu_page(uint32_t *out,bool *guard)
 
 uint32_t menu_pref_read(unsigned id)
 {
-    uint32_t out[PREF_COUNT]={UINT32_MAX,UINT32_MAX};
+    uint32_t out[PREF_COUNT];
+    memset(out,255,sizeof out);
     return id<PREF_COUNT && scan_menu_page(out,NULL) ? out[id]:UINT32_MAX;
 }
 
@@ -28,7 +29,8 @@ bool menu_pref_save(unsigned id,uint32_t value)
         memcmp(&saved_audio,&audio_config,sizeof saved_audio)) return false;
 #endif
     vTaskSuspendAll();
-    uint32_t out[PREF_COUNT]={UINT32_MAX,UINT32_MAX};
+    uint32_t out[PREF_COUNT];
+    memset(out,255,sizeof out);
     bool armed=false;
     unsigned i=scan_menu_page(out,&armed);
     bool ok=i && out[id]==value;

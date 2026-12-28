@@ -327,6 +327,20 @@ static void command(request_t r)
         submit(str_wrap(f, STR_CAPS_R, stream_caps(f+4,r.data[0],view.mode,extended)));
         return;
     }
+#ifdef RS3_SCOPE
+    /* Only the binary stream owner may answer while it owns CDC. */
+    if(r.cmd==0x36 && r.n==10 && id==view.session && id && r.data[4]==3) {
+        uint8_t *f=queue[head].bytes;
+        memcpy(f+4,r.data,10);
+        f[14]=r.data[5]==0?0:1; /* status, or BUSY for heavyweight requests */
+        f[15]=view.mode;
+        str_put(f+16,view.drops,4);
+        str_put(f+20,view.faults,4);
+        str_put(f+24,str_crc(f+4,20),4);
+        submit(str_wrap(f,0xa7,24));
+        return;
+    }
+#endif
     if (view.mode==STR_IMAGE_ERROR) {
         nak(15);
         return;

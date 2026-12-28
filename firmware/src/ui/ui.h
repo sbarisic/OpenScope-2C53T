@@ -127,6 +127,9 @@ extern volatile bool          persist_enabled;
 void scope_pan(int dx, int dy, bool reset);
 bool scope_pan_pending(void);
 enum {
+#ifdef RS3_SCOPE
+    SET_GLOBAL,
+#endif
     SET_OSC, SET_SOUND, SET_SHUTDOWN, SET_THEME, SET_MATH, SET_STARTUP,
 #ifdef DISPLAY_PIPELINE
     SET_RENDER,

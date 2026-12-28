@@ -2,7 +2,11 @@
  * the commit word last keeps the previously verified snapshot available
  * after any interrupted operation. Unknown data never authorizes erase. */
 #include "awg_store.h"
+#ifdef RS3
+#include "rs3_map.h"
+#else
 #include "resident_map.h"
+#endif
 #include <string.h>
 #ifndef AW_STORE_TEST
 #include "flash_fs.h"

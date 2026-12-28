@@ -176,7 +176,9 @@ void USBFS_L_CAN1_RX0_IRQHandler(void)
 #if defined(SDR_GUEST) && defined(CDC_COMPLETION_WAKE)
     radio_refill();
 #else
+#if !defined(RS3_CAN) && !defined(RS3_MANAGER)
     stream_usb_irq();
+#endif
 #endif
 #endif
 #ifdef CDC_COMPLETION_WAKE
@@ -2635,7 +2637,11 @@ static void cmd_screen_dumpbin(const char *args)
 #if defined(DISPLAY_PIPELINE) && !defined(SDR_GUEST)
     /* CAN already holds its own frame lock in the shell dispatcher. */
 #ifdef CAN_LISTEN
+#ifdef RS3_CAN
+    bool pin=false;
+#else
     bool pin=!cl_active();
+#endif
 #else
     bool pin=true;
 #endif
@@ -4573,7 +4579,11 @@ static void cmd_reboot_bootloader(void)
 static uint8_t shell_bus_scratch[2 * FPGA_ADC_BUF_SIZE];
 
 #if defined(CAN_LISTEN) && !defined(SDR_GUEST)
+#ifdef RS3_SCOPE
+static void cmd_can(const char *args) { (void)args; usb_send_str("Use sys can\r\n"); }
+#else
 #include "can_console.h"
+#endif
 #endif
 
 static void cmd_spi3_read(const char *args)
@@ -8565,7 +8575,11 @@ static bool rs_idle(void) {
 #ifdef AWG
     if (aw_busy() || aw_library_busy()) return false;
 #endif
-    return !stream_active() && !meter_log_active() && !guard_active() &&
+    return !stream_active() &&
+#ifdef METER_LOG
+           !meter_log_active() &&
+#endif
+           !guard_active() &&
            !siggen_get_config()->output_enabled && !fw_loader_active();
 }
 static void cmd_radio_start(void)
@@ -8576,7 +8590,11 @@ static void cmd_radio_start(void)
         usb_send_str("Idle scope and resident radio required\r\n");
         return;
     }
+#ifdef RS3
+    usb_send_str("RS3 starting radio\r\n");
+#else
     usb_send_str("RS2 starting radio\r\n");
+#endif
     audio_shutdown(false);
     rs_park();
     (void)app_switch();
@@ -8585,7 +8603,11 @@ static void cmd_radio_start(void)
 static void cmd_maintenance(void)
 {
     if(!rs_idle() || !fpga_acq_pause()) {usb_send_str("BUSY\r\n");return;}
+#ifdef RS3
+    usb_send_str("RS3 maintenance\r\n");
+#else
     usb_send_str("RS2 maintenance\r\n");
+#endif
     audio_shutdown(false);
     rs_park();
     vTaskDelay(pdMS_TO_TICKS(100));
@@ -8684,7 +8706,9 @@ static void route_btn(const char *args, bool can_only)
 #endif
             unsigned sent = 0;
             for (uint32_t k = 0; k < n; k++) {
+#ifndef RS3_CAN
                 if (input_inject_button(names[i].id)) sent++;
+#endif
                 vTaskDelay(pdMS_TO_TICKS(150));   /* let each press be handled */
             }
             usb_debug_printf("btn %s: %u/%lu queued\r\n", names[i].name, sent, (unsigned long)n);
@@ -9247,8 +9271,27 @@ static void cmd_help(void)
 #ifdef AWG
 #include "probe_tool.h"
 #endif
+#if defined(RS3_SCOPE) || defined(RS3_CAN)
+#include "rs3_console.inc"
+#endif
 static void dispatch_command(char *line)
 {
+#ifdef RS3_SCOPE
+    if(!strncmp(line,"sys ",4) || *line=='@') {
+        int op=rs_command(line);
+        if((meter_log_active() || probe_active() || aw_live.edge || guard_active()) && op>0) {rs_answer("BUSY logging\r\n");return;}
+        if(rs3_query(op)) return;
+        if(op==9) cmd_screen_dumpbin("");
+        else if(op==11) cmd_radio_start();
+        else if(op==12 && rs_idle() && current_mode==MODE_OSCILLOSCOPE) {
+            usb_send_str("RS3 starting can\r\n");
+            vTaskDelay(pdMS_TO_TICKS(100));
+            cl_enter();
+        } else if(op==13) cmd_maintenance();
+        else usb_send_str("BUSY\r\n");
+        return;
+    }
+#endif
 #ifdef AWG
     if (!strncmp(line,"gen status",10) && !line[10+strspn(line+10,"\r\n")]) {
         usb_debug_printf("probe=%u output=%u\r\n",probe_active(),siggen_get_config()->output_enabled);

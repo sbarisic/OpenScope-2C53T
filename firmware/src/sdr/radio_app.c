@@ -26,6 +26,7 @@
 #include "usb_debug.h"
 #include "buzzer_pwm.h"
 #include "power.h"
+#include "battery.h"
 #include "power_prompt.h"
 #include "power_dialog.h"
 #include "arm_math.h"
@@ -97,6 +98,9 @@ static void clock_sample(float i,float q,unsigned flags)
 static void capture_snapshot(const radio_block *b, unsigned gap);
 static uint64_t integ[2][3],delay[2][3];
 
+#ifdef RS3
+bool radio_playing(void) {return sound;}
+#endif
 uint8_t radio_pcm(void)
 {
     if(!sound || pout==pin) {
@@ -121,7 +125,7 @@ static RADIO_HOT void audio_push(int16_t v)
     if(next==pout) return;
     ram->pcm[pin]=v; __DMB(); pin=next;
     if(!sound && pin>=384) {
-        // The TMR6 ISR in this guest consumes our ring rather than effects.
+        // Start PWM before declaring the AM stream ready.
         buzzer_clip(1000,1000,1,1);
         sound=true;
     }
@@ -623,12 +627,47 @@ static void show_fm(void)
     volume_meter();
 }
 
+#if defined(RS3) || defined(RADIO_UI_TEST)
+static void radio_battery(bool force)
+{
+    battery_info_t bat=battery_info();
+    battery_runtime_t run=battery_runtime();
+    unsigned minutes=bat.mv && !bat.usb && bat.state==BAT_IDLE && !bat.low &&
+                     run.state==RUN_ESTIMATE ? run.minutes : 0;
+    bool charging=bat.state==BAT_CHARGING;
+    bool low=battery_is_critical();
+    static uint32_t previous;
+    uint32_t key=minutes<<16 | bat.pct | (!!bat.mv<<8) | (charging<<9) | (low<<10);
+    if(!force && previous==key) return;
+    previous=key;
+
+    char time[12]="",label[8];
+    if(minutes>=6000) snprintf(time,sizeof time,"%uh",minutes/60);
+    else if(minutes) snprintf(time,sizeof time,"%uh%02umin",minutes/60,minutes%60);
+    if(low) strcpy(label,"LOW");
+    else if(!bat.mv && !bat.pct) strcpy(label,"--");
+    else snprintf(label,sizeof label,"%u%%",bat.pct);
+    unsigned color=low ? WARN : !bat.mv ? DIM : bat.pct<=15 ? WARN : bat.pct<=30 ? ACCENT : LIVE;
+    font_draw_string_box(227,2,60,time,INK,PANEL,&font_small,FONT_ALIGN_CENTER);
+    font_draw_string_box(287,2,33,label,color,PANEL,&font_small,FONT_ALIGN_CENTER);
+    lcd_fill_rect(289,15,29,1,PANEL);
+    unsigned fill=(battery_fill(bat.pct)*29+50)/100;
+    if(fill) lcd_fill_rect(289,15,fill,1,charging?ACCENT:color);
+}
+#endif
+
 static void header(void)
 {
     lcd_fill_rect(0,0,LCD_WIDTH,17,PANEL);
     font_draw_string(5,2,"OpenScope",ACCENT,PANEL,&font_small);
+#if defined(RS3) || defined(RADIO_UI_TEST)
+    font_draw_string(76,2,"SDR",LIVE,PANEL,&font_small);
+    font_draw_string(107,2,names[page],INK,PANEL,&font_small);
+    radio_battery(true);
+#else
     font_draw_string_center(160,2,"SDR",LIVE,PANEL,&font_small);
     font_draw_string_right(314,2,names[page],INK,PANEL,&font_small);
+#endif
 }
 
 static void navigation(const char *left,const char *right)
@@ -644,6 +683,12 @@ static void navigation(const char *left,const char *right)
 static void render(uint32_t now)
 {
     char b[64];
+#ifdef RS3
+    if(sys_panel.open) {system_draw(); radio_battery(true); return;}
+#endif
+#if defined(RS3) || defined(RADIO_UI_TEST)
+    if(!redraw) radio_battery(false);
+#endif
     if(redraw) {
         radio_list.title=NULL;
         tiles_drawn=painted_volume=255;
@@ -740,6 +785,16 @@ static void action(unsigned key,uint32_t now)
 {
     int dx=(key==BTN_RIGHT)-(key==BTN_LEFT),dy=(key==BTN_UP)-(key==BTN_DOWN);
     int slot=softkey_slot_for_button(key);
+#ifdef RS3
+    rs_key_sound(key);
+    if(sys_panel.open) {
+        system_key(key);
+        radio_theme=theme_get();
+        redraw=true;
+        return;
+    }
+    if(key==BTN_SAVE && page==HOME) {system_open();return;}
+#endif
     if(page==SETTINGS) radio_settings_key(key,dy);
     else if(picker) picker_key(key,dx,dy);
     else if(slot>=0 && page!=HOME && page!=RETURN) panel_key(key_at(slot));
@@ -828,6 +883,10 @@ static void display(void *unused)
 #endif
         if(button_scan_recover(&held)) {view(HOME);shutdown=(power_prompt_t){0};}
         while(xQueueReceive(buttons,&e,0)==pdTRUE) {
+#ifdef RS3
+            if(e.tap && e.tap!=BTN_POWER && !shutdown.open && !held && page!=RETURN)
+                action(e.tap,now);
+#endif
             if(e.tap) continue;
             uint16_t pressed=e.held & ~held;
             held=e.held;
@@ -847,6 +906,15 @@ static void display(void *unused)
         if(shutdown.open && power_prompt_step(&shutdown,NULL,now,power_button_held())) {
             mute();power_off();
         }
+#ifdef RS3
+        static unsigned last_battery;
+        unsigned periods=(now-last_battery)/pdMS_TO_TICKS(1000);
+        if(periods) {
+            last_battery+=periods*pdMS_TO_TICKS(1000);
+            battery_update(periods);
+            if(battery_shutdown_due()) { mute(); power_off(); }
+        }
+#endif
         service_remote(now,held);
         if(page==RETURN && now-confirm_ms>=30000) view(HOME);
         if(!shutdown.open && !picker && (int32_t)(now-due)>=0 && page!=HOME && page!=SETTINGS &&
@@ -888,7 +956,9 @@ void radio_start(void)
 #endif
     CoreDebug->DEMCR|=CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CTRL|=DWT_CTRL_CYCCNTENA_Msk;
+#ifndef RS3
     ram=(radio_storage*)shared_mem_acquire(SHMEM_OWNER_SDR);
+#endif
     lcd_fill_rect(0,0,320,240,BG);
     textrow(110,"Starting receiver...",ACCENT);
     GPIOB->scr=1u<<8;
@@ -897,6 +967,9 @@ void radio_start(void)
     fw_loader_attach_scratch(scratch,sizeof scratch);
     usb_debug_init();
     fpga_init();
+#ifdef RS3
+    ram=(radio_storage*)shared_mem_acquire(SHMEM_OWNER_SDR);
+#endif
     buzzer_pwm_init();
     buttons=xQueueCreate(16,sizeof(key_event_t));
     if(!ram || !buttons || arm_cfft_init_f32(&fft,2048)!=ARM_MATH_SUCCESS ||

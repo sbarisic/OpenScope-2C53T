@@ -18,6 +18,17 @@ typedef struct {
     uint8_t valid_run, pending, pin_run;
 } battery_filter_t;
 
+/* The power draw changes with the active design. Bridge only the display
+ * from the last visible value while the new voltage filter settles. */
+static inline uint8_t battery_handoff_pct(battery_info_t b, battery_info_t prior)
+{
+    uint32_t age=b.tick-prior.tick;
+    if(!prior.mv || b.low || age>=30) return b.pct;
+    if(!b.mv) return age<3 ? prior.pct : 0;
+    if(b.pct<=5) return b.pct;
+    return (uint8_t)(((30-age)*prior.pct+age*b.pct+15)/30);
+}
+
 static inline unsigned battery_ratio(unsigned raw, unsigned ref)
 {
     return (raw * BAT_DIVIDER * BAT_REF_MV + ref/2) / ref;

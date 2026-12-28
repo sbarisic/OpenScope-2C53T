@@ -11,7 +11,33 @@ static volatile battery_log_t research;
 
 static battery_filter_t filter = { .info.state = BAT_PENDING };
 static volatile battery_info_t published = { .state = BAT_PENDING };
+#ifdef RS3
+#include "rs3_boot.h"
+#include "rs3_services.h"
+#include <stddef.h>
+typedef struct {
+    uint16_t graph[BAT_HISTORY];
+    battery_trend_t trend_state;
+    battery_info_t previous;
+    uint16_t minutes;
+    uint16_t version;
+} snapshot_t;
+_Static_assert(sizeof(snapshot_t)<=sizeof RS3_STATE->battery,"battery handoff");
+static snapshot_t *const snapshot=(void *)RS3_STATE->battery;
+#define history (snapshot->graph)
+static uint32_t history_crc(void)
+{
+    uint32_t c=~0u;
+    const unsigned char *p=(const void*)snapshot;
+    for(unsigned n=0;n<sizeof *snapshot;n++) {
+        c^=p[n];
+        for(unsigned j=0;j<8;j++) c=(c>>1)^((0u-(c&1))&0xedb88320u);
+    }
+    return ~c;
+}
+#else
 static volatile uint16_t history[BAT_HISTORY];
+#endif
 uint16_t battery_full_mv;
 static volatile battery_record_t records[2];
 static volatile battery_runtime_t runtime;
@@ -103,7 +129,11 @@ void battery_update(unsigned periods)
         previous=usb;
         settled=0;
     }
+#ifdef RS3
+    rs_filter(&filter,&window,pins,usb);
+#else
     battery_filter(&filter,&window,pins,usb);
+#endif
     const battery_info_t *b=&filter.info;
     if (!b->mv) settled=0;
     else if (settled<5) ++settled;
@@ -112,8 +142,10 @@ void battery_update(unsigned periods)
     __DMB();
     adc_ready=ready;
 
-#if defined(CH1_STREAM) && !defined(SDR_GUEST)
+#if defined(CH1_STREAM) && (!defined(SDR_GUEST) || defined(RS3))
+#ifndef RS3
     static battery_trend_t trend;
+#endif
     unsigned profile=0;
 #ifdef BATTERY_PROFILES
     profile=bp_active;
@@ -121,10 +153,18 @@ void battery_update(unsigned periods)
 #ifdef BATTERY_RESEARCH
     battery_log_step(&research,b,profile,periods);
 #endif
+#ifdef RS3
+    battery_runtime_t estimate=rs_runtime(&snapshot->trend_state,b,profile,periods);
+#else
     battery_runtime_t estimate=runtime_step(&trend,b,profile,periods);
+#endif
     /* A USB connection invalidates the live trend. Keep the final estimate
      * available to the first USB status query without resuming that fit. */
-    if (estimate.state==RUN_UNAVAILABLE) {
+    if (estimate.state==RUN_UNAVAILABLE
+#ifdef RS3
+        || estimate.state==RUN_LEARNING
+#endif
+    ) {
         estimate.last_minutes=runtime.last_minutes;
         estimate.estimated_ma=runtime.estimated_ma;
         estimate.usable_mah=runtime.usable_mah;
@@ -134,7 +174,7 @@ void battery_update(unsigned periods)
 #endif
     uint32_t mask=__get_PRIMASK();
     __disable_irq();
-#if defined(CH1_STREAM) && !defined(SDR_GUEST)
+#if defined(CH1_STREAM) && (!defined(SDR_GUEST) || defined(RS3))
     runtime=estimate;
 #endif
     history[b->tick%BAT_HISTORY]=b->mv ? b->sample : 0;
@@ -183,7 +223,10 @@ battery_info_t battery_info(void)
     battery_info_t b = published;
     unsigned full = battery_full_mv;
     __set_PRIMASK(mask);
-    if (full) b.pct = battery_display_pct(b,full);
+    if (full && b.mv) b.pct = battery_display_pct(b,full);
+#ifdef RS3
+    if(snapshot->version) b.pct=battery_handoff_pct(b,snapshot->previous);
+#endif
     return b;
 }
 
@@ -194,3 +237,29 @@ uint8_t battery_is_critical(void) { return published.low >= 10; }
 uint8_t battery_is_charging(void) { return published.state == BAT_CHARGING; }
 /* Count real samples, not repaints of a cached critical flag. */
 uint8_t battery_shutdown_due(void) { return published.low >= 39; }
+
+#ifdef RS3
+/* Only a requested software switch preserves the graph. The old load's
+ * voltage step must never contribute to a new discharge regression. */
+void rs3_battery_save(void)
+{
+    battery_info_t b=battery_info();
+    if(b.mv || !snapshot->version || b.tick-snapshot->previous.tick>=3)
+        snapshot->previous=b;
+    snapshot->minutes=runtime.minutes?runtime.minutes:runtime.last_minutes;
+    snapshot->version=1;
+    RS3_STATE->history_crc=history_crc();
+}
+void rs3_battery_restore(void)
+{
+    if(RS3_STATE->history_crc && snapshot->version==1 &&
+       history_crc()==RS3_STATE->history_crc) {
+        filter.info.tick=snapshot->previous.tick;
+        filter.info.pct=snapshot->previous.pct;
+        published=filter.info;
+        runtime.last_minutes=snapshot->minutes;
+    } else memset(snapshot,0,sizeof *snapshot);
+    memset(&snapshot->trend_state,0,sizeof snapshot->trend_state);
+    RS3_STATE->history_crc=0;
+}
+#endif

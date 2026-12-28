@@ -153,8 +153,15 @@ void TMR6_GLOBAL_IRQHandler(void)
     TMR6->ists = 0;
 #ifdef SDR_GUEST
     extern uint8_t radio_pcm(void);
+#ifdef RS3
+    extern bool radio_playing(void);
+    bool background=radio_playing();
+    int carrier=background?radio_pcm():128;
+    if(!remaining) {TMR11_C1DT=carrier;return;}
+#else
     TMR11_C1DT = radio_pcm();
     return;
+#endif
 #endif
     if (!remaining) return;
     uint32_t now = DWT->CYCCNT;
@@ -165,10 +172,18 @@ void TMR6_GLOBAL_IRQHandler(void)
     if (remaining < env) env = remaining;
     if (env > 16) env = 16;
     int pcm = wave[(phase >> 11) & 31] * (int)(env * gain);
+#if defined(RS3_RADIO)
+    extern int rs_mix(int,int);
+    TMR11_C1DT = rs_mix(carrier,pcm >> (background?13:12));
+#else
     TMR11_C1DT = 128 + (pcm >> 12);
+#endif
     phase += (uint32_t)(step >> 8);
     step += slide;
     if (!--remaining) {
+#ifdef RS3_RADIO
+        if(background) return;
+#endif
         TMR6->iden = 0;
         TMR6->ctrl1 = 0;
         TMR11_C1DT = 0;
@@ -179,8 +194,17 @@ void TMR6_GLOBAL_IRQHandler(void)
 
 void buzzer_clip(unsigned from, unsigned to, unsigned ms, unsigned volume)
 {
+#ifdef RS3_RADIO
+    extern bool radio_playing(void);
+    bool mix=radio_playing();
+    if(mix) TMR6->iden=0;
+    else
+#endif
     buzzer_pwm_off();
 #ifndef EMULATOR_BUILD
+#ifdef RS3_RADIO
+    if(mix && (!ms || !volume)) {TMR6->iden=1;return;}
+#endif
     if (!ms || !volume) return;
     total = ms * 8;
     phase = 0;
@@ -189,6 +213,9 @@ void buzzer_clip(unsigned from, unsigned to, unsigned ms, unsigned volume)
     slide = ((int32_t)(to * 2097) - step) / (int32_t)total;
     /* 240 MHz / 8 / 256 = 117.2 kHz carrier. PB9 stays on TMR11.
      * Reset the sample counter so every first sample gets a full period. */
+#ifdef RS3_RADIO
+    if(mix) {remaining=total;TMR6->iden=1;return;}
+#endif
     TMR11_DIV = 7;
     TMR11_PR = 255;
     TMR11_SWEVT = 1;

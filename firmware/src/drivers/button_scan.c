@@ -89,7 +89,7 @@ void TMR3_GLOBAL_IRQHandler(void)
             overflow = true;
         }
     }
-#ifndef SDR_GUEST
+#if !defined(SDR_GUEST) || defined(RS3)
     battery_tick_1ms();
 #endif
     ++key_scans;

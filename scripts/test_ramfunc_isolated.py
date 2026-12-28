@@ -209,7 +209,7 @@ def locate_data(b: bytes, base: int = GUEST_BASE):
     return found.pop()
 
 
-def _find_installer_pool(img: bytes, sdata: int) -> int:
+def _find_installer_pool(img: bytes, sdata: int, registers=KEYR_ADDRS) -> int:
     """RAM address of the installer's literal pool: the FLASH key with the
     AIRCR reset value and a KEYR address within POOL_SPAN bytes of it."""
     pos = {}
@@ -218,7 +218,7 @@ def _find_installer_pool(img: bytes, sdata: int) -> int:
     clusters = []
     for k in pos.get(FLASH_KEY1, []):
         aircr = [o for o in pos.get(AIRCR_SYSRESETREQ, []) if abs(o - k) <= POOL_SPAN]
-        keyr = [o for v in KEYR_ADDRS for o in pos.get(v, []) if abs(o - k) <= POOL_SPAN]
+        keyr = [o for v in registers for o in pos.get(v, []) if abs(o - k) <= POOL_SPAN]
         if aircr and keyr:
             clusters.append(min([k] + aircr + keyr))
     if len(clusters) != 1:
@@ -374,13 +374,13 @@ def _walk(thumb: _Thumb, entry: int, lo: int, hi: int, file_of, via, bad: list):
     return callees, lits
 
 
-def check_raw_bin(b: bytes, base: int = GUEST_BASE) -> RawBinReport:
+def check_raw_bin(b: bytes, base: int = GUEST_BASE, *, registers=KEYR_ADDRS) -> RawBinReport:
     """Static check of a guest .bin's RAM installer. Raises ValueError when
     the installer cannot be located: a refusal, never a pass."""
     r = RawBinReport()
     r.data_off, r.sdata, r.edata = locate_data(b, base)
     img = b[r.data_off:]
-    r.pool = _find_installer_pool(img, r.sdata)
+    r.pool = _find_installer_pool(img, r.sdata, registers)
 
     def file_of(addr):
         return r.data_off + addr - r.sdata

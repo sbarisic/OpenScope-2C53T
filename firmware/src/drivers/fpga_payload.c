@@ -1,6 +1,10 @@
 #include "fpga_payload.h"
 #ifdef RESIDENT
+#ifdef RS3
+#include "rs3_map.h"
+#else
 #include "resident_map.h"
+#endif
 #ifdef SDR_GUEST
 const fpga_payload_t fpga_payload={(const uint8_t*)(RS_BASE_4+128),RS_WIRE};
 const char fpga_payload_name[]="openscope-sdr";

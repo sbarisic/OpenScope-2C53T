@@ -99,6 +99,9 @@ static void service_remote(uint32_t now,uint16_t held_keys)
     }
     // Keep diagnostics and listening live. Never commit a stale local
     // selection over a tuning change from the PC.
+#ifdef RS3
+    if(sys_panel.open && op!=R_STATUS && op!=R_SCREEN) {complete("close System settings");return;}
+#endif
     if((picker || pref_choice) && ((op>=R_HOME && op<=R_SEEK) || op==R_RETURN)) {
         complete("Close radio picker");
         return;
@@ -142,9 +145,19 @@ static void service_remote(uint32_t now,uint16_t held_keys)
                 complete("idle home and resident scope required");return;
             }
             mute();
+#ifdef RS3
+            tile(6,7,n==RS_CAN?"Starting CAN...":n==RS_SERVICE?"USB maintenance...":"Starting OpenScope...",true);
+#else
             tile(6,7,"Starting OpenScope...",true);
+#endif
             describe(now);
             complete(NULL);
+#ifdef RS3
+            if(n==RS_CAN || n==RS_SERVICE) {
+                vTaskDelay(pdMS_TO_TICKS(160));
+                rs_reset(n);
+            }
+#endif
             (void)app_switch();
             view(REFUSED);
             return;
@@ -281,10 +294,22 @@ static SDR_HOT uint32_t checksum(uint32_t crc,const uint8_t *p,unsigned n)
     return crc;
 }
 
+#ifdef RS3
+#include "rs3_console.inc"
+#endif
 static void reply(const char *line)
 {
+#ifdef RS3
+    int op=rs_command(line);
+    if(rs3_query(op)) return;
+    if(op==9) line="sdr screen";
+    if(op==10 || op==12 || op==13) line="sdr return confirm";
+#endif
     remote.since=xTaskGetTickCount();
     remote.op=parse_request(line,&remote.value);
+#ifdef RS3
+    if(remote.op==R_RETURN) remote.value=op==12?RS_CAN:op==13?RS_SERVICE:RS_NORMAL;
+#endif
     __DMB();
     remote.state=REQUESTED;
     while(remote.state!=READY) vTaskDelay(1);

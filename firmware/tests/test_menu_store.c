@@ -56,12 +56,25 @@ int main(void)
     assert(menu_pref_save(PREF_SCOPE,7) && menu_pref_save(PREF_RADIO,8));
     assert(menu_pref_read(PREF_RADIO)==8 && menu_pref_read(PREF_SCOPE)==7);
     unsigned i=15;
+#ifdef RS3
+    assert(menu_pref_read(PREF_BOOT)==UINT32_MAX);
+    assert(!menu_pref_save(PREF_BOOT,4));
+    for(unsigned choice=0;choice<4;choice++) {
+        assert(menu_pref_save(PREF_BOOT,choice));
+        assert(menu_pref_read(PREF_BOOT)==choice);
+        assert(menu_pref_read(PREF_RADIO)==8 && menu_pref_read(PREF_SCOPE)==7);
+        i+=3;
+    }
+#endif
     startup_page[i]=GUARD_V2;
     startup_page[i+1]=0x80000000u | (100u<<16) | 100;
     startup_page[i+2]=guard_v2_check(startup_page[i+1]);
     unsigned n=0;
     while (menu_pref_save(PREF_RADIO,n%2)) n++;
     assert(n==(STARTUP_PAGE_WORDS-i-3-PREF_WORDS)/3);
+#ifdef RS3
+    assert(!menu_pref_save(PREF_BOOT,0) && menu_pref_read(PREF_BOOT)==3);
+#endif
     for (unsigned j=STARTUP_PAGE_WORDS-PREF_WORDS;j<STARTUP_PAGE_WORDS;j++)
         assert(startup_page[j]==UINT32_MAX);
     memset(startup_page,255,sizeof startup_page);

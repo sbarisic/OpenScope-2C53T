@@ -61,8 +61,12 @@ extern void delay_ms(uint32_t ms);   /* main.c, busy-wait */
  * Value plus complement, so power-on RAM noise cannot fake a request. */
 #define POWER_REQ_CHARGE  0x43485247u   /* "CHRG" */
 #ifdef RESIDENT
+#ifdef RS3
+#include "rs3_map.h"
+#else
 #include "resident_map.h"
-#define g_power_req ((volatile uint32_t*)(RS_STACK+16))
+#endif
+#define g_power_req ((volatile uint32_t*)0x20037fd0u)
 #else
 static volatile uint32_t g_power_req[2] __attribute__((section(".noinit")));
 #endif
@@ -138,7 +142,11 @@ power_boot_t power_boot_decide(void)
 
 bool power_boot_after_poweroff(void)
 {
+#if defined(RS3) && !defined(RS3_MANAGER)
+    return *(volatile uint32_t*)0x20037ddcu;
+#else
     return after_poweroff;
+#endif
 }
 
 void power_latch_on(void)

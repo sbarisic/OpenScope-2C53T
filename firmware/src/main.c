@@ -54,6 +54,9 @@ extern void system_clock_config(void);
 #include "awg_output.h"
 #include "fw_loader.h"
 #endif
+#ifdef RS3
+#include "rs3_boot.h"
+#endif
 #include "fpga.h"
 #include "meter_autoselect.h"
 #include "meter_interlock.h"
@@ -217,7 +220,8 @@ static bool startup_mode_save(startup_mode_t mode)
                                QUALITY_V1, ~QUALITY_V1 };
     /* Never erase unrecognized data. Skip erasure entirely on first use.
      * A partial v1 write may be retried if it stopped between words. */
-    uint32_t menus[PREF_COUNT]={UINT32_MAX,UINT32_MAX};
+    uint32_t menus[PREF_COUNT];
+    memset(menus,255,sizeof menus);
     unsigned used = 0;
     while (used < 4 && startup_page[used] != UINT32_MAX) ++used;
 #ifdef DISPLAY_PIPELINE
@@ -238,6 +242,10 @@ static bool startup_mode_save(startup_mode_t mode)
      * erased page from a new device. Never compact an armed guard away.
      * Reserve the last append for a local transition back to Off. */
     if (used && saved_enabled) return false;
+#ifdef RS3
+    /* Without a proven second page, never erase the only good record. */
+    if (used) return false;
+#endif
 #endif
     /* Program the checksum last so startup_mode_load ignores a torn record.
      * Lock bank 2 on every exit and verify through volatile reads. */
@@ -291,10 +299,48 @@ static void startup_mode_load(void)
         startup_mode = (startup_mode_t)startup_page[2];
 #ifdef DISPLAY_PIPELINE
         display_quality=profile_quality(startup_page);
+#ifdef RS3
+        uint32_t choice=menu_pref_read(PREF_BOOT);
+        if(menu_valid(PREF_BOOT,choice)) {
+            startup_mode=(startup_mode_t)(choice&1u);
+            display_quality=!!(choice&2u);
+        }
+#endif
 #endif
     }
 #endif
 }
+
+#if defined(RS3) && !defined(RS3_MANAGER)
+bool rs_save_global(unsigned level,unsigned alerts)
+{
+    if(guard_config_fault || limits_changed() || level>10 || alerts>10) return false;
+    uint32_t v=menu_pref_read(PREF_SCOPE);
+    if(v==UINT32_MAX) v=0;
+    v=(v&~3u)|theme_get_id();
+    /* Reject a full page before committing only the theme. */
+    if(level!=saved_audio.ui || alerts!=saved_audio.alerts) {
+        unsigned used=scan_menu_page(NULL,NULL);
+        unsigned need=PREF_WORDS*(guard_enabled?2:1)+(v!=menu_pref_read(PREF_SCOPE)?3:0);
+        if(used && used+need>STARTUP_PAGE_WORDS) return false;
+    }
+    if(!menu_pref_save(PREF_SCOPE,v)) return false;
+    if(level==saved_audio.ui && alerts==saved_audio.alerts) return true;
+    vTaskSuspendAll();
+    unsigned i=scan_menu_page(NULL,NULL);
+    bool ok=i && i+PREF_WORDS*(guard_enabled?2:1)<=STARTUP_PAGE_WORDS;
+    if(ok) {
+        audio_config.ui=level;
+        audio_config.alerts=alerts;
+        flash_bank2_unlock();
+        ok=program_audio(i);
+        flash_bank2_lock();
+        if(!ok) audio_config=saved_audio;
+    }
+    (void)xTaskResumeAll();
+    return ok;
+}
+#endif
 
 bool battery_save_full(uint16_t mv)
 {
@@ -374,6 +420,20 @@ const char *startup_mode_name(startup_mode_t mode)
     }
 }
 
+#ifdef STARTUP_SETTINGS_ADDR
+static bool save_boot_choice(startup_mode_t mode)
+{
+#if defined(RS3) && defined(DISPLAY_PIPELINE)
+    _Static_assert(STARTUP_COUNT==2,"extend PREF_BOOT before adding startup modes");
+    /* Legacy clients stored these fields in the non-appendable prefix.
+     * Keep it intact and honor the interlock reserve on every append. */
+    if(startup_record_valid())
+        return menu_pref_save(PREF_BOOT,(unsigned)mode | (display_quality?2u:0u));
+#endif
+    return startup_mode_save(mode);
+}
+#endif
+
 void startup_mode_set(startup_mode_t mode)
 {
     if ((unsigned)mode >= STARTUP_COUNT || startup_mode == mode) return;
@@ -382,7 +442,7 @@ void startup_mode_set(startup_mode_t mode)
 #else
     /* Both the Settings menu and the USB shell can request a change. */
     vTaskSuspendAll();
-    if (startup_mode != mode && startup_mode_save(mode))
+    if (startup_mode != mode && save_boot_choice(mode))
         startup_mode = mode;
     (void)xTaskResumeAll();
 #endif
@@ -396,7 +456,7 @@ void display_change_profile(void)
     uint8_t prior=display_quality;
     display_quality=!prior;
 #ifdef STARTUP_SETTINGS_ADDR
-    if (!startup_mode_save(startup_mode)) {
+    if (!save_boot_choice(startup_mode)) {
         display_quality=prior;
         scope_show_popup("Save failed");
     }
@@ -1706,6 +1766,9 @@ static void vHealthCheckCallback(TimerHandle_t xTimer)
 #ifdef RESIDENT
 #include "resident.h"
 #endif
+#ifdef RS3_CAN
+#include "rs3_can.inc"
+#endif
 int main(void)
 {
 #ifdef EMULATOR_BUILD
@@ -1722,8 +1785,16 @@ int main(void)
 #ifdef RESIDENT
     uint32_t reset_cause=CRM->ctrlsts;
 #endif
+#ifdef RS3_MANAGER
+    power_boot_t boot_mode=power_boot_decide();
+    rs3_start(reset_cause,boot_mode);
+#elif defined(RS3)
+    power_boot_t boot_mode=(power_boot_t)RS3_STATE->power;
+    rs_dispatch(RS3_STATE->cause);
+#else
     power_boot_t boot_mode = power_boot_decide();
-#ifdef RESIDENT
+#endif
+#if defined(RESIDENT) && !defined(RS3)
     theme_init(THEME_DARK_BLUE);
     rs_dispatch(reset_cause);
 #endif
@@ -1826,6 +1897,11 @@ int main(void)
     scope_cal_bind_unit((const volatile uint32_t *)0x1FFFF7E8u);
 #endif
 
+#if defined(RS3_RADIO) || defined(RS3_CAN)
+    startup_mode_load();
+    uint32_t prefs=menu_pref_read(PREF_SCOPE);
+    if(!rs_session_theme() && menu_valid(PREF_SCOPE,prefs)) theme_set(prefs&3);
+#endif
     lcd_init();
 
     wdt_counter_reload();
@@ -1847,7 +1923,10 @@ int main(void)
      * Drawing the splash HERE — not in the display task — also means the
      * multi-second FPGA config sequence below runs behind the logo instead of
      * behind garbage. The display task takes over rendering from this point. */
-#ifdef SDR_GUEST
+#ifdef RS3_CAN
+    can_start();
+    for(;;) {}
+#elif defined(SDR_GUEST)
     extern void radio_start(void);
     radio_start();
     for (;;) {}

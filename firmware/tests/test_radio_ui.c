@@ -22,6 +22,12 @@ bool menu_pref_save(unsigned id,uint32_t v)
     if(save_ok) radio_saved=v;
     return save_ok;
 }
+#include "battery.h"
+static battery_info_t bat={.mv=3800,.pct=62,.state=BAT_IDLE};
+static battery_runtime_t run;
+battery_info_t battery_info(void) {return bat;}
+battery_runtime_t battery_runtime(void) {return run;}
+uint8_t battery_is_critical(void) {return bat.low>=10;}
 #define RADIO_UI_TEST
 #include "../src/sdr/radio_app.c"
 static void tune(unsigned hz) {center=hz;retunes++;clipped=false;}
@@ -108,6 +114,27 @@ static void exercise(void)
         selection=i;render(tick);check_paint();
     }
     selection=0;render(tick);
+    for(unsigned i=0;i<sizeof names/sizeof names[0];i++)
+        assert(107+font_string_width(names[i],&font_small)<=227);
+    assert(font_string_width("100%",&font_small)<=33);
+    assert(font_string_width("99h59min",&font_small)<=60);
+    assert(screen[15][289]==LIVE && screen[15][317]==PANEL);
+    run=(battery_runtime_t){.state=RUN_ESTIMATE,.minutes=90};
+    render(tick);
+    unsigned ink=0;
+    for(unsigned y=2;y<15;y++) for(unsigned x=227;x<287;x++) ink+=screen[y][x]!=PANEL;
+    assert(ink);
+    check_paint();
+    bat.usb=1;
+    render(tick);
+    check_paint();
+    for(unsigned y=2;y<15;y++) for(unsigned x=227;x<287;x++) assert(screen[y][x]==PANEL);
+    bat.pct=104;bat.state=BAT_CHARGING;render(tick);
+    assert(screen[15][317]==ACCENT);
+    bat=(battery_info_t){.mv=3800,.pct=62,.state=BAT_IDLE};
+    run=(battery_runtime_t){0};
+    render(tick);
+    check_paint();
     snapshot("home");
     unsigned before=draws;
     render(tick);

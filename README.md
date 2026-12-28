@@ -4,7 +4,9 @@
 
 > **Meter safety.** [Automatic voltage checks](docs/design/live_voltage_interlock.md) default to Off. Turning them on enables validation mode and blocks the nine non-voltage functions pending reference measurements. Current and capacitance still require confirmation on the handheld when checks are off.
 
-[Resident OpenScope and SDR](docs/design/resident.md) is an experimental two-application build with separate FPGA packages. Switching applications restarts the scope without reflashing it. Follow the resident installation and update instructions for that layout. The legacy guest instructions below are for instruments without the resident pair.
+[RS3 shared firmware](docs/design/rs3.md) is the experimental three-application build. OpenScope, SDR and CAN Monitor share a library and USB controls. An independent manager updates each application, the library and four compressed FPGA images. Switching apps restarts the scope without reflashing. Read the migration and recovery instructions before changing layouts.
+
+[Resident OpenScope and SDR](docs/design/resident.md) is the earlier two-application build with separate FPGA packages. Switching applications restarts the scope without reflashing it. Follow the resident installation and update instructions for that layout. The legacy guest instructions below are for instruments without the resident pair.
 
 [Build and install](#getting-started) · [Windows monitor](#record-and-listen-on-windows) · [Handheld controls](#on-the-handheld) · [Battery](#battery-diagnostics) · [Meter audio](#meter-audio) · [FM radio and sample](#broadcast-fm-on-windows) · [SDR guide](docs/design/sdr.md) · [Button manual](docs/button_manual.md) · [Bench results](docs/design/ch1_streaming.md#dual-image-bench-results)
 

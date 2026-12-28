@@ -2,7 +2,13 @@
 #include "settings_list.h"
 #include "menu_prefs.h"
 
-enum { RADIO_RANGE, RADIO_SNAP, RADIO_FILTER, RADIO_VOLUME, RADIO_SAVE, RADIO_INFO, RADIO_ROWS };
+#ifdef RS3
+#include "rs3_system.h"
+#define SYSTEM_ROW RADIO_SYSTEM,
+#else
+#define SYSTEM_ROW
+#endif
+enum { RADIO_RANGE, RADIO_SNAP, RADIO_FILTER, RADIO_VOLUME, SYSTEM_ROW RADIO_SAVE, RADIO_INFO, RADIO_ROWS };
 static settings_paint_t radio_list;
 static setting_row_t radio_row(unsigned i)
 {
@@ -14,6 +20,9 @@ static setting_row_t radio_row(unsigned i)
     case RADIO_SNAP: return SET_OPTIONS("Peak snap",enabled,snap);
     case RADIO_FILTER: return SET_OPTIONS("AM filter",filters,filter);
     case RADIO_VOLUME: return SET_OPTIONS("Volume",levels,volume);
+#ifdef RS3
+    case RADIO_SYSTEM: return SET_LINK("System settings",">");
+#endif
     case RADIO_SAVE: return SET_LINK("Save","");
     default: return SET_LINK("Diagnostics",">");
     }
@@ -46,6 +55,9 @@ static void radio_settings_key(unsigned key,int dy)
     else if(dy) pref_row=(pref_row+RADIO_ROWS-dy)%RADIO_ROWS;
     else if(key==BTN_OK) {
         if(r.count) pref_choice=r.current+1;
+#ifdef RS3
+        else if(pref_row==RADIO_SYSTEM) system_open();
+#endif
         else if(pref_row==RADIO_INFO) {details=true;redraw=true;}
         else {
             bool ok=false;

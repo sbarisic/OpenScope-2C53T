@@ -5968,9 +5968,11 @@ static void bb_cmd16(uint8_t hi, uint8_t lo)
     GPIOB->scr = BB_CS;
 }
 
-#ifdef CAN_IMAGE
+#if defined(CAN_IMAGE) || defined(RS3)
 #include "boot_asset.h"
+#ifndef RS3
 #include "can_payload.h"
+#endif
 static bool upload_member(const uint8_t *src,unsigned size,unsigned n)
 {
     const uint8_t *p=boot_unpack(src,size,n);
@@ -6039,6 +6041,21 @@ static uint8_t upload_image(const fpga_payload_t *image)
     (void)bb_xfer(0);
     GPIOB->clr = BB_CS;
     (void)bb_xfer(0x3B);
+#ifdef RS3
+    /* Both members keep CS low. The manager verified each raw CRC at
+     * staging, and the packed image CRC again before the app was entered. */
+    const uint8_t *wire=image ? image->bytes : (const uint8_t *)(RS_BASE_7+128);
+    const rs_header *h=(const rs_header *)(wire-128);
+    bool unpacked=upload_member(wire,h->first,65536) &&
+        upload_member(wire+h->first,h->second,RS_WIRE-65536);
+    fpga.h2_bytes_sent=unpacked ? RS_WIRE:0;
+    if(!unpacked) {
+        GPIOB->scr=BB_CS;
+        fpga.h2_upload_done=0;
+        if(park) vTaskResume(acq_task_handle);
+        return 0;
+    }
+#else
 #ifdef CAN_IMAGE
     /* Both members form one uninterrupted configuration transaction.
      * Only the reset path may use the boot scratch area. */
@@ -6052,6 +6069,7 @@ static uint8_t upload_image(const fpga_payload_t *image)
         for (uint32_t i=0;i<image->size;i++) (void)bb_xfer(image->bytes[i]);
         fpga.h2_bytes_sent=image->size;
     }
+#endif
     GPIOB->scr = BB_CS;
     fpga.h2_upload_done = 1;
 

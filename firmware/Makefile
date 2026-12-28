@@ -267,6 +267,10 @@ endif
 comma := ,
 override BUILD_DIR := $(if $(filter guest-sdr,$(MAKECMDGOALS)),build-radio,build-resident)
 CFLAGS += -DRESIDENT
+ifneq ($(RS3),)
+override BUILD_DIR := build-rs3-$(RS3)
+CFLAGS += -DRS3 -DRS3_$(shell echo $(RS3) | tr a-z A-Z) -MMD -MP
+endif
 # Both resident apps use the same losslessly cropped antialiased glyphs.
 $(BUILD_DIR)/font.o: Makefile
 $(BUILD_DIR)/font.o: CFLAGS += -DFONT_CROP
@@ -297,9 +301,29 @@ CFLAGS += -DCAN_IMAGE
 $(BUILD_DIR)/fpga.o: src/drivers/can_payload.h
 endif
 endif
+ifneq ($(RS3),)
+LDFLAGS += -Tld/rs3_$(RS3).ld
+ifeq ($(RS3),library)
+C_SOURCES := src/fonts/font.c src/fonts/font_small.c src/fonts/font_medium.c src/fonts/font_large.c src/fonts/font_huge.c src/fonts/font_unit.c src/fonts/font_xlarge.c src/ui/softkey.c src/ui/theme.c src/drivers/rs3_services.c src/drivers/boot_asset.c
+ASM_SOURCES :=
+else ifeq ($(RS3),manager)
+C_SOURCES := $(filter-out %/lcd.c %/fpga.c %/button_scan.c %/buzzer_pwm.c %/awg.c %/dac_output.c %/can_listen.c %/scope_trigger.c %/stream.c %/battery.c,$(C_SOURCES))
+else
+C_SOURCES := $(filter-out src/fonts/font%.c src/ui/softkey.c src/ui/theme.c,$(C_SOURCES))
+C_SOURCES += src/drivers/rs3_services.c
+ifeq ($(RS3),radio)
+C_SOURCES += src/drivers/boot_asset.c
+endif
+endif
+else
 LDFLAGS += $(if $(filter guest-sdr,$(MAKECMDGOALS)),-Wl$(comma)--defsym=_radio=1) -Tld/resident.ld
 endif
+endif
+ifeq ($(RS3),library)
+LDFLAGS += -Tld/rs3_services.ld -nostartfiles
+else
 LDFLAGS += -T$(LDSCRIPT)
+endif
 # Expand after the resident build directory override. At 12.5 MS/s the
 # packed CAN receiver has 327.68 us per 4096-sample bank.
 $(BUILD_DIR)/can_rx.o $(BUILD_DIR)/can_monitor.o: CFLAGS += -O2
@@ -356,7 +380,8 @@ $(BUILD_DIR)/fpga.o $(BUILD_DIR)/usb_debug.o: src/decode/can_monitor.h src/drive
 
 # The upper application lives outside the zero-wait window. Put the
 # 2048-point complex transform kernels in the startup RAM copy there only.
-ifeq ($(BUILD_DIR),build-radio)
+ifneq (,$(filter build-radio build-rs3-radio,$(BUILD_DIR)))
+# The post-compile section renames below are part of the radio timing budget.
 $(BUILD_DIR)/arm_cfft_f32.o: RADIO_RAM = arm_cfft_f32 arm_cfft_radix8by2_f32 arm_cfft_radix8by4_f32
 $(BUILD_DIR)/arm_cfft_radix8_f32.o: RADIO_RAM = arm_radix8_butterfly_f32
 # Resident radio lives entirely in the slow upper flash bank. At 250 kIQ/s
@@ -369,6 +394,17 @@ $(BUILD_DIR)/cdc_class.o: RADIO_RAM = class_in_handler usb_vcp_send_data
 $(BUILD_DIR)/at32f403a_407_usb.o: RADIO_RAM = usb_write_packet
 $(BUILD_DIR)/fpga.o: RADIO_RAM = spi3_xfer radio_read
 $(BUILD_DIR)/can_listen.o: RADIO_RAM = spi3_receive_body DMA1_Channel1_IRQHandler reserve restore_bus
+endif
+ifeq ($(BUILD_DIR),build-rs3-can)
+# CAN runs from the same slow bank. Drain banks before the next EXINT
+# and leave CPU time for the shadow display and CDC status requests.
+$(BUILD_DIR)/can_listen.o: RADIO_RAM = cl_poll cl_ready_irq DMA1_Channel1_IRQHandler
+$(BUILD_DIR)/can_rx.o: RADIO_RAM = cr_bank cr_feed cr_gap accept finish_field pair_runs payload_runs span
+$(BUILD_DIR)/can_monitor.o: RADIO_RAM = cm_store
+$(BUILD_DIR)/fpga.o: RADIO_RAM = EXINT0_IRQHandler
+$(BUILD_DIR)/main.o: RADIO_RAM = can_reader
+endif
+ifneq (,$(filter build-radio build-rs3-radio build-rs3-can,$(BUILD_DIR)))
 $(BUILD_DIR)/tasks.o: RADIO_RAM = xTaskGetTickCount xTaskGetCurrentTaskHandle vTaskSwitchContext ulTaskGenericNotifyTake vTaskGenericNotifyGiveFromISR vTaskDelay prvAddCurrentTaskToDelayedList xTaskIncrementTick xTaskResumeAll vTaskSuspendAll
 $(BUILD_DIR)/port.o: RADIO_RAM = PendSV_Handler SysTick_Handler vPortEnterCritical vPortExitCritical
 $(BUILD_DIR)/list.o: RADIO_RAM = vListInsert vListInsertEnd uxListRemove
@@ -386,7 +422,7 @@ $(BUILD_DIR)/%.o: %.S Makefile | $(BUILD_DIR)
 $(BUILD_DIR)/%.o: %.s Makefile | $(BUILD_DIR)
 	$(AS) -c $(ASFLAGS) $< -o $@
 
-$(BUILD_DIR)/$(TARGET).elf: $(OBJECTS) Makefile $(LDSCRIPT)
+$(BUILD_DIR)/$(TARGET).elf: $(OBJECTS) Makefile $(LDSCRIPT) $(if $(RS3),ld/rs3_$(RS3).ld)
 	$(CC) $(OBJECTS) $(LDFLAGS) -o $@
 	$(SZ) $@
 
@@ -1622,7 +1658,7 @@ sdr-header: | $(BUILD_DIR)
 	python3 ../scripts/fs2header.py ../fpga/out/sdr.fs $(BUILD_DIR)/fpga_bitstream_sdr.h --name openscope-sdr
 guest-sdr: CFLAGS += -DGUEST_BUILD -DSDR_GUEST -DFPGA_METER_SUBMODES=1 -DCH1_STREAM -DPAIRED_APPS -DCAN_LISTEN -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_sdr.h"' -DFPGA_HW_EDGE_SELECT=1
 guest-sdr: LDSCRIPT = ld/at32f403a_guest.ld
-guest-sdr: sdr-header all
+guest-sdr: $(if $(RS3),,sdr-header) all
 $(BUILD_DIR)/fpga_payload.o: $(if $(filter guest-sdr,$(MAKECMDGOALS)),sdr-header)
 
 .PHONY: guest-stream stream-header
@@ -1636,8 +1672,13 @@ guest-stream: CFLAGS += $(if $(filter 1,$(DISPLAY_PIPELINE)),-DMETER_LOG) -DSTRE
 ifeq ($(METER_ORDER_TEST),1)
 guest-stream: CFLAGS += -DMETER_ORDER_TEST
 endif
-guest-stream: LDSCRIPT = ld/at32f403a_guest.ld
+guest-stream: LDSCRIPT = $(if $(filter manager,$(RS3)),ld/rs3_boot.ld,ld/at32f403a_guest.ld)
+ifeq ($(RS3),)
 guest-stream: clean stream-header all
+else
+guest-stream: all
+-include $(OBJECTS:.o=.d)
+endif
 
 guest-ownfpga-coldtrace: CFLAGS += -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_ALT_BITSTREAM=1 -DFPGA_ALT_BITSTREAM_HEADER='"fpga_bitstream_own.h"' -DFPGA_HW_EDGE_SELECT=1 -DFPGA_ACQ_POLL_MARGIN_MS=5
 guest-ownfpga-coldtrace: LDSCRIPT = ld/at32f403a_guest.ld

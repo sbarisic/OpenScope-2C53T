@@ -1,11 +1,20 @@
 #pragma once
+#ifdef RS3
+#include "rs3_map.h"
+#else
 #include "resident_map.h"
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 typedef struct {
     uint32_t magic,board,layout,id,abi,base,size,codec;
     char build[24];
+#ifdef RS3
+    uint32_t raw,wire_crc,first,second,api,features,need,iface;
+    uint8_t reserved[28];
+#else
     uint8_t reserved[60];
+#endif
     uint32_t crc,check,commit;
 } rs_header;
 _Static_assert(sizeof(rs_header)==128,"RS2");

@@ -5,6 +5,7 @@
 #include "shared_mem.h"
 #include <string.h>
 
+#if !defined(RS3) || defined(RS3_LIBRARY) || defined(RS3_MANAGER)
 typedef struct {
     uint16_t count[16], symbol[288];
 } tree;
@@ -136,16 +137,28 @@ static bool expand(workspace *w, unsigned expected)
     return pos==expected && w->p==w->end;
 }
 
-const uint8_t *boot_unpack(const uint8_t *data,unsigned len,unsigned expected)
+const uint8_t *rs_unpack(void *scratch,const uint8_t *data,unsigned len,unsigned expected)
 {
-    if (!shared_mem_is_free() || expected>sizeof(((workspace *)0)->out)) return NULL;
-    workspace *w=(void *)shared_mem_acquire(SHMEM_OWNER_DECODE);
-    if (!w) return NULL;
+    workspace *w=scratch;
+    if (!w || expected>sizeof w->out) return NULL;
     w->p=data;
     w->end=data+len;
     w->bits=w->have=0;
     w->bad=false;
-    if (expand(w,expected)) return w->out;
-    shared_mem_release();
-    return NULL;
+    return expand(w,expected) ? w->out : NULL;
 }
+#else
+#include "rs3_services.h"
+#endif
+
+#if !defined(RS3_LIBRARY) && !defined(RS3_MANAGER)
+const uint8_t *boot_unpack(const uint8_t *data,unsigned len,unsigned expected)
+{
+    if (!shared_mem_is_free()) return NULL;
+    void *w=shared_mem_acquire(SHMEM_OWNER_DECODE);
+    if (!w) return NULL;
+    const uint8_t *p=rs_unpack(w,data,len,expected);
+    if (!p) shared_mem_release();
+    return p;
+}
+#endif

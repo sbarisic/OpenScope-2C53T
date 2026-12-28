@@ -622,6 +622,9 @@ RF static void fwl_ram_install(uint32_t src, uint32_t size)
 #ifdef RESIDENT
     /* Independently check both ends before the first unlock. No flash
      * table references are allowed here, even for the redundant check. */
+#ifdef RS3
+    if (!RS3_ALLOWED(start,ceiling,marker,src) || size>ceiling-start || size<marker+4) {
+#else
     if (!((start==RS_BASE_0 && ceiling==RS_BASE_1 && size>=8192) ||
           (start==RS_BASE_1 && ceiling==RS_BASE_2) ||
           (start==RS_BASE_2 && ceiling==RS_BASE_3) ||
@@ -630,6 +633,7 @@ RF static void fwl_ram_install(uint32_t src, uint32_t size)
         size>ceiling-start || marker!=((start==RS_BASE_3 || start==RS_BASE_0) ? 636u:124u) ||
         size<marker+4 || (src!=FWL_SLOT_A+8192+start-RS_BASE_0 &&
                           src!=FWL_SLOT_B+8192+start-RS_BASE_0)) {
+#endif
         code=FWL_BC_BAD_SIZE;goto dead;
     }
 #endif
@@ -923,7 +927,13 @@ bool fw_loader_install_slot(uint8_t slot)
 }
 
 #ifdef RESIDENT
+#ifdef RS3_MANAGER
+#include "rs3_manager.inc"
+#elif defined(RS3)
+#include "rs3_client.inc"
+#else
 #include "resident.inc"
+#endif
 #elif defined(PAIRED_APPS)
 #include "app_pair.inc"
 #endif

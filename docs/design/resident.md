@@ -1,5 +1,7 @@
 # Resident OpenScope and SDR on the 2C53T
 
+This page covers **RS2**. See [RS3](rs3.md) for the three-application build, its independent manager and migration procedure.
+
 OpenScope and Radio each have their own vector table, program and RAM layout. The instrument, streaming and SDR FPGA designs each occupy one internal flash region. Normal switching resets the processor and loads the requested design into volatile FPGA memory. It does not install firmware or change a cache.
 
 With CAN Monitor enabled, a fourth design is embedded in **scope.rs2**. It uses two independent raw DEFLATE streams and the shared scratch pool at boot. Entering and leaving CAN uses one-shot reset requests and reloads the volatile FPGA. The five-component installer layout stays unchanged. Update **scope** to replace the CAN design. Updating **instrument** alone changes the oscilloscope design. See [CAN build and validation](can_monitor.md#reproduce-the-offline-checks).

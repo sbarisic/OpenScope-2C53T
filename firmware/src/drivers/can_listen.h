@@ -23,7 +23,11 @@ void cl_draw(void);
 int cl_auto_threshold(cm_config draft);
 unsigned cl_analog_start(cm_session *);
 void cl_analog_stop(void);
+#if defined(RS3_SCOPE) || defined(RS3_RADIO)
+static inline bool cl_active(void) { return false; }
+#else
 static inline bool cl_active(void) { return cl_state!=CL_OFF; }
+#endif
 #else
 static inline bool cl_active(void) { return false; }
 #endif

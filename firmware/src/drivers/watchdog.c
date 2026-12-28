@@ -150,6 +150,9 @@ int health_get_count(void)
 
 void fault_display(const char *title, const char *detail)
 {
+#ifdef RS3_MANAGER
+    NVIC_SystemReset();
+#else
     /*
      * This runs outside FreeRTOS (interrupts disabled or from a hook).
      * Write directly to LCD — no queues, no RTOS calls.
@@ -184,6 +187,7 @@ void fault_display(const char *title, const char *detail)
     while (count--) {
         __asm volatile("nop");
     }
+#endif
 }
 
 void fault_assert(const char *file, int line)
