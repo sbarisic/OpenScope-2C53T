@@ -134,6 +134,19 @@ initial begin
                 $fatal(1,"page %d pixel %d returned %h",n,i,got);
         end
     end
+    // Page 3, texel F. A -8 gradient crosses ramp 7 to 6 at x=1.
+    // The following masked span covers odd pixels only, leaving the others.
+    for(i=0;i<320;i=i+1) data[i]=0;
+    data[0]='h7203;data[1]=31<<8;data[3]=(56<<10)+(31<<5)+24;
+    data[4]='h8400;data[5]=7;data[6]=600;
+    data[8]='h7303;data[9]=31<<8;data[11]=(8<<10)+(31<<5);
+    data[12]='h8c00;data[13]=7;data[14]=700;
+    draw(27);start(28,0);
+    for(i=0;i<320;i=i+1) begin
+        word(0);
+        if(i<8 && got!==(i[0]?'hc01f:i==0?'hc07f:'hc06f))
+            $fatal(1,"compact material pixel %d returned %h",i,got);
+    end
     $display("PASS span engine");$finish;
 end
 endmodule

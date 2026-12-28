@@ -61,7 +61,7 @@ static void exchange(Vgpu_test& dut,const packet& line,unsigned tag,unsigned& pr
     if (last_row<240 && index_build(&line,&palette[slot])) {
         flags=0x8000;
         for (unsigned i=0;i<line.used;i+=4)
-            if ((line.data[i]&0xfeff)==0x7000) {
+            if ((line.data[i]&0xfc00)==0x7000) {
                 material=true;
                 std::memcpy(palette[slot].rgb+128,tex+TEX_PALETTE,256);
             }

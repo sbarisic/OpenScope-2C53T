@@ -66,6 +66,7 @@ typedef struct {
 #ifdef GPU_RALLY
     vehicle_state car;
     int segment,split,delta;
+    unsigned soil,flare;
     unsigned kind,camera,manual,abs_on,tc,penalty,finish_ms,event_ms,service;
     unsigned note,cue,split_age,sequence,gate,repairs,launch,stage_ms[3];
     unsigned markers[3],broken_sign;

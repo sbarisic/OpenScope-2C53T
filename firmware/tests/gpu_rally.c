@@ -9,7 +9,14 @@ static void check_display(race *r,unsigned frame)
 {
     race before=*r;
     race_scene(&world,r,frame);
-    for(unsigned y=0;y<240;y++)encode_line(&world,&packet_buf,y);
+    // The FPGA reference stops before paint, wheels, weather and cockpit.
+    // Exercise that CPU pass under sanitizers too, including replay close-ups.
+    assert(world.composite);
+    for(unsigned y=0;y<240;y++) {
+        uint16_t line[320]={0};
+        encode_line(&world,&packet_buf,y);
+        world.composite(&world,line,y);
+    }
     if(world.skipped)fprintf(stderr,"drop at %d m view %d course %u, %u skipped\n",(int)r->cars->s,r->camera,r->course,world.skipped);
     assert(!world.skipped && !memcmp(r,&before,sizeof *r));
     if(world.peak>peak)peak=world.peak;
@@ -27,7 +34,7 @@ static void run(race *r,int hz,int render)
             assert(isfinite(r->car.u) && fabsf(r->car.rate)<=4 && r->gate<=(unsigned)length(r)/100);
         }
         if(render && last%13==0) {
-            r->camera=last%3;
+            r->camera=last%4;
             check_display(r,last);
         }
     }
@@ -46,7 +53,7 @@ static void run(race *r,int hz,int render)
 }
 static float brake_distance(int c)
 {
-    race r;race_init(&r);r.course=c;rally_inspect(&r,8);
+    race r;race_init(&r);r.model=0;r.course=c;rally_inspect(&r,8);
     r.car.u=18;
     for(int i=0;i<4;i++)r.car.wheel[i].omega=18/garage[0].radius;
     for(int j=0;j<800 && r.car.u>.4f;j++)race_tick(&r,BRAKE,0);
@@ -59,7 +66,7 @@ static void handling(FILE *csv)
 {
     if(csv)fprintf(csv,"course,tick,buttons,station_m,offset_m,speed_ms,rpm,yaw_rate,rack,throttle,front_slip,rear_slip,front_N,rear_N,front_surface,rear_surface\n");
     for(unsigned c=0;c<2;c++) {
-        race r;race_init(&r);r.course=c;rally_inspect(&r,8);
+        race r;race_init(&r);r.model=0;r.course=c;rally_inspect(&r,8);
         vehicle_state *v=&r.car;
         v->u=15;
         for(int i=0;i<4;i++)v->wheel[i].omega=15/garage[0].radius;
@@ -87,7 +94,7 @@ static void balance(void)
     float radius[2];
     for(int c=0;c<2;c++) {
         for(int split=0;split<2;split++) {
-            race r;race_init(&r);r.course=c;rally_inspect(&r,8);
+            race r;race_init(&r);r.model=0;r.course=c;rally_inspect(&r,8);
             r.car.u=12;
             for(int i=0;i<4;i++)r.car.wheel[i].omega=12/garage[0].radius;
             if(split)r.car.x+=r.width;
@@ -158,6 +165,44 @@ int main(int argc,char **argv)
     handling(csv);if(csv)fclose(csv);
     rules();balance();
     race r;race_init(&r);
+    assert(r.model==2 && garage[r.model].split==0);
+    for(unsigned angle=0;angle<=180;angle++) {
+        r.showcase=angle;
+        check_display(&r,angle);
+        assert(hero.count>125 && hero.count<224);
+        if(angle>=18 && angle<=24) {
+            // Both bumper corners are visible across the side-on transition.
+            int front=0,tail=0;
+            for(int j=0;j<hero.count;j++) {
+                front+=hero.panels[j].tex==10;
+                tail+=hero.panels[j].tex==11;
+            }
+            assert(front>=8 && tail>=8);
+        }
+    }
+    // The side and rear skins must meet in red at the wrap. Verify both
+    // corners of the rear map, and that the side lens tapers before the arch.
+    for(int y=12;y<=15;y++) {
+        unsigned red=coach[2][128*y];
+        assert((red&0xf800)>=0xa000 && (red&0x07e0)<0x0440);
+        assert(red==coach[2][128*y+127]);
+        unsigned tip=coach[0][128*(y-3)];
+        assert((tip&0xf800)>=0xa000 && (tip&0x07e0)<0x0440);
+        assert((coach[0][128*(y-3)+9]&0x07e0)>=0x0440);
+    }
+    for(int angle=40;angle<=90;angle+=50) {
+        r.showcase=angle;
+        race_scene(&world,&r,0);
+        unsigned changed=0;
+        for(int y=44;y<203;y++) {
+            uint16_t off[320]={0},on[320]={0};
+            road.brake=0;hero_row(off,y);
+            road.brake=1;hero_row(on,y);
+            for(unsigned x=0;x<320;x++)
+                if(on[x]!=off[x] && (off[x]&0xf800)>=0xa000)changed++;
+        }
+        assert(changed>12);
+    }
     race_tick(&r,0,PAUSE);race_tick(&r,GO,GO);
     assert(r.penalty==3000);
     rally_inspect(&r,45);
@@ -191,7 +236,7 @@ int main(int argc,char **argv)
             if(!model) {
                 unsigned rates[]={20,45,60};
                 for(int j=0;j<3;j++){
-                    race a;race_init(&a);a.course=c;
+                    race a;race_init(&a);a.model=0;a.course=c;
                     race_tick(&a,0,PAUSE);run(&a,rates[j],0);
                     assert(a.finish_ms==r.finish_ms && a.gate==r.gate);
                 }

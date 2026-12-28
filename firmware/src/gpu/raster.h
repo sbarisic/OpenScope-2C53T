@@ -2,7 +2,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { WIDTH=320, HEIGHT=240, MAX_TRIS=1100, MAX_ACTIVE=192,
+// Managed rally draws roads and props directly as spans. Right-size its
+// geometry pool to the voxel history footprint, leaving room for the car.
+#if defined(GPU_MANAGED) || defined(GPU_RALLY)
+enum { MAX_TRIS=690 };
+#else
+enum { MAX_TRIS=1100 };
+#endif
+enum { WIDTH=320, HEIGHT=240, MAX_ACTIVE=192,
        TEX_PALETTE=1088, TEX_WORDS=1216, GPU_UPLOADS=18, GPU_DECAL=64, GPU_SHADED=1, GPU_INDEXED=0x0400, GPU_DEPTH_SLOPE=0x0200,
        GPU_BLEND=0x4000, GPU_NO_WRITE=0x2000, GPU_TEXTURE=0x1000, GPU_MASK=0x0800 };
 typedef struct { float x,y,z; } vec3;
@@ -56,6 +63,8 @@ void demo(scene *s,unsigned tick);
 static inline unsigned upload_count(const scene *s) {
     return s->materials?GPU_UPLOADS:s->indexed?4:0;
 }
+void compact_bar(scene *s,packet *p,int l,int r,unsigned depth,unsigned page,
+                 int u,int du,int v,int light,int step,unsigned cutout,unsigned coverage);
 void material_bar(scene *s,packet *p,int l,int r,unsigned depth,unsigned page,
                   int u,int du,int v,int light,int step);
 void texture_packet(const scene *s,packet *p,unsigned chunk);

@@ -17,6 +17,12 @@ ARC3 trial boot probes `4707` for `0214` before accepting the game package. The 
 
 GPU 2.1 adds `7100 flags light delta`. Bits 1–0 select a page. Bits 3–2 shift the wrapped coordinates right by 0, 1 or 2 bits for 32, 16 or 8 texels. The value 3 is reserved. Bits 4 and 5 offset U and V by 16 texels for the smaller tiles. Bit 6 enables ordered dithering between adjacent light ramps and bit 7 supplies row parity. Banked road sections use three spans with perspective-correct endpoints. The close car is a separate RGB565 pass on the MCU after row expansion. Raw raster comparisons exclude this pass. USB snapshots include it.
 
+GPU 2.2 advertises `gpu22` alongside `gpu21` on managed rally builds. The FPGA image travels inside the Arcade package. Use the paired encoder and FPGA together. The original boot probe alone does not identify the new commands.
+
+For a horizontal material span, replace the `7100` and `4000` setup tuples with `72pp U dU packed`. The low byte `pp` holds the same flags as the second word of `7100`. The last word contains starting light in bits 15–10 (unsigned Q3.3), the vertical texel in 9–5 and a signed five-bit step in 4–0 (−16 to +15 in 1/256 ramp units). This clears the V increment. The encoder clips U and light together, rounds the initial light and limits the gradient to keep the far endpoint in range. The following indexed span still supplies depth and optional texel-zero cutout.
+
+`73pp` also applies 50% screen-door coverage. A pixel writes only when its X parity differs from bit 7 of `pp`. Supply the row parity there for a checkerboard. Rejected samples leave colour and depth untouched, so this effect remains compatible with indexed returns. Either legacy material command clears coverage. The compact form saves four 16-bit words per setup and helps more rows fit the 156-word indexed limit. Packet length only falls when a row qualifies for the short transfer.
+
 Send `7000 page light delta` before the UV state and indexed span. Each 32 × 32 page consumes 256 words. U and V wrap at 32 texels. Light is unsigned Q3.8, with signed steps of 1/256 per pixel. The encoder adjusts both U and light when clipping and rejects endpoints outside 0 through 2047. The source index selects one of 16 entries in the current light ramp. In a material row the token is `0x80 | (ramp << 4) | texel`, while flat spans retain their tuple index. A monochrome half-bright span cannot share the same upper palette with a material. Use RGB565 for incompatible combinations, color interpolation and blends.
 
 The racer reserves RGB565 `0xf81e` for the distant background on sky rows. After expansion or RGB readback, the MCU replaces just those pixels with the panorama and sky gradient. Snapshot comparison happens before that substitution. Readback, preview and panel DMA all use the same compositor.
@@ -55,6 +61,7 @@ For the original single-tile path, upload the indexed tile in four packets tagge
 | `2000` | Mask row 0 to 63 | Sixteen bits, first in low bit | Zero |
 | `3000` | Palette slot 0 to 15 | RGB565 | Zero |
 | `3100` | Palette slot 0 to 127 | RGB565 | Zero |
+| `72pp` / `73pp` | U origin | U step | Light, V texel and gradient |
 | `7100` | Page and filter flags | Initial Q3.8 light | Signed light step |
 | `7000` | Material page 0 to 3 | Initial Q3.8 light | Signed light step |
 | `4000` | U origin | U step | V origin |
@@ -85,7 +92,7 @@ Use a single USB client. The parser accepts at most 63 printable characters and 
 | `vehicle` | Body, preview timer, replay flag, camera angle and samples in the tape |
 | `rally` | Event kind, metres, gear, RPM, longitudinal cm/s, yaw rate in milliradians/s, camera, notes, assists, damage, penalties and finish in ms, gates and landings |
 | `physics` | Driving ticks, average and peak core cycles spent in race_tick, peak ticks due at dispatch |
-| `drive 0` through `drive 8` | With the rally capability, 0/1/4 benchmark the three stages with AWD, 2 tests FWD on gravel, 3/5 test RWD on tarmac/snow. Modes 6/7/8 test chase, bonnet and bumper in practice. Uses a separate RAM ghost bank and includes sound. Older circuit guests support 0–5 only. |
+| `drive 0` through `drive 9` | With `gpu22`, 0/1/4 benchmark the WMB 60E on each stage, 2 tests FWD on gravel and 3/5 test AWD on tarmac/snow. Modes 6–9 test chase, bonnet, bumper and cockpit in practice. Each uses a separate RAM ghost bank and includes sound. Earlier rally builds swap the RWD and AWD assignments and lack 9. Circuit guests support 0–5 only. |
 | `stats2` | Maximum primitives and active list, cheap row retries, uploads, deadlines missed, minimum full-second frame count, quality changes and worst-frame details |
 | `hist OFFSET` | While stopped, read up to 32 of 512 frame-duration bins spaced 100 µs apart. The last includes all durations ≥51.1 ms. |
 | `pilot 0`, `pilot 1` | Run one silent stage on Pine Ridge or Copper Pass. Requires idle controls and at least 3.50 V. Stops at results or after 240 seconds. |

@@ -22,6 +22,7 @@ static inline void race_preset(race *r,unsigned pat)
     } else {
         r->cars[0].v=r->car.u=18;r->car.rpm=4500;
         if(pat==5 || pat==12)r->camera=1;
+        if(pat==11 || pat==19)r->camera=3;
         if(pat==14)r->camera=2;
     }
 #else

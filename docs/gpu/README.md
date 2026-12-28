@@ -4,18 +4,18 @@ The `gamedev` branch runs a dedicated gaming guest on the AT32F403A and a custom
 
 | Ridge Run | Beacon Isle |
 | --- | --- |
-| ![Gravel stage using the chase camera](rally/pine.png) | ![Beacon Isle with two of five gems collected](gem.png) |
+| ![Gravel stage using the chase camera](gpu22/pine.png) | ![Beacon Isle with two of five gems collected](gem.png) |
 | Start in practice or compete against the clock on three rally stages. | Collect the five gold beacons. Dig out blocks and use them to build steps. |
 
-These frames came from the FPGA via the SPI receive buffer on one 2C53T. Capture checks each row against the software reference before sending it over USB. This verifies pixels but cannot measure physical panel tearing.
+The 2C53T checks each FPGA row against the software reference, draws the car and instruments on the MCU and sends the completed image over USB. This verifies pixels but cannot measure physical panel tearing.
 
 ## Preview the current build
 
-Ridge Run replaces the three circuit races in the managed Arcade package. The old circuits are still available as development fixtures. See [Ridge Run results](rally-results.md) and [the previous GPU 2.1 racer](gpu-2.1-results.md).
+Ridge Run replaces the three circuit races in the managed Arcade package. The old circuits are still available as development fixtures. See [GPU 2.2 measurements and captures](gpu-2.2-results.md), [the original rally measurements](rally-results.md) and [the previous GPU 2.1 racer](gpu-2.1-results.md).
 
 | Copper Pass | Frost Valley |
 | --- | --- |
-| ![A tight tarmac hairpin](rally/copper.png) | ![Icy road at dusk](rally/frost.png) |
+| ![Tarmac from the cockpit](gpu22/cockpit.png) | ![Frost Valley start](gpu22/snow.png) |
 
 On Windows with Visual Studio 2022 and the C++ desktop tools, run the following from the repository root. The first command performs a headless replay. The second opens the interactive preview. Neither accesses USB.
 
@@ -32,7 +32,9 @@ F1–F3 compare native, four-fifths and half rows in the preview. F4–F9 reset 
 
 ## Driving Ridge Run
 
-Press CH1 at the launcher. **TRIGGER** cycles through Time Trial, Rally and Practice. Use LEFT or RIGHT for a stage in Time Trial and UP or DOWN for a car. MOVE switches between automatic and manual gears. The Kite drives all four wheels, the Finch drives the front wheels and the Lynx drives the rear wheels.
+Press CH1 at the launcher. **TRIGGER** cycles through Time Trial, Rally and Practice. Use LEFT or RIGHT for a stage in Time Trial and UP or DOWN for a car. MOVE switches between automatic and manual gears. The silver-grey **WMB 60E** starts selected. It drives the rear wheels. The Kite drives all four and the Finch drives the front wheels. Changing cars rotates the preview so you can see both sides.
+
+While driving, **MOVE** cycles through chase, bonnet, bumper and cockpit views. Press it three times from chase to see the wheel, speed, gear and tachometer. On Copper Pass the wipers sweep the windscreen. On Frost Valley look for the headlight pool on snow.
 
 * **Practice** covers the first 600 m of Pine Ridge. Try braking in a straight line, then turn into the hairpin and tap PRM to loosen the rear. Steer against the slide and release the handbrake before accelerating.
 * **Time Trial** runs one stage. The first run sets the benchmark. A green split means ahead, red means behind. Each stage remembers a best time for each car and one coarse ghost for the last record-setting car. Timing data lasts until reboot.
@@ -76,7 +78,7 @@ Both games start at **60 MHz SPI** with the core at 240 MHz. This exceeds the SP
 
 ## Building
 
-GPU 2.1 uses the [dedicated Arcade updater](arcade-updater.md). The 120 KiB standalone build is too small. Use the managed package for ongoing updates. First-time provisioning also requires a manager and separate recovery checks. See [assets and rebuild steps](../../assets/racer/README.md).
+GPU 2.2 uses the [dedicated Arcade updater](arcade-updater.md). The 120 KiB standalone build is too small. Use the managed package for ongoing updates. First-time provisioning also requires a manager and separate recovery checks. See [assets and rebuild steps](../../assets/racer/README.md).
 
 Use the repository's [FPGA toolchain](../../fpga/README.md), the stock-shaped configuration template, the board SDK and ARM GCC. The hardware builds used GCC 13 on Linux. Run from the repository root.
 
@@ -163,6 +165,6 @@ Run `gpu_controls.py` from the fresh launcher with both games idle and the defau
 
 On a matching guest at the idle 240 MHz launcher, `python scripts/gpu_games.py SERIAL NEW_FOLDER` checks RAM and representative frames, then measures eighteen silent scenes on GPU 2.1, including both replay views. GPU 2.0 runs the original fourteen scenes. This test temporarily selects the 192 MHz core and 48 MHz SPI and switches back on success. Use `--speed 60` for the default game clock or `--speed 30` for the slower setting. Both keep the core at 240 MHz. On a failure the script stops at the failing stage. Check status and the clock before continuing. Device commands never retry an update.
 
-Run `python scripts/gpu_drive.py SERIAL runs.jsonl 0 1 4 6 7 8` from the idle launcher for all stages followed by practice in each camera. Use a fresh filename and keep USB connected. The [protocol](protocol.md) lists alternate car runs. For a silent test use `python scripts/gpu_pilot.py SERIAL pine pine.json --speed 30` or choose `copper`.
+Run `python scripts/gpu_drive.py SERIAL runs.jsonl 0 1 4 6 7 8 9` from the idle launcher for all stages followed by practice in each camera. Use a fresh filename and keep USB connected. The [protocol](protocol.md) lists alternate car runs. For a silent test use `python scripts/gpu_pilot.py SERIAL pine pine.json --speed 30` or choose `copper`.
 
 Each `--br` step halves SPI from HCLK/4. Zero selects 60 MHz at boot and 48 MHz on the temporary 192 MHz profile. Read the [protocol and results](benchmark.md) for what the counters mean and what remains untested.

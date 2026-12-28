@@ -37,6 +37,11 @@ vpath %.c $(sort $(dir $(FILES)))
 # Use compact code for menus and the enlarged 3D race scene in every profile.
 OPT := -O2
 $(addprefix $(DOBJ)/,platform.o battery.o fault.o lcd.o race.o): OPT := -Os
+# Keep the managed race code compact enough for the zero-wait window.
+# hero_row has its own loop optimization in hero.inc.
+ifeq ($(MANAGED),1)
+$(DOBJ)/race.o: OPT := -O2
+endif
 DFLAGS = $(CFLAGS) $(DFLAGS_MANAGED) $(OPT) $(EXTRA_CLOCK) $(EXTRA_INDEX) -DGUEST_BUILD -DGPU_GUEST -I$(DOBJ) -I$(FPGA_OUT) -MMD -MP
 $(DOBJ)/race.o: $(DOBJ)/gpu_road_art.inc
 $(DOBJ)/gpu_road_art.inc: ../scripts/gpu_art.py ../scripts/gpu_routes.py ../assets/racer/chevron.mesh | $(DOBJ)

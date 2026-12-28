@@ -26,6 +26,8 @@ def drive(port, mode):
     check_console(port, 240)
     features = query(port, '?').split()
     rally = 'rally' in features
+    if mode == 9 and 'gpu22' not in features:
+        raise ValueError('Cockpit requires GPU 2.2')
     if mode >= 6 and not rally:
         raise ValueError('Practice requires the rally guest')
     if mode >= 4 and 'park' not in features:
@@ -80,8 +82,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial')
     parser.add_argument('output', type=Path)
-    parser.add_argument('modes', type=int, nargs='+', choices=range(9),
-                        help="Rally 0/1/4 stages, 2/3/5 alternate cars, 6/7/8 practice cameras")
+    parser.add_argument('modes', type=int, nargs='+', choices=range(10),
+                        help="Rally 0/1/4 stages, 2/3/5 alternate cars, 6/7/8/9 practice cameras")
     args = parser.parse_args()
     with connect(args.serial, 4) as port, args.output.open('x') as out:
         for mode in args.modes:

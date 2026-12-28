@@ -18,7 +18,7 @@ typedef struct { float mass,front,rear,height,inertia,radius,torque,bias,split; 
 static const spec garage[]={
     {1240,1.14f,1.39f,.53f,1830,.316f,356,.62f,.48f},
     {1030,1.00f,1.42f,.51f,1490,.302f,267,.66f,1},
-    {1170,1.29f,1.26f,.49f,1730,.321f,326,.59f,0}
+    {1740,1.43f,1.46f,.52f,2920,.336f,505,.61f,0}
 };
 static const float ratio[]={-12.5f,13.2f,9.3f,6.9f,5.3f,4.2f,3.55f};
 static int length(const race *r) { return r->kind==PROVING?600:stages[r->course].metres; }
@@ -108,6 +108,7 @@ static void drivetrain(race *r,unsigned keys,unsigned press)
             if (g<6 && v->rpm>6850 && v->u>10) g++;
             else if (g>1 && v->rpm<3100) g--;
         }
+        if (g>v->gear && v->gear>0) r->flare=12;
         if (v->gear!=g) {v->gear=g;v->shift=13;}
     }
 }
@@ -200,6 +201,9 @@ static void dynamics(race *r,unsigned keys,unsigned press)
     r->skid=(slides>=2 && speed>4)?7:0;
     r->braking=v->pedal>.2f || (keys&HANDBRAKE);
     p->v=sqrtf(v->u*v->u+v->v*v->v);p->lateral=v->v;
+    if(r->flare)r->flare--;
+    if(a.surface!=TARMAC && speed>3 && r->soil<20000)
+        r->soil+=a.surface==MUD?12:speed>14?2:1;
     r->steer=v->rack*2;r->load=v->ax*.04f;r->pitch=v->tilt;
     r->camera_yaw=wrap(r->camera_yaw+.075f*wrap(v->yaw-r->camera_yaw));
     locate(r);
@@ -209,7 +213,7 @@ void race_init(race *r)
 {
     memset(r,0,sizeof *r);
     r->ghost_visible=true;r->quality=2;r->guide=true;r->abs_on=true;r->tc=true;
-    r->position=r->lap=1;
+    r->model=2;r->position=r->lap=1;
     spawn(r,0);
 }
 
@@ -287,7 +291,7 @@ static unsigned rally_time(const race *r) {return 10*r->elapsed+r->penalty;}
 static void start_stage(race *r)
 {
     r->cars[0]=(car){0};
-    r->broken_sign=0;r->service=~0u;r->mode=COUNTDOWN;r->countdown=300;
+    r->soil=r->flare=0;r->broken_sign=0;r->service=~0u;r->mode=COUNTDOWN;r->countdown=300;
     r->showcase=r->impact=r->skid=r->cue=r->note=r->split_age=0;
     r->elapsed=r->penalty=r->filmed=r->finish_ms=r->sequence=r->gate=r->launch=0;
     r->missed=false;r->recoveries=r->contacts=r->wall_hits=r->lock=0;
@@ -450,7 +454,7 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
         if (--r->countdown) return;
         r->mode=RACING;
     } else if (pressed&PAUSE) {r->mode=PAUSED;return;}
-    if (pressed&CAM) r->camera=(r->camera+1)%3;
+    if (pressed&CAM) r->camera=(r->camera+1)%4;
     if (pressed&NOTES) r->guide=!r->guide;
     if (r->lock) r->lock--;
     if (r->impact) r->impact--;

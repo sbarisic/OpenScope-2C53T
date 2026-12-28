@@ -115,6 +115,19 @@ SECTIONS
      * alone cannot keep up if the per-edge decoder runs in slow flash. */
     *can_rx.o(.text .text.* .rodata .rodata.*)
     *can_monitor.o(.text.cm_store .text.cm_match)
+    /* ARC3 only. Keep the row encoder, car, mixer and SPI pipeline
+     * together below 0x08020000. The large textures stay in .rodata.
+     * Moving the encoder past this boundary caused audio starvation. */
+    *arcade/raster.o(.text.wire_crc .text.compact* .text.span .text.polygon*
+                     .text.triangle .text.rect .text.encode_line .text.bar
+                     .text.tint .text.viewport .text.scene_begin .text.glyph .rodata*)
+    *arcade/bus.o(.text.* .rodata.t.*)
+    *arcade/engine.o(.text.*)
+    *arcade/*.o(.text.TMR6_GLOBAL_IRQHandler .text.SysTick_Handler
+                .text.xTaskIncrementTick* .text.advance_to*)
+    *arcade/race.o(.text.* .rodata .rodata.*.[0-9]* .rodata.stages
+                   .rodata.garage .rodata.friction .rodata.ratio)
+    *arcade/voxel.o(.text.voxel_* .text.islands .text.shoreline)
     *(.text.fast .text.fast.*)
     . = ALIGN(4);
     _efast = .;

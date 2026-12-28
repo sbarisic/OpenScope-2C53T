@@ -280,6 +280,26 @@ static void polygon(scene *s,packet *p,const primitive *t,unsigned row)
 
 // UV is Q8.8. The ramp coordinate is Q3.8, clipped in lockstep with U.
 // Both endpoints must remain inside the 128-entry physical palette.
+// GPU 2.2 packs horizontal UV and a signed light gradient in one setup.
+// Interpolate in screen space after clipping. No light accumulator wrap:
+// quantize the first value, then constrain the step at the other end.
+void compact_bar(scene *s,packet *p,int l,int r,unsigned depth,unsigned page,
+                 int u,int du,int v,int light,int step,unsigned cutout,unsigned coverage)
+{
+    if (r>WIDTH) r=WIDTH;
+    if (l<0) { u-=l*du;light-=l*step;l=0; }
+    if (l>=r) return;
+    light=light<0?0:light>2016?2016:(light+16)&~31;
+    step=step>15?15:step< -16?-16:step;
+    int n=r-l-1;
+    if (light+step*n<0) step=-light/n;
+    if (light+step*n>2047) step=(2047-light)/n;
+    unsigned packed=(light<<5)|(((unsigned)v>>3)&992)|(step&31);
+    if (!s->materials || page>255 || (page&12)==12 ||
+        !emit(p,(coverage?0x7300:0x7200)|page,u,du,packed) ||
+        !span(p,l,r,depth,0,GPU_INDEXED|(cutout?GPU_MASK:0),0)) s->skipped++;
+}
+
 void material_bar(scene *s,packet *p,int l,int r,unsigned depth,unsigned page,
                   int u,int du,int v,int light,int step)
 {
@@ -360,6 +380,7 @@ retry:
 bool reference(const packet *p,uint16_t *dst,uint16_t *tex)
 {
     uint16_t dr=0,dg=0,db=0;
+    bool coverage=false;
     unsigned page=0,light=0,filter=0; int step=0;
     uint16_t depth[320]={0},origin=0,du=256,v0=0,dv=0,dz=0;
     for (unsigned j=0;j<320;j+=4) {
@@ -369,8 +390,14 @@ bool reference(const packet *p,uint16_t *dst,uint16_t *tex)
         if (a==0x4000) {origin=b;du=z;v0=c;continue;}
         if (a==0x5000) {dr=b;dg=z;db=c;continue;}
         if (a==0x6000) {dv=b;dz=z;continue;}
+        if ((a&0xfe00)==0x7200 && (a&12)!=12) {
+            coverage=(a&256)!=0;
+            origin=b;du=z;v0=((c>>5)&31)<<8;dv=0;
+            page=a&3;filter=(a>>2)&63;light=(c>>10)<<5;
+            step=(int)(c&15)-(int)(c&16);continue;
+        }
         if (((a==0x7000 && b<4) || (a==0x7100 && b<256 && (b&12)!=12)) && z<2048) {
-            page=b&3;filter=b>>2;light=z;step=(int16_t)c;continue;
+            coverage=false;page=b&3;filter=b>>2;light=z;step=(int16_t)c;continue;
         }
         if (a==0x3100 && b<128) {tex[TEX_PALETTE+b]=z;continue;}
         if (a==0x1000 && b<1024) {tex[64+b]=z;continue;}
@@ -386,6 +413,7 @@ bool reference(const packet *p,uint16_t *dst,uint16_t *tex)
             }
             unsigned bit=(tex[(b>>9)&63]>>(u>>8&15))&1;
             if (a&GPU_INDEXED) {
+                if (coverage && (x&1)==(filter>>5)) continue;
                 unsigned tx=(u>>8)&31,ty=(v>>8)&31;
                 if (filter&3) {
                     tx=(tx>>(filter&3))+((filter&4)<<2);

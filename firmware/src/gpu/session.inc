@@ -169,7 +169,7 @@ static void command(char *s)
     if (!strcmp(s,"?")) {
         snprintf(reply,sizeof reply,"GPU1 %uMHz cpu dma1 dma2 ram direct lines baseline compare cube serial racecheck race islandcheck island islandfast profile mesa race192 race120 trial pilot gpu2 gpu21 park replay"
 #ifdef GPU_RALLY
-                 " rally"
+                 " rally gpu22"
 #endif
 #ifdef GPU_INDEX_TEST
                  " idx"
@@ -193,7 +193,7 @@ static void command(char *s)
         answer(reply);
     } else if (!active && !fault && !rx.staged && parameters(s,"drive",1,a) &&
 #ifdef GPU_RALLY
-               a[0]<9 &&
+               a[0]<10 &&
 #else
                a[0]<6 &&
 #endif
@@ -215,7 +215,7 @@ static void command(char *s)
             #ifdef GPU_RALLY
             memset(&test_laps,0,sizeof test_laps);
             game.ghosts=&test_laps;
-            game.model=a[0]==2?1:a[0]==3 || a[0]==5?2:0;
+            game.model=a[0]==2?1:a[0]==3 || a[0]==5?0:2;
             if(a[0]>=6) {game.kind=2;game.camera=a[0]-6;}
 #else
             if (a[0]==2 || a[0]==3 || a[0]==5) {

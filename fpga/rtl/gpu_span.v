@@ -26,7 +26,7 @@ module gpu_span(
     reg [5:0] filter0,filter_mode;
     reg [10:0] light0,light,dlight0,dlight;
     reg [2:0] ramp;
-    reg material0,material;
+    reg material0,material,coverage0,coverage;
     reg [15:0] packed_pixel,v0,dv0,vt,dv,zcur,dz,dz0;
     reg [1:0] lane;
     reg indexed,smooth_fill;
@@ -74,7 +74,11 @@ module gpu_span(
     wire [15:0] flat_rgb=(flags[1]&&!bit_on) ? ((ink&16'hf7de)>>1) : ink;
     wire [15:0] half_mix=((lit&16'hf7de)>>1)+((old_rgb&16'hf7de)>>1);
     wire [15:0] rgb=mix?half_mix:lit;
-    wire accept=enabled && commit && (z>=z0 || z==0) && (!flags[0] || (indexed?index!=0:bit_on));
+    // Coverage uses the delayed screen address paired with the synchronous
+    // texel. A rejected sample leaves both colour and depth untouched, so
+    // stippled alpha is compatible with the 8-bit return palette.
+    wire accept=enabled && commit && (!indexed || !coverage || addr[0]!=filter_mode[5]) &&
+                 (z>=z0 || z==0) && (!flags[0] || (indexed?index!=0:bit_on));
     always @(posedge clk) begin
         pixel<=lines[out_addr];
         z0<=depth[x];
@@ -119,7 +123,7 @@ module gpu_span(
         if(!enabled) begin
             checksum<=0;
             errors<=0;
-            origin<=0;page0<=0;filter0<=0;light0<=0;dlight0<=0;material0<=0;
+            coverage0<=0;origin<=0;page0<=0;filter0<=0;light0<=0;dlight0<=0;material0<=0;
             stride<=256;v0<=0;dv0<=0;dz0<=0;dr0<=0;dg0<=0;db0<=0;
         end
         if(enabled) checksum<=next_crc;
@@ -135,8 +139,18 @@ module gpu_span(
                 end else if(a==16'h4000) begin origin<=b;stride<=c;v0<=data;end
                 else if(a==16'h5000) begin dr0<=b;dg0<=c;db0<=data;end
                 else if(a==16'h6000) begin dv0<=b; dz0<=c;end
+                // 2.2 horizontal material. The last word packs Q3.3 light,
+                // integer V, and a signed five-bit increment in Q3.8 units.
+                // Reuses existing setup registers and the four resident pages.
+                else if(a[15:9]==7'h39) begin
+                    origin<=b;stride<=c;v0<={3'b0,data[9:5],8'd0};dv0<=0;
+                    page0<=a[1:0];filter0<=a[7:2];coverage0<=a[8];
+                    light0<={data[15:10],5'b0};dlight0<={{6{data[4]}},data[4:0]};
+                    material0<=1;
+                    if(a[3:2]==3) errors[1]<=1;
+                end
                 else if(a==16'h7000 || a==16'h7100) begin
-                    filter0<=a[8]?b[7:2]:0;
+                    coverage0<=0;filter0<=a[8]?b[7:2]:0;
                     page0<=b[1:0];light0<=c[10:0];dlight0<=data[10:0];material0<=1;
                     if((a[8]?(b>=256 || b[3:2]==3):b>=4) || c>=2048) errors[1]<=1;
                 end
@@ -162,7 +176,7 @@ module gpu_span(
             red<={data[15:11],11'h400};
             green<={data[10:5],10'h200};
             blue<={data[4:0],11'h400};
-            filter_mode<=filter0;page<=page0;light<=light0;dlight<=dlight0;material<=material0;
+            coverage<=coverage0;filter_mode<=filter0;page<=page0;light<=light0;dlight<=dlight0;material<=material0;
             indexed<=a[10];vt<=v0;dv<=dv0;dz<=a[9]?dz0:0;
             texture_bits<=pattern; flags<=a[14:11]; u<=origin;delta<=stride;
         end

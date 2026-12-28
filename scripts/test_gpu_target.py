@@ -41,6 +41,12 @@ def machine(folder,name):
     else:
         check(binary, symbols, (folder/'guest-gpu.elf.ram').read_text())
     sym = {k:int(a,16) for a,_,k in (line.split(maxsplit=2) for line in symbols.splitlines())}
+    if managed:
+        # A larger car pushed the encoder through the fast flash boundary.
+        # Check the final addresses even if an object path stops matching.
+        for hot in ('encode_line', 'compact_bar', 'race_scene', 'race_tick',
+                    'engine_fill', 'TMR6_GLOBAL_IRQHandler', 'voxel_column'):
+            assert base <= sym[hot] < sym['_efast'] <= 0x08020000, hot
     entry = int((folder/(name+'.entry')).read_text().split()[0],16)
     shim = (folder/(name+'.shim')).read_bytes()
     assert SHIM<=entry<SHIM+len(shim)<=SHIM+4096

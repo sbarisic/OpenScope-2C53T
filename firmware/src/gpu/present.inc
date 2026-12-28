@@ -14,7 +14,7 @@ static void prepare_next(void)
 #ifdef GPU_INDEX_TEST
     if (next_tagged && g->scene.materials)
         for (unsigned i=0;i<g->lines[next_slot].used;i+=4)
-            if ((g->lines[next_slot].data[i]&0xfeff)==0x7000) {
+            if ((g->lines[next_slot].data[i]&0xfc00)==0x7000) {
                 memcpy(palettes[next_palette].rgb+128,g->scene.materials+1024,256);
                 break;
             }

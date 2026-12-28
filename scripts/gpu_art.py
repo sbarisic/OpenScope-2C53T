@@ -323,6 +323,194 @@ def body(model, face):
             yield max(1,rgb(bytes(min(255,int(k*scale)) for k in bytes.fromhex(c)).hex()))
 
 
+
+def tail_lens(u, y):
+    """Return a lens colour at signed distance u from the seam, positive inboard."""
+    if not -7 <= u <= 37:
+        return None
+    # A thin, clear upper strip starts at the swept tip on the side.
+    # The red bowl opens under it and rounds over at the boot shut line.
+    top = 5 + (u+7)//8 + max(0, u-26)**2//26
+    bottom = 26 - max(0, 14-u)**2//21
+    if y < top or y > bottom or u > 34 + (y-13)//4:
+        return None
+    if y == top or y == bottom or u == 34 + (y-13)//4:
+        return 0x4106
+    if y <= top+4:
+        return 0xffff if y <= top+2 else 0xbdf7
+    if y == top+5:
+        return 0x8002
+    return 0xe841 if y in (16, 21) else 0xb003 if y < bottom-2 else 0xa002
+
+
+def coachwork(face):
+    """128x64 hand-pixelled fascias, doors and arches for the 60E."""
+    metal=ramp("28333c","ebf8ff")
+    ink, rubber, steel, silver, ice, red, amber=map(rgb,
+        "030713 0c111d 405062 abc4dc fffff9 a4091a ffac25".split())
+    plate=(0x5b7d,0x7b6d,0x6bae,0,0x79ef,0x7b6f,0x79a7)
+    for y in range(64):
+        for x in range(128):
+            h=min(x,127-x)
+            c=metal[max(2,12-y//7)]
+            if y in (8,9,38,53): c=metal[14 if y in (8,38) else 4]
+            if face==1:
+                # Rear lamp tip, swept front lens, sill, four doors and
+                # small chrome air extractor aft of the front wheel.
+                # Double highlight above the handles, dark lower door
+                # reflection and sculpted lower sill in silver-grey.
+                if 12<=x<=111:
+                    c=metal[max(1,11-y//8)]
+                    if y in (5,6,7): c=metal[15]
+                    if y in (8,9): c=metal[6]
+                    if 37<=y<=51: c=metal[7-(y-37)//3]
+                    if 52<=y<57:c=metal[10 if y<55 else 5]
+                if x<12:
+                    # At the outer crease the side map reaches row 10
+                    # where the tail reaches 13, then both reach 30.
+                    v=round(y*1.3 if y<10 else 13+(y-10)*.85) if y<30 else y
+                    lens=tail_lens(-x,v)
+                    if y in (8,9):c=metal[11]
+                    if lens is not None:c=lens
+                if x>=111 and 5+(127-x)//3<=y<20-(127-x)//2:c=ice if y<=12 else steel
+                if x in (36-max(0,y-30)//4,61,92-y//16) and y<54:c=metal[1]
+                if x in (37-max(0,y-30)//4,62,93-y//16) and y<54:c=metal[10]
+                if 9<=y<=12 and (39<=x<=46 or 67<=x<=74):c=silver if y<11 else ink
+                if 92<=x+y//10<=99 and 11<=y<=20:c=ink if y%3 else silver
+                if 93<=x<=98 and 13<=y<=14:c=(0x04bf,0x1091,0xe107)[(x-93)//2]
+                if y>=56:c=ink if y>61 else metal[10]
+                a=min(abs(x-24),abs(x-103))
+                d=(a*3)**2+max(0,44-y)**2
+                if d<1310:c=metal[13 if d>1150 else 6]
+                if d<1025:c=rubber
+                if y>48 and h<(y-48)//2:c=rubber
+            elif face==2:
+                # Outer corners sweep back. Inboard lamps and the twin
+                # slatted intakes sit lower than the brows.
+                if 1<=h<41 and 1+h//4<=y<=19+h//9:
+                    c=silver if y<=2+h//4 else rubber
+                    for a,b in ((13,13),(30,16)):
+                        d=(h-a)**2+(y-b)**2
+                        if d<=58:c=steel if d>44 else ice if d>=21 else ink if d>6 else ice
+                    if h<6 and 7<=y<=10:c=amber
+                if 41<=h<=62 and 8<=y<=29 and (h-41)+(29-y)>=5 and 62-h+29-y>=2:
+                    c=silver if h<43 or h>60 or y<10 or y>27 or h-41+29-y<7 else steel if h%3==0 else ink
+                if 35<=y<=55 and (h>35-(y-35)//3 or 5+(y-35)//5<=h<27):
+                    c=rubber if (x+y)%3==0 else ink
+                if y==56:c=metal[12]
+                if y>=59:c=rubber
+            else:
+                if y in (8,9):c=metal[11]
+                if y<3:c=metal[14-y]
+                if 36<=h<=42 and h==36+max(0,y-16)//3 and y<34:c=metal[3]
+                if h>=42 and y==33:c=metal[3]
+                if h>=42 and 14<=y<=32:c=metal[3 if y<17 else 8]
+                lens=tail_lens(h,y)
+                if lens is not None:c=lens
+                if 86<=x<98 and 5<=y<=8:c=(0x05df,0x0815,0xf105,ice)[(x-86)//3]
+                if 41<=y<=43 and 5<h<23:c=red
+                if y>=56-abs(h-25)//5:c=rubber
+                if 46<y<52 and h>35:c=metal[8]
+                d=min((h-19)**2,(h-30)**2)+(y-56)**2
+                if d<=26:c=ink if d<14 else silver
+            if face!=1:
+                if (x-63)**2+(y-(4 if face==2 else 9))**2<=10:c=ice if (x<64)==(y<5) else metal[5]
+                v=y-(29 if face==2 else 19)
+                if 45<=x<83 and 0<=v<10:
+                    u=x-50
+                    c=0x0419 if x<49 else ice
+                    if 0<=u<28 and u%4<3 and 2<=v<7 and plate[u//4]&(0x4000>>((v-2)*3+u%4)):c=ink
+            yield c
+
+
+def sedan(face):
+    """WMB 60E panels. Local coordinates in 64 by 32 texels."""
+    metal = ramp("242a32", "dfe8ef")
+    ink, rubber, chrome, ice = map(rgb, ("080d16","1a2130","98b5d7","ecffff"))
+    if face in (1,2,3):
+        yield from coachwork(face)
+        return
+    for y in range(32):
+        for x in range(64):
+            h=min(x,63-x)
+            c=metal[max(0,13-y//3)]
+            if face==0:
+                c=metal[10+h//7 if h<23 else 12-(y//12)]
+                if h in (5+y//8,6+y//8,16+y//5): c=metal[15 if h==6+y//8 else 8]
+                if h==2: c=metal[4]
+                if y==31: c=metal[6]
+            elif face==5:
+                dx,dy=(x-31.5)*.5,y-15.5
+                d=math.hypot(dx,dy)
+                spoke=math.cos(5*math.atan2(dy,dx))
+                c=0 if d>=16 else rubber if d>13 else ice if d>12 else metal[3]
+                if 3<d<=12:
+                    if dx>6 and abs(dy)<5:c=metal[4]
+                    if .23<spoke<.90:c=metal[15 if spoke>.52 else 10]
+                if d<=3:c=chrome if d>1.5 else ink
+            elif face==6:
+                # Side window, rear quarter kick, seats, belts and helmet.
+                c=metal[4] if y<8 else ink
+                if y<6:c=metal[7]
+                if 7<y<30 and (9<x<23 or 34<x<48):c=metal[6-(y//6)]
+                if 18<=y<30 and x>50:c=metal[4]
+                if abs(x-45)<8 and 18<y<29:c=0x1252
+                if (x-45)**2+(y-13)**2<38:c=ink if y<12 or x<42 else 0xc451
+                if 46<x<61 and abs(y-21-(x-46)//4)<2:c=0xc451
+                if x in (58,59) and 18<y<=28:c=ink
+                if (x-17)**2+(y-15)**2<35:c=metal[5]
+                if x<8 and y>10+(x*2):c=metal[11]
+                if x in (12,13,28,29,30,31,62) or y<2 or y>29:c=ink
+            else:
+                c=ink if h<4 else metal[4-y//8]
+                if abs(x-y*2)<2 or abs(63-x-y*2)<2: c=metal[5]
+                if 8<y<29 and abs(h-17)<7: c=rubber
+                if (h-17)**2+(y-15)**2<42: c=ink if 14<=y<=16 else chrome
+                if y>25: c=ink
+                if y<2 or h<2:c=rubber
+                if y==3 and 25<h:c=0xc084
+            yield c
+
+
+
+def trackside(pack):
+    """Eight 8x8 cutouts in the free half of the mip page."""
+    props = [
+        # Brush, boulders, log stack, chalet
+        "00000900 00a00990 0a909c90 079ac790 97797796 06767669 06655660 00545500",
+        "00000000 00333000 03111330 311ee133 31ee1113 3e113333 33333443 04444440",
+        "00000000 03ee3ee3 03f13f13 03333333 3ee3ee33 3f13f1ee 333333f1 33333333",
+        "000ee000 00eeee00 0ee11ee0 ee1111ee 33133133 3ff33ff3 3ff33ff3 33344333",
+        # Marshal and photographer, turn board, racing sponsor, roadside post
+        "0ff000e0 03100133 02220111 0222e111 0ee00110 03300330 03030330 03030303",
+        "eeeeeeee ee22eeee eee22eee eeee22ee eee22eee ee22eeee 00033000 00033000",
+        "eeeeeeee e22ee4ee e2ee444e e222eeee eeeeeeee 03000030 03000030 03000030",
+        "000ee000 000ee000 00022000 00022000 000ee000 000ee000 000ee000 00044000"]
+    for i, pattern in enumerate(props):
+        for j,c in enumerate(pattern.replace(' ','')):
+            x,y=i%4*8+j%8,16+i//4*8+j//8
+            pack[256+y*8+x//4] |= int(c,16)<<(4*(x%4))
+
+
+def thicket(course):
+    """Two cutout trees per page, with persistent branch variations."""
+    rng=Random(601+course)
+    cells=[]
+    for y in range(32):
+        for x in range(32):
+            u=x%16-7
+            t=3 if abs(u)<1+(y>=27) and y>9 else 0
+            if course==1:
+                width=6-abs(y-12)*.38 if x<16 else 3-abs(y-12)*.19
+                if 1<=y<24 and abs(u)<width+rng.uniform(-1,1):
+                    t=4+rng.randrange(4)+(u<0)*3
+            else:
+                level=(y+(x>=16)*2)%6
+                if y<29 and abs(u)<=y*.23+level*.38+rng.uniform(-1.6,.6):
+                    t=4+rng.randrange(3)+(u<0)*3+(level<2)*3
+            cells.append(t)
+    return [sum(c<<(k*4) for k,c in enumerate(cells[i:i+4])) for i in range(0,1024,4)]
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -407,15 +595,35 @@ def main():
     lines.append("};")
     from gpu_routes import bake
     bake(lines)
-    lines += ['#ifdef GPU_RALLY','static const uint16_t rally_art[3][1152]={']
+    lines.append('#ifdef GPU_RALLY')
+    lines.append("static const uint16_t sedan_skin[4][2048]={")
+    for face in (0,4,5,6):
+        lines.append('{'+','.join(map(str,sedan(face)))+'},')
+    lines.append("};")
+    lines.append("static const uint16_t coach[3][8192]={")
+    for face in range(1,4):
+        lines.append('{'+','.join(map(str,sedan(face)))+'},')
+    lines.append("};")
+    lines.append("static const uint16_t rally_art[3][1152]={")
     for course, tones in enumerate((
         '392721 996a49 502e20 bb8651 603e26 cd9967 765036 e4bc84 1c321e 748e36 335328 aab24b 364128 8f9237 47331e 938050',
         '1a1b25 56545c 262332 746976 313141 888289 535565 9e938c 74402d d79056 954724 fcc77e 68362a e58046 804131 ffaa53',
         '414964 b7c9ea 627094 dae3ff 818fb8 eefaff 96abd1 ffffff 515e8e afbdec 68769a dfebff 626794 eeeeff 65638c d2dcec')):
         pack=compile_pack(1 if course==1 else 2,args.tiles)[:1024]
+        trackside(pack)
+        pack[768:]=thicket(course)
         colors=tones.split()
         for i in range(0,16,2):
             pack.extend(ramp(colors[i],colors[i+1]))
+        foliage=("0a191a 6e983e","292623 9d934d","132442 f4faff")[course].split()
+        for level in (6,7):
+            pal=ramp(*foliage)
+            pal[1:4]=[rgb(v) for v in ("9f745b","ff440b","48312a")]
+            pal[14:]=[rgb("f6f7ff"),rgb("ffdc6b")]
+            if level==7:
+                haze=bytes.fromhex(("b2b68b","e7a37e","b6bada")[course])
+                pal=[rgb(bytes((v+2*q)//3 for v,q in zip(haze,((c>>8)&248,(c>>3)&252,(c<<3)&248))).hex()) for c in pal]
+            pack[1024+16*level:1040+16*level]=pal
         lines.append('{'+','.join(map(str,pack))+'},')
     lines.append('};')
     winter=skyline(2)

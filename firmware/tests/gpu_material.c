@@ -38,6 +38,40 @@ int main(void)
         assert(!s.skipped && reference(&p,pixels,tex));
         for (int i=0;i<8;i++) assert(pixels[312+i]==0xc002+16*(sign<0?7-i:i));
     }
+    // 2.2 horizontal commands must reconstruct exactly the same samples
+    // as the two older set-up tuples, including clipped texture starts.
+    for(int row=0;row<2;row++)for(int page=0;page<4;page++)
+    for(int step=-16;step<16;step++){
+        packet old={0};
+        unsigned flags=64|(row<<7)|page;
+        int first=step<0?1504:512;
+        uint16_t expected[320]={0};
+        memset(&p,0,sizeof p);
+        compact_bar(&s,&p,-3,60,8,flags,1536,-257,29<<8,first-step*3,step,0,0);
+        material_bar(&s,&old,-3,60,8,flags,1536,-257,29<<8,first-step*3,step);
+        old.check=wire_crc(&old,old.used);
+        p.check=wire_crc(&p,p.used);
+        assert(old.used==p.used+4 && p.data[0]==(0x7200|flags));
+        assert(index_build(&p,&pal) && reference(&old,expected,tex) && reference(&p,pixels,tex));
+        assert(!memcmp(expected,pixels,60*sizeof *pixels));
+    }
+    for(unsigned row=0;row<2;row++){
+        memset(&p,0,sizeof p);
+        compact_bar(&s,&p,0,32,8,row<<7,0,256,0,1024,0,1,1);
+        // Later, deeper surface must still pass on stippled holes and
+        // texel zero, including when a transparent column is covered.
+        bar(&s,&p,0,32,3,0x4444);
+        p.check=wire_crc(&p,p.used);
+        assert(index_build(&p,&pal) && reference(&p,pixels,tex));
+        for(unsigned x=0;x<32;x++)
+            assert(pixels[x]==((x&1)==row || !(x&15)?0x4444:0xc040+(x&15)));
+    }
+    memset(&p,0,sizeof p);
+    compact_bar(&s,&p,319,350,2,0,0,0,0,65535,15,0,0);
+    compact_bar(&s,&p,0,319,2,0,0,0,0,12,-16,0,0);
+    p.check=wire_crc(&p,p.used);
+    assert(!s.skipped && reference(&p,pixels,tex));
+    assert(pixels[319]==0xc070 && pixels[0]==0xc000 && pixels[318]==0xc000);
     // Give each quadrant a different signature. Crossing x=32 must
     // wrap within the selected mip level, even for an offset origin.
     for (unsigned y=0;y<32;y++) for (unsigned i=0;i<8;i++) {
@@ -70,5 +104,5 @@ int main(void)
     assert(index_fits(&p));
     p.ready=160;
     assert(!index_fits(&p));
-    puts("PASS GPU2.1 mip wrapping, dithering, four page addressing, 128 palette entries, signed gradients, UV clipping and limits");
+    puts("PASS GPU2.2 compact gradients, depth-preserving coverage and cutouts, mip wrapping, dithering, four page addressing, 128 palette entries, signed gradients, UV clipping and limits");
 }

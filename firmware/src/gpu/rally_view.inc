@@ -1,11 +1,17 @@
 // Two independent stretches can occupy a scanline across a switchback.
 // Store reciprocal depth and station instead of a terrain framebuffer.
 typedef struct { int16_t l,h; uint16_t z,d; } strip;
+typedef struct {int16_t x,y,w,h;uint16_t z;int16_t tile;} prop;
 static struct {
+    prop objects[32];
+    uint32_t foliage[213];
+    int count,sun,blade,rev_x,rev_y,steer_x,steer_y;
+    // The nearest bank is sufficient behind the two road ribbons.
+    strip bank[240];
     strip line[240][2];
-    float x,y,z,sn,cs,lens,horizon,pitch,roll;
+    float x,y,z,sn,cs,lens,horizon,pitch,roll,air;
     int drift,skyline,view,dirt;
-    unsigned stain;
+    unsigned stain,damage,brake,sedan;
     char time[20],speed[12],info[32],call[20],next[12],split[26],total[28];
 } road;
 #include "hero.inc"
@@ -32,7 +38,7 @@ static void put_strip(strip *row,strip b)
         if(a.z<b.z){row[i]=b;b=a;}
     }
 }
-static void ribbon(vec3 a,vec3 b,vec3 c,vec3 d,int metres)
+static void ribbon(vec3 a,vec3 b,vec3 c,vec3 d,int metres,int bank)
 {
     vec3 in[]={a,b,c,d};
     struct vertex { float x,y,q,d; } out[6];
@@ -65,8 +71,12 @@ static void ribbon(vec3 a,vec3 b,vec3 c,vec3 d,int metres)
             iz+=mixf(u.q,v.q,t);s+=mixf(u.d,v.d,t);
         }
         if(l<320 && h>0 && h-l>=.5f && iz>0)
-            put_strip(road.line[y],(strip){clamp(l+.5f,-16000,16000),clamp(h+.5f,-16000,16000),
-                clamp(10000*iz,1,64000),clamp((metres+s/iz)*10,0,32000)});
+        {
+            strip b={clamp(l+.5f,-16000,16000),clamp(h+.5f,-16000,16000),
+                clamp(10000*iz,1,64000),clamp((metres+s/iz)*10,0,32000)};
+            if(!bank)put_strip(road.line[y],b);
+            else if(b.z>road.bank[y].z)road.bank[y]=b;
+        }
     }
 }
 static void bank_faces(scene *s,patch a,patch b,int d,int side,int c)
@@ -82,9 +92,24 @@ static void bank_faces(scene *s,patch a,patch b,int d,int side,int c)
     screen r={160+v.x*g,road.horizon+v.y*g,20000/v.z};
     screen lt=l,rt=r;
     lt.y-=ht*f;rt.y-=ht*g;
+    if(c==1){
+        lt.y-=f*gpu_sin(d*.43f);rt.y-=g*gpu_sin((d+4)*.43f);
+        lt.x-=f*1.7f;rt.x-=g*1.7f;
+    }
     if((l.x<0 && r.x<0) || (l.x>320 && r.x>320))return;
     int col=bridge?0x61e3:c==1?0x83a9:0xb5bc;
+    if(c==1)col=tint(0xec89,0x5987,(d/4*19u)%23+3);
     triangle(s,l,r,lt,col,0);triangle(s,r,lt,rt,col+0x841,0);
+    if(c==1 && f>6){
+        screen mid=l,edge=r;
+        mid.y=mixf(l.y,lt.y,.42f);mid.x=mixf(l.x,lt.x,.42f);
+        edge.y=mixf(r.y,rt.y,.25f);edge.x=mixf(r.x,rt.x,.25f);
+        mid.iz+=2;edge.iz+=2;
+        triangle(s,l,mid,edge,tint(col,0x3926,20),GPU_DECAL);
+    }
+    if(bridge || (c==2 && d%12==0)){
+        rect(s,l.x-1,l.y-1.13f*f,l.x+2,l.y,bridge?0x4103:0xf9a4,l.iz+1,GPU_DECAL);
+    }
     if(u.z<35){
         l=lt;r=rt;
         l.y-=.11f*f;r.y-=.11f*g;
@@ -92,43 +117,77 @@ static void bank_faces(scene *s,patch a,patch b,int d,int side,int c)
         triangle(s,l,r,lt,col,GPU_DECAL);triangle(s,r,lt,rt,col,GPU_DECAL);
     }
 }
-static void dressing(scene *s,race *r,patch a,int d,int side)
+// Keep the nearest cutouts first. Saturated rows lose distant detail
+// instead of expanding a whole scanline to the slower RGB transfer.
+static void plant(vec3 t,float width,float height,int tile)
+{
+    if(t.z<1.6f || t.z>113)return;
+    float f=road.lens/t.z;
+    int w=f*width+.5f,h=f*height+.5f,x=160+t.x*f-w*.5f,y=road.horizon+t.y*f-h;
+    if(x>=320 || x+w<=0 || y>=213 || y+h<24 || w<2 || h<2)return;
+    int i=road.count,z=20000/t.z;
+    if(i==32 && z<=road.objects[31].z)return;
+    if(i==32)i--;else road.count++;
+    while(i && road.objects[i-1].z<z){road.objects[i]=road.objects[i-1];--i;}
+    road.objects[i]=(prop){x,y,w,h,z,tile};
+}
+static void dressing(race *r,patch a,int d,int side)
 {
     int c=r->course;
-    bool bridge=!c && d>=576 && d<632;
-    bool bank=(c==1 && side<0) || bridge || c==2;
-    bool tree=d%12==0;
-    if(!bank && !tree && d%20) return;
-    float w=bank?boundary(c,d,side):a.width+(tree?2.25f:.25f);
-    vec3 t=roadside(a,w*side);
-    if(t.z<1.7f || t.z>104) return;
-    float f=road.lens/t.z,q=20000/t.z;
-    int x=160+t.x*f,y=road.horizon+t.y*f,h=f*1.6f+1;
-    if(x<-h*2 || x>320+h*2 || y<24 || y>213+6*h) return;
-    if(bank && (c!=2 || !tree)) return;
-    if(!tree || d==0) {
-        if(d>0 && (unsigned)d==r->broken_sign) return;
-        rect(s,x-1,y-h,x+2,y,0xfffb,q,0);
-        rect(s,x-1,y-h,x+2,y-h/2,side>0?0xf942:0x1062,q+1,0);
-    } else if(c==1 || (!c && d>880 && d<952)) {
-        triangle(s,(screen){x-h,y,q},(screen){x,y-h,q},(screen){x+h,y,q},c?0xc44a:0x8ac5,0);
-    } else if(c==2 && d>2190) {
-        rect(s,x-h,y-h*2,x+h,y,0x5228,q,0);
-        triangle(s,(screen){x-h-2,y-h*2,q},(screen){x,y-h*3,q},(screen){x+h+2,y-h*2,q},0xe71f,0);
-        rect(s,x-h/2,y-h,x+h/2,y-h/2,0xff88,q+1,0);
-    } else {
-        int top=y-h*(3+(d/12%3)),b=h/10+1;
-        rect(s,x-b,y-h,x+b,y,0x5143,q,0);
-        triangle(s,(screen){x-h,y-h/3,q+1},(screen){x,top,q+1},(screen){x+h,y-h/3,q+1},
-                 c?0x1950:d%24?0x11a6:0x21e5,0);
-        if(t.z<50) triangle(s,(screen){x-h*.65f,y-h,q+2},(screen){x,top,q+2},
-            (screen){x+h*.4f,y-h,q+2},c?0xa57b:0x3b47,GPU_DECAL);
+    if(!c && d>=576 && d<632)return;
+    if(c==1 && side<0)return;
+    unsigned k=(unsigned)(d+100)*13+side*7;
+    if(d%12==0) {
+        float w=c==2?6.4f:a.width+2.25f;
+        plant(roadside(a,w*side),c==1?3:4,c==1?4+k%3:7+k%5,8+k%2);
+        if(k%3 || !r->quality)return;
+        plant(roadside(a,(w+5)*side),5,8+k%4,9-k%2);
+    } else if(d%20==0 && !c && (unsigned)d!=r->broken_sign) {
+        plant(roadside(a,(a.width+.25f)*side),.9f,1.3f,7);
+    } else if(r->quality) {
+        int n=(d/4+19+(side>0?5:0))%23;
+        float w=c==2?6:a.width+2.15f;
+        int tile=n<2?4:n==2?6:fabsf(a.k)>.022f?5:n==8 && !c?2:
+                 c==2 && (n>18 || d>2190)?3:c==1 || c==2?1:0;
+        if(tile==3)w+=5;
+        plant(roadside(a,w*side),tile==3?6:tile==5?1.45f:2.6f,
+              tile==3?5:tile==4?1.85f:tile==5?1.7f:1.28f,tile);
+    }
+}
+static void forest(scene *s,packet *p,int y)
+{
+    for(uint32_t mask=road.foliage[y];mask && p->ready<132 && p->used<132;mask&=mask-1) {
+#ifdef __GNUC__
+        int i=__builtin_ctz(mask);
+#else
+        int i=0;
+        while(!(mask&(1u<<i)))i++;
+#endif
+        prop a=road.objects[i];
+        bool tree=a.tile>=8;
+        int u=tree?(a.tile-8)*16:a.tile%4*8,v=tree?0:16+a.tile/4*8;
+        int du=(tree?4096:2048)/a.w;
+        int ty=v+(y-a.y)*(tree?32:8)/a.h;
+        // Deep, softened tree shadows use checkerboard coverage. Their
+        // depth is one step behind the trunk, never in front of it.
+        if(tree && y>=a.y+a.h-a.h/32 && a.w>22 && p->ready<112)
+            compact_bar(s,p,a.x,a.x+a.w*2,a.z-1,2|((y&1)<<7),0,du,0,0,0,0,1);
+        compact_bar(s,p,a.x,a.x+a.w,a.z,tree?3:1,(u<<8)+du/2,du,ty<<8,
+                    a.z<480?1792:1536,0,1,0);
     }
 }
 static void road_layer(scene *s,packet *p,int y,int front)
 {
-    if(front || y<24 || y>=213)return;
+    if(y<24 || y>=213)return;
+    if(front){if(!s->cheap)forest(s,p,y);return;}
     race *r=s->user;
+    int phase=64|((y&1)<<7);
+    strip bank=road.bank[y];
+    if(bank.z && !s->cheap){
+        int w=bank.h-bank.l;
+        if(w>0)compact_bar(s,p,bank.l,bank.h,bank.z,2|phase,0,8192/w,bank.d*84,
+                           1024,180/w,0,0);
+    }
     for(int j=1;j>=0;j--){
         strip a=road.line[y][j];
         int l=a.l,h=a.h,w=h-l,d=a.d/10;
@@ -138,8 +197,12 @@ static void road_layer(scene *s,packet *p,int y,int front)
         unsigned shoulder=r->course==2?0xe73f:r->course?0xb4ca:0x8b66;
         if(!s->cheap && !j && w>53 && m!=WOOD && r->quality) {
             int du=8192/w;
-            if(l>0)material_bar(s,p,0,l,2,2,-l*du,du,a.d*103,4*256,0);
-            if(h<320)material_bar(s,p,h,320,2,3,0,du,a.d*103,5*256,0);
+            if(l>0)compact_bar(s,p,0,l,2,phase|2,-l*du,du,a.d*103,1250,-180/l,0,0);
+            if(h<320)compact_bar(s,p,h,320,2,phase|2,0,du,a.d*103,1024,210/(320-h),0,0);
+        }
+        if(m==WOOD && !j){
+            int water=tint(0x739b,0x1af1,(a.d*7u)%25);
+            bar(s,p,0,320,3,water);
         }
         bar(s,p,l-edge,h+edge,a.z-1,shoulder);
         if(s->cheap || w<12 || m==WOOD || m==ICE || (m==GRAVEL && r->course)){
@@ -147,9 +210,19 @@ static void road_layer(scene *s,packet *p,int y,int front)
                 m==SNOW?0xc61d:m==TARMAC?0x526a:0xa48b);
         } else {
             int du=(8192+w/2)/w;
-            int shade=m==MUD?0:m==SNOW?2:(d/12)%4==2?1:2;
-            material_bar(s,p,l,h,a.z,64|((y&1)<<7)|(w>95?0:w>48?5:25),
-                         du/2,du,a.d*1024/10,shade*256,0);
+            int shade=m==MUD?32:m==SNOW?278:420;
+            // World-space canopy shade, near headlamp pool and far haze.
+            if(m==GRAVEL && (a.d/35)%5==1)shade=210;
+            if(a.z<470)shade=640;
+            int page=phase|(w>95?0:w>48?5:25);
+            int v=a.d*1024/10;
+            compact_bar(s,p,l,h,a.z,page,du/2,du,v,shade,190/w,0,0);
+            if(m==SNOW && a.z>600 && a.z<4200 && w>40 && !j){
+                int inset=w/6;
+                compact_bar(s,p,l+inset,h-inset,a.z+1,page,du*inset,du,v,716,0,0,0);
+            }
+            if(m==TARMAC && d%17<4 && w>52 && !j)
+                compact_bar(s,p,l+w/5,l+w/2,a.z+1,page,du*w/5,du,v,736,0,0,1);
         }
         if(!s->cheap && w>32 && m!=WOOD) {
             if(m==TARMAC) {
@@ -193,7 +266,7 @@ static void label(uint16_t *p,int x,int y,int size,const char *str,unsigned colo
     }
 }
 static const char *names[]={"PINE RIDGE","COPPER PASS","FROST VALLEY"};
-static const char *types[]={"KITE AWD","FINCH FWD","LYNX RWD"};
+static const char *types[]={"KITE AWD","FINCH FWD","WMB 60E"};
 static const char *toggle(int x){return x?"ON":"OFF";}
 static void clock_text(char *dst,unsigned ms)
 {
@@ -236,6 +309,11 @@ static void hud(const race *r,uint16_t *p,int y)
         label(p,204,y-9,2,r->kind==PROVING?"PRACTICE":r->kind?"RALLY 3 SS":"TIME TRIAL",AMBER);
         label(p,9,y-28,2,r->kind==PROVING?"GRAVEL":r->course==1?"TARMAC 3KM":r->course?"SNOW 2.6KM":"GRAVEL 2.4KM",SOFT);
         label(p,170,y-28,2,"BEST",SOFT);label(p,220,y-28,2,r->kind?"--:--.---":road.total,MINT);
+        if(road.sedan && y>=179 && y<195){
+            fill(p,8,121,INK);
+            fill(p,8,11,AMBER);
+            label(p,17,y-184,1,"60E    V10    RWD",WHITE);
+        }
         label(p,9,y-207,2,"UP/DN",SOFT);label(p,70,y-207,2,types[r->model],WHITE);
         label(p,9,y-224,2,"L/R STAGE  TRIG MODE",SOFT);
         label(p,173,y-207,2,r->manual?"MAN":"AUTO",AMBER);
@@ -288,7 +366,7 @@ static void hud(const race *r,uint16_t *p,int y)
         const rally_note *a=stages[r->course].notes+r->note;
         int dir=a->at<length(r)?a->dir:0;
         int left=dir?38:13;
-        if(y>=29 && y<55)fill(p,6,left+6+15*strlen(road.call),INK);
+        if(y>=29 && y<55)fill(p,6,left+6+15*(int)strlen(road.call),INK);
         int k=y-33;
         if(dir && k>=0 && k<19) {
             int x=21+dir*6;
@@ -301,7 +379,7 @@ static void hud(const race *r,uint16_t *p,int y)
             if(!a->severity && k>=5 && k<15)fill(p,x-2,x+2,WHITE);
         }
         label(p,left,y-35,3,road.call,r->cue?WHITE:AMBER);
-        if(*road.next && y>=57 && y<74)fill(p,6,22+10*strlen(road.next),INK);
+        if(*road.next && y>=57 && y<74)fill(p,6,22+10*(int)strlen(road.next),INK);
         label(p,13,y-60,2,road.next,WHITE);
     }
     if(r->split_age && !r->replay) {
@@ -315,25 +393,42 @@ static void hud(const race *r,uint16_t *p,int y)
     if(y>=220 && y<232)for(int j=0;j<16;j++)
         fill(p,155+10*j,163+10*j,r->car.rpm>500*j?(j>12?0xfb07:MINT):0x322a);
 }
+#include "windscreen.inc"
 static void finish_row(const scene *s,uint16_t *p,unsigned y)
 {
     const race *r=s->user;
     if(y>=24 && y<(unsigned)road.skyline) {
         const uint16_t *sky=r->course==2?winter_sky:panorama[r->course?1:2];
         int dy=(int)y-road.skyline+56;
-        unsigned bg=tint(r->course==2?0xf471:0xf77f,r->course==2?0x186c:0x249c,y*32/road.skyline);
+        unsigned bg=tint(r->course==2?0xc439:r->course?0xfc89:0xff59,
+                         r->course==2?0x109:r->course?0x596f:0x1bf7,(y-24)*32/(road.skyline-24));
+        int sy=y-(road.skyline-43);
+        // Unpack a single parallax layer per row. The sun touches at
+        // most 67 columns, so leave the rest on a simple palette path.
+        int shift=road.drift+(dy>35?road.drift/3:0);
+        const uint16_t *tiles=dy<0?NULL:sky+16+dy*128;
+        int halo=r->course==2?7:34;
         for(int x=0;x<320;x++)if(p[x]==SKY_KEY) {
-            unsigned u=(x+road.drift)&511;
-            unsigned n=dy<0?0:(sky[16+dy*128+(u>>2)]>>(4*(u&3)))&15;
-            p[x]=n?sky[n]:bg;
+            unsigned u=(x+shift)&511;
+            unsigned n=tiles?(tiles[u>>2]>>(4*(u&3)))&15:0;
+            unsigned c=n?sky[n]:bg;
+            int dx=x-road.sun;
+            if(abs(dx)<halo && abs(sy)<halo){
+                int d=dx*dx+sy*sy;
+                if(!n && d<49)c=r->course==2?0xdedf:0xfffa;
+                else if(r->course!=2 && d<1156)c=car_mix(0xff11,c,(1156-d)/85);
+            }
+            p[x]=c;
         }
     }
-    if(!road.view) hero_row(p,y);
+    if(!road.view)hero_row(p,y);
+    else if(road.view==3 && y>=24 && y<213) cockpit(r,p,y);
     else if(road.view==1 && y>=189) {
         int pad=1200/(y-184);
-        fill(p,pad,320-pad,0xb083);fill(p,pad+8,312-pad,0xe926);
+        fill(p,pad,320-pad,0x1084);fill(p,pad+8,312-pad,road.sedan?0xad76:0xe926);
         fill(p,144,176,WHITE);
     }
+    if(y>=24 && y<213 && r->mode==RACING) weather(r,p,y);
     hud(r,p,y);
     if(r->battery_warning && y<22) {
         fill(p,222,320,0xb804);label(p,231,y-7,2,"LOW BAT",WHITE);
@@ -374,9 +469,9 @@ void race_scene(scene *s,race *game,unsigned frame)
     car *p=r->cars;
     unsigned view=r->mode==READY || r->replay?0:r->camera;
     float yaw=view?v->yaw:r->replay?v->yaw:r->camera_yaw;
-    float height=view==1?1.27f:view?.68f:2.43f;
-    float behind=view==1?-.7f:view?-2:6.25f;
-    road.horizon=view?103:92;
+    float height=view==3?1.19f:view==1?1.27f:view?.68f:2.43f;
+    float behind=view==3?-.15f:view==1?-.7f:view?-2:6.25f;
+    road.horizon=view==3?88:view?103:92;
     road.lens=view?174:168;
     road.x=v->x-behind*gpu_sin(yaw);road.z=v->z-behind*gpu_cos(yaw);
     road.y=v->y+height;
@@ -385,16 +480,21 @@ void race_scene(scene *s,race *game,unsigned frame)
         int anchor=((int)p->s/48)*48+24;
         patch a=road_at(r,anchor);
         float side=(anchor/48%2?1:-1)*6.f;
-        road.x=grid?-4.9f:a.x+side*gpu_cos(a.yaw);
-        road.z=grid?4.5f:a.z-side*gpu_sin(a.yaw);
-        road.y=grid?v->y+1.98f:a.y+2.6f;
+        road.x=grid?-6.34f:a.x+side*gpu_cos(a.yaw);
+        road.z=grid?5.51f:a.z-side*gpu_sin(a.yaw);
+        if(grid && r->showcase){
+            float angle=.855f+r->showcase*(6.2831853f/180);
+            road.x=-8.4f*gpu_sin(angle);road.z=8.4f*gpu_cos(angle);
+        }
+        road.y=grid?v->y+2.23f:a.y+2.6f;
         yaw=atan2f(v->x-road.x,v->z-road.z);
-        road.lens=grid?217:264;
-        road.horizon=grid?66:109;
+        road.lens=grid?351:264;
+        road.horizon=grid?54:109;
     }
-    road.dirt=c==1?0:(int)clamp(p->s*.05f,0,20);
+    road.sedan=r->model==2;road.damage=v->damage/4;road.brake=r->braking;
+    road.dirt=r->mode==READY?0:(int)clamp(r->soil*.0013f,0,23);
     road.stain=c==2?0xceff:0x8306;
-    road.pitch=v->tilt;road.roll=v->bank;
+    road.air=clamp(v->y-r->local_y,0,2);road.pitch=v->tilt;road.roll=v->bank;
     road.sn=gpu_sin(yaw);road.cs=gpu_cos(yaw);
     road.drift=(int)(yaw*82);
     road.skyline=(int)road.horizon+7;
@@ -406,7 +506,15 @@ void race_scene(scene *s,race *game,unsigned frame)
     s->materials=rally_art[c];s->user=r;s->layer=road_layer;s->composite=finish_row;
     for(int y=24;y<213;y++)
         s->sky[y]=y<road.skyline?SKY_KEY:c==2?0x9417:c?0x9b85:0x4ae5;
+    (void)frame;
+    road.count=0;
+    road.blade=(int)(gpu_cos((int)(r->elapsed%166)*.03785f)*122);
+    float rev=(v->rpm/8200-.5f)*4.52f;
+    road.rev_x=19*gpu_sin(rev);road.rev_y=-19*gpu_cos(rev);
+    road.steer_x=64*gpu_sin(v->rack*3.4f);road.steer_y=64*gpu_cos(v->rack*3.4f);
+    road.sun=240-(road.drift%380);
     memset(road.line,0,sizeof road.line);
+    memset(road.bank,0,sizeof road.bank);
     vec3 prev={0},last={0};
     int start=((int)p->s/4-29)*4;
     if(start<-64)start=-64;
@@ -415,16 +523,31 @@ void race_scene(scene *s,race *game,unsigned frame)
         if(d<0)a.z=d;
         vec3 left=roadside(a,-a.width),right=roadside(a,a.width);
         if(d>start && (left.z>1 || right.z>1 || prev.z>1 || last.z>1))
-            ribbon(prev,last,right,left,d-4);
+            ribbon(prev,last,right,left,d-4,0);
         if(d>start && (c || (d>=580 && d<=632))) {
             patch b=road_at(r,d-4);
             if(d<=0)b.z=d-4;
             bank_faces(s,b,a,d-4,1,c);bank_faces(s,b,a,d-4,-1,c);
         }
+        if(d>start && d>4 && r->quality && (left.z>2 || right.z>2) &&
+           c<2 && !(c==0 && d>576 && d<=632)) {
+            int side=c?1:d/120%2?1:-1;
+            patch b=road_at(r,d-4);
+            vec3 u=roadside(b,side*(b.width+9)),v=roadside(a,side*(a.width+9));
+            u.y+=c?5:-1.6f-gpu_sin((d-4)*.19f);
+            v.y+=c?5:-1.6f-gpu_sin(d*.19f);
+            ribbon(side<0?prev:last,u,v,side<0?left:right,d-4,1);
+        }
         prev=left;last=right;
         if(d && (d>0 || d%12==0)){
-            dressing(s,r,a,d,-1);dressing(s,r,a,d,1);
+            dressing(r,a,d,-1);dressing(r,a,d,1);
         }
+    }
+    memset(road.foliage,0,sizeof road.foliage);
+    for(int i=0;i<road.count;i++){
+        prop a=road.objects[i];
+        for(int y=a.y<24?24:a.y;y<213 && y<a.y+a.h;y++)
+            road.foliage[y]|=1u<<i;
     }
     int remaining=length(r)-(int)p->s;
     if(remaining<85) {
@@ -441,12 +564,4 @@ void race_scene(scene *s,race *game,unsigned frame)
         }
     }
     ghost(s,r);
-    if(!view && carpos.z>2 && r->quality && c!=1 && p->v>7 && !r->replay) {
-        for(int i=0;i<18;i++){
-            int t=(frame*3+i*13)%43;
-            int x=160+(i%2?1:-1)*(26+t)+i%7;
-            int y=hero.ground-t/2+i%8;
-            rect(s,x,y,x+t/5+2,y+2,c?0xcfff:0xe532,6000,GPU_BLEND|GPU_DECAL);
-        }
-    }
 }
