@@ -65,7 +65,7 @@ static void test_picker(int emit)
         assert(width<=150);
         for (unsigned sel=0;sel<2;sel++) {
             bool selected=sel==(m==0);
-            picker_tile(x0,y0,150,24,m,NULL,selected,false,th);
+            draw_picker_tile(x0,y0,150,24,picker_names[m],picker_icons[m],selected,false,th);
             assert(panel[y0][x0]==(selected?th->highlight:th->status_bar_bg));
             check_center(x0,y0,150,24,3);
             check_center(x0+(150-width)/2+22,y0,width-22,24,4);
@@ -73,10 +73,26 @@ static void test_picker(int emit)
     }
     if (emit) fwrite(panel,1,sizeof panel,stdout);
     x0=6; y0=44; x1=x0+150; y1=y0+52;
-    picker_tile(x0,y0,150,52,0,"Graph",true,false,th);
-    check_center(x0,y0,150,52,4);
-    picker_tile(x0,y0,150,52,0,"Fuse (DC V only)",false,true,th);
-    check_center(x0,y0,150,52,4);
+    for (unsigned v=0;v<METER_LAYOUT_COUNT;v++) {
+        for (int state=0;state<3;state++) {
+            bool selected=state==1, disabled=state==2;
+            if (disabled && v!=METER_LAYOUT_FUSE && v!=METER_LAYOUT_AUDIO) continue;
+            const char *label=disabled ? (v==METER_LAYOUT_FUSE ? "Fuse (DC V only)" : "Audio (V/Ohm)") : meter_view_names[v];
+            unsigned width=font_string_width(label,&font_medium)+22;
+            assert(width<=150);
+            meter_view_tile(x0,y0,150,52,v,selected,disabled,th);
+            check_center(x0,y0,150,52,4);
+            uint16_t bg=selected?th->highlight:th->status_bar_bg;
+            uint16_t ink=selected?th->background:disabled?th->text_secondary:th->highlight;
+            unsigned pixels=0;
+            for (unsigned y=0;y<16;y++) for (unsigned x=0;x<16;x++) {
+                bool lit=meter_view_icons[v][y] & (0x8000u>>x);
+                pixels+=lit;
+                assert(panel[y0+18+y][x0+(150-width)/2+x]==(lit?ink:bg));
+            }
+            assert(pixels);
+        }
+    }
 }
 
 static void test_modes(int emit)

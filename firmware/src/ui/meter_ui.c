@@ -821,9 +821,6 @@ static const char *const meter_short_names[METER_SUBMODE_COUNT] = {
     "Ohms", "Contin.", "Diode", "Cap.", "Temp",
 };
 
-static const char *const meter_view_names[METER_LAYOUT_COUNT] = {
-    "Big", "Graph", "Stats", "Fuse", "Limits", "Audio",
-};
 static const uint8_t meter_view_order[METER_LAYOUT_COUNT] = {
     METER_LAYOUT_BIG, METER_LAYOUT_CHART, METER_LAYOUT_STATS,
     METER_LAYOUT_LIMITS, METER_LAYOUT_FUSE, METER_LAYOUT_AUDIO,
@@ -1338,8 +1335,7 @@ static void skv_function(char *b, uint8_t n)
     uint8_t m = meter_submode < METER_SUBMODE_COUNT ? meter_submode : 0;
     snprintf(b, n, "%s", meter_short_names[m]);
 }
-/* Column-major order. Fuse is the last cell and remains visible even
- * when the current measurement excludes it from navigation. */
+/* Column-major order. Keep unavailable views visible but skip them on navigation. */
 #define PICK_TOP  (METER_TOP + 26)
 
 static unsigned picker_rows(bool view)
@@ -1451,11 +1447,10 @@ static void picker_cell(bool view, unsigned m, bool selected, const theme_t *th)
     const unsigned w = LCD_WIDTH / 2 - 10;
     const unsigned x = 6 + (m / rows) * (LCD_WIDTH / 2 - 2);
     const unsigned y = PICK_TOP + (m % rows) * step;
-    const bool disabled = view && !view_allowed(m);
-    const char *label = view ? meter_view_names[meter_view_order[m]] : NULL;
-    if (disabled)
-        label = meter_view_order[m] == METER_LAYOUT_FUSE ? "Fuse (DC V only)" : "Audio (V/Ohm)";
-    picker_tile(x, y, w, step - 3, m, label, selected && !disabled, disabled, th);
+    if (view)
+        meter_view_tile(x, y, w, step - 3, meter_view_order[m], selected, !view_allowed(m), th);
+    else
+        draw_picker_tile(x, y, w, step - 3, picker_names[m], picker_icons[m], selected, false, th);
 }
 
 static void draw_meter_picker(uint8_t choice, const theme_t *th)

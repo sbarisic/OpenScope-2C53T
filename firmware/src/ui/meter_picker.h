@@ -49,9 +49,38 @@ static const uint16_t picker_icons[][16] = {
 _Static_assert(sizeof picker_names / sizeof *picker_names == METER_SUBMODE_COUNT, "Missing meter label");
 _Static_assert(sizeof picker_icons / sizeof *picker_icons == METER_SUBMODE_COUNT, "Missing meter icon");
 
-static void picker_tile(unsigned x, unsigned y, unsigned w, unsigned h, unsigned m,
-                        const char *view_label, bool selected, bool disabled, const theme_t *th)
+static const char *const meter_view_names[METER_LAYOUT_COUNT] = {
+    "Big", "Graph", "Stats", "Fuse", "Limits", "Audio",
+};
+
+/* Index by layout ID, not grid position. Limits precedes Fuse on screen. */
+static const uint16_t meter_view_icons[][16] = {
+    [METER_LAYOUT_BIG] = {
+        0x0000, 0x3fc0, 0x3fc0, 0x6060, 0x6060, 0x6060, 0x6060, 0x3fc0,
+        0x3fc0, 0x6060, 0x6060, 0x6060, 0x6060, 0x3fcc, 0x3fcc, 0x0000 },
+    [METER_LAYOUT_CHART] = {
+        0x0000, 0x6000, 0x6000, 0x6003, 0x6007, 0x630e, 0x679c, 0x6df8,
+        0x78f0, 0x7060, 0x6000, 0x6000, 0x6000, 0x7ffe, 0x7ffe, 0x0000 },
+    [METER_LAYOUT_STATS] = {
+        0x0000, 0x01c0, 0x01c0, 0x01c0, 0x01c0, 0x01ce, 0x01ce, 0x71ce,
+        0x71ce, 0x71ce, 0x71ce, 0x71ce, 0x0000, 0x7ffe, 0x7ffe, 0x0000 },
+    [METER_LAYOUT_FUSE] = {
+        0x0000, 0x7ffe, 0x7ffe, 0x6006, 0x63c6, 0x6666, 0x6c36, 0x6c36,
+        0x6006, 0x7ffe, 0x7ffe, 0x1818, 0x1818, 0x1818, 0x1818, 0x0000 },
+    [METER_LAYOUT_LIMITS] = {
+        0x0000, 0x7ffe, 0x7ffe, 0x0000, 0x0180, 0x03c0, 0x07e0, 0x0180,
+        0x0180, 0x07e0, 0x03c0, 0x0180, 0x0000, 0x7ffe, 0x7ffe, 0x0000 },
+    [METER_LAYOUT_AUDIO] = {
+        0x0000, 0x0008, 0x018c, 0x0386, 0x07b2, 0x7f9b, 0x7f8b, 0x7f8b,
+        0x7f8b, 0x7f8b, 0x7f9b, 0x07b2, 0x0386, 0x018c, 0x0008, 0x0000 },
+};
+_Static_assert(sizeof meter_view_icons / sizeof *meter_view_icons == METER_LAYOUT_COUNT, "Missing view icon");
+
+static void meter_view_tile(unsigned x, unsigned y, unsigned w, unsigned h, unsigned layout,
+                            bool selected, bool disabled, const theme_t *th)
 {
-    draw_picker_tile(x, y, w, h, view_label ? view_label : picker_names[m],
-                     view_label ? NULL : picker_icons[m], selected, disabled, th);
+    const char *label = meter_view_names[layout];
+    if (disabled)
+        label = layout == METER_LAYOUT_FUSE ? "Fuse (DC V only)" : "Audio (V/Ohm)";
+    draw_picker_tile(x, y, w, h, label, meter_view_icons[layout], selected && !disabled, disabled, th);
 }

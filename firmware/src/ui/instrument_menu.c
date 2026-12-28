@@ -66,7 +66,7 @@ static const panel_t panels[] = {
     [IM_ARROWS] = {"Arrows",4,{"V/div & time","Trigger level","Position","Mask tolerance"}},
     [IM_MEASURE] = {"Measure",3,{"Cursors","Mask","Readout"},{IM_CURSOR,IM_MASK,IM_READOUT}},
     [IM_TRIGGER] = {"Trigger",3,{"Mode","Source / edge","Level"},{IM_MODE,IM_EDGE,IM_LEVEL}},
-    [IM_VIEW] = {"View",5,{"Time","FFT","Split","Waterfall","X-Y"}},
+    [IM_VIEW] = {"View",SCOPE_VIEW_COUNT,{"Time","FFT","Split","Waterfall","X-Y"}},
     [IM_CH1] = {"Channel 1",5,{"Enabled","Select channel","Coupling","Probe","Acquire"},{0,0,IM_COUPLING,IM_PROBE,IM_ACQUIRE}},
     [IM_CH2] = {"Channel 2",5,{"Enabled","Select channel","Coupling","Probe","Acquire"},{0,0,IM_COUPLING,IM_PROBE,IM_ACQUIRE}},
     [IM_WINDOW] = {"FFT window",5,{"Rectangular","Hann","Hamming","Blackman-Harris","Flat Top"}},
@@ -271,6 +271,21 @@ bool menu_key(button_id_t k)
 #define RH 24
 static menu_state_t drawn;
 static unsigned theme_id, mask_state;
+static const uint16_t *const view_icons[] = {
+    [SCOPE_VIEW_TIME] = icon_scope,
+    [SCOPE_VIEW_FFT] = icon_spectrum,
+    [SCOPE_VIEW_SPLIT] = (const uint16_t[16]){
+        0x0000, 0x0600, 0x0f00, 0x1986, 0x30cc, 0x0078, 0x0000, 0xffff,
+        0xffff, 0x0000, 0x0300, 0x0330, 0x3330, 0x3333, 0x3333, 0x0000 },
+    [SCOPE_VIEW_WATERFALL] = (const uint16_t[16]){
+        0x0000, 0x7bde, 0x7bde, 0x0000, 0x19f8, 0x19f8, 0x0000, 0x73ce,
+        0x73ce, 0x0000, 0x0fc6, 0x0fc6, 0x0000, 0x39fc, 0x39fc, 0x0000 },
+    [SCOPE_VIEW_XY] = (const uint16_t[16]){
+        0x0000, 0x0000, 0x0000, 0x381c, 0x6c36, 0xc663, 0xc3c3, 0xc183,
+        0xc183, 0xc3c3, 0xc663, 0x6c36, 0x381c, 0x0000, 0x0000, 0x0000 },
+};
+_Static_assert(sizeof view_icons / sizeof *view_icons == SCOPE_VIEW_COUNT, "Missing scope view icon");
+
 static void panel_row(unsigned id,unsigned i,unsigned x,unsigned y,bool focus,unsigned ch)
 {
     const theme_t *t=theme_get();
@@ -297,13 +312,20 @@ static void panel_row(unsigned id,unsigned i,unsigned x,unsigned y,bool focus,un
         for (int j=0;j<4;j++) lcd_fill_rect(x+3+j,y+11+j,2,2,fg);
         for (int j=0;j<7;j++) lcd_fill_rect(x+6+j,y+14-j,2,2,fg);
     }
-    const font_t *font=font_string_width(label,&font_medium)>w-30?&font_small:&font_medium;
+    unsigned left=16;
+    if (id==IM_VIEW) {
+        picker_icon(x+left,y+4,view_icons[i],focus || !on ? fg : t->highlight,bg);
+        lcd_fill_rect(x+left+16,y+4,6,16,bg);
+        left+=22;
+    }
+    unsigned width=w-left-14;
+    const font_t *font=font_string_width(label,&font_medium)>width?&font_small:&font_medium;
     unsigned pad=(16-font->height)/2;
     if (pad) {
-        lcd_fill_rect(x+16,y+4,w-30,pad,bg);
-        lcd_fill_rect(x+16,y+20-pad,w-30,pad,bg);
+        lcd_fill_rect(x+left,y+4,width,pad,bg);
+        lcd_fill_rect(x+left,y+20-pad,width,pad,bg);
     }
-    font_draw_string_box(x+16,y+4+pad,w-30,label,fg,bg,font,FONT_ALIGN_LEFT);
+    font_draw_string_box(x+left,y+4+pad,width,label,fg,bg,font,FONT_ALIGN_LEFT);
     font_draw_string_box(x+w-14,y+4,14,mark,fg,bg,&font_medium,FONT_ALIGN_CENTER);
 }
 
