@@ -36,21 +36,21 @@ static void battery_mark_draw(unsigned choice, unsigned previous, bool fresh)
     lcd_protect(0,0,0,0);
     if (fresh) {
         lcd_fill_rect(0,18,320,222,bg);
-        font_draw_string_center(160,28,"Reset charged",t->highlight,bg,&font_medium);
+        font_draw_string_center(160,28,"Battery gauge",t->highlight,bg,&font_medium);
         unsigned full=battery_full_mv;
-        if (full) snprintf(line,sizeof line,"100%% reference   %u.%03u V",full/1000,full%1000);
-        else snprintf(line,sizeof line,"100%% reference   Default");
+        if (full) snprintf(line,sizeof line,"Full charge   %u.%03u V",full/1000,full%1000);
+        else snprintf(line,sizeof line,"Full charge   Default");
         font_draw_string_center(160,52,line,t->text_primary,bg,&font_medium);
         if (choice>=BM_SAVED) {
             const char *msg=choice==BM_INVALID ? "Need 3.740 to 4.500 V" :
-                            choice==BM_FAILED ? "Save failed" : full ? "Reference saved" : "Default restored";
+                            choice==BM_FAILED ? "Save failed" : full ? "Full voltage saved" : "Default restored";
             font_draw_string_center(160,115,msg,choice==BM_SAVED?t->success:t->warning,bg,&font_medium);
         }
         font_draw_string_center(160,216,choice>=BM_SAVED?"OK  Back":"Arrows  Choose    OK  Confirm    MENU  Back",
                                 t->text_primary,bg,&font_small);
     }
     if (choice<BM_SAVED) {
-        static const char *const labels[]={"Cancel","Set current voltage to 100%","Restore default scale"};
+        static const char *const labels[]={"Cancel","Set current voltage to 100%","Use default scale"};
         for (unsigned i=0;i<3;i++) {
             bool selected=choice==BM_CANCEL+i;
             if (!fresh && (choice==previous || (!selected && previous!=BM_CANCEL+i))) continue;
@@ -60,7 +60,7 @@ static void battery_mark_draw(unsigned choice, unsigned previous, bool fresh)
                                  &font_medium,FONT_ALIGN_CENTER);
             lcd_fill_rect(20,y+24,280,5,fill);
         }
-        if (mv) snprintf(line,sizeof line,"Now   %u.%03u V",mv/1000,mv%1000);
+        if (mv) snprintf(line,sizeof line,"Live reading   %u.%03u V",mv/1000,mv%1000);
         else snprintf(line,sizeof line,"Waiting for reading");
         font_draw_string_box(20,74,280,line,battery_full_valid(mv)?t->text_primary:t->warning,
                              bg,&font_medium,FONT_ALIGN_CENTER);

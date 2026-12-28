@@ -39,7 +39,7 @@ menu_state_t menu_current(void) { return ((snapshot_t){.word=published}).path; }
 static void publish(menu_state_t s)
 {
 #ifdef BATTERY_PROFILES
-    if (s.child!=IM_BATTERY) bp_choice=BP_NORMAL;
+    if (!menu_is_battery(s.child)) bp_choice=BP_NORMAL;
 #endif
     published=((snapshot_t){.path=s}).word;
 }
@@ -59,7 +59,13 @@ typedef struct {
     const char *labels[8];
     uint8_t children[8];
 } panel_t;
+/* The last minute is already buffered. Zoom changes only the plot. */
+static const uint8_t history_seconds[]={15,30,60};
+static volatile uint8_t history_span=2, battery_details;
 static const panel_t panels[] = {
+    [IM_BAT_SPAN] = {"Graph span",3,{"15 seconds","30 seconds","60 seconds"}},
+    [IM_BAT_POWER] = {"Power mode",BP_COUNT,{"Normal","Eco (20%)","Off after 10 s"}},
+    [IM_BAT_VIEW] = {"Battery view",2,{"Summary","Sensor data"}},
     [IM_MODES] = {"Select mode",MODE_TILE_COUNT,MODE_LABELS,{[DEST_TOOLSET]=IM_TOOLSET}},
     [IM_RETURN] = {"Select mode",MODE_TILE_COUNT,MODE_LABELS,{[DEST_TOOLSET]=IM_TOOLSET}},
     [IM_TOOLSET] = {"Toolset",3,TOOL_LABELS},
@@ -99,6 +105,9 @@ static bool enabled(unsigned id,unsigned i)
         if (i==DEST_STREAM) return false;
 #endif
         break;
+#ifdef BATTERY_PROFILES
+    case IM_BAT_POWER: return !i || !bp_busy();
+#endif
     case IM_ARROWS: return i!=3 || scope_mask_state()!=MASK_PF_EMPTY;
     case IM_CH1: case IM_CH2:
         if (i==1) return input_ch(id==IM_CH2)->enabled;
@@ -119,6 +128,11 @@ int menu_checked(menu_id_t id,unsigned ch)
 {
     scope_state_t *ss=scope_state_get();
     switch (id) {
+    case IM_BAT_SPAN: return history_span;
+    case IM_BAT_VIEW: return battery_details;
+#ifdef BATTERY_PROFILES
+    case IM_BAT_POWER: return bp_active;
+#endif
     case IM_MODES: return current_mode==MODE_SETTINGS ? DEST_SETTINGS : (int)current_mode;
     case IM_ARROWS:
         if (ss->cursor.mode!=CURSOR_OFF) return -1;
@@ -194,11 +208,30 @@ bool menu_key(button_id_t k)
         if (slot>=0 && scope_softkey_press(slot)) return true;
     }
     if (!s.root) return false;
-    if (s.child==IM_BATTERY) {
+    if (menu_is_battery(s.child)) {
 #ifdef BATTERY_PROFILES
         bp_touch();
         if (!bp_duty) return true; /* First tap wakes without changing anything. */
 #endif
+        if (s.child!=IM_BATTERY) {
+            unsigned n=panels[s.child].count;
+            if (k==BTN_UP || k==BTN_LEFT) s.sub=(s.sub+n-1)%n;
+            if (k==BTN_DOWN || k==BTN_RIGHT) s.sub=(s.sub+1)%n;
+            if (k==BTN_OK && !enabled(s.child,s.sub)) return true;
+            if (k==BTN_OK) {
+                if (s.child==IM_BAT_SPAN) history_span=s.sub;
+                if (s.child==IM_BAT_VIEW) battery_details=s.sub;
+#ifdef BATTERY_PROFILES
+                if (s.child==IM_BAT_POWER) bp_choice=bp_target(s.sub,bp_busy());
+#endif
+            }
+            if (k==BTN_MENU || k==BTN_OK) {
+                s.child=IM_BATTERY;
+                s.sub=2; /* Battery Diagnostics in Toolset */
+            }
+            publish(s);
+            return true;
+        }
 #ifdef CH1_STREAM
         if (s.sub>BM_DIAG) {
             s.sub=battery_mark_key(s.sub,k);
@@ -206,22 +239,21 @@ bool menu_key(button_id_t k)
             else publish(s);
             return true;
         }
-        if (k==BTN_RIGHT) {
+        if (k==BTN_TRIGGER || k==BTN_RIGHT) {
             s.sub=BM_CANCEL;
             publish(s);
             return true;
         }
 #endif
+        if (k==BTN_MOVE) s.child=IM_BAT_SPAN;
 #ifdef BATTERY_PROFILES
-        if (k==BTN_SELECT) {
-            bp_choice=bp_target((bp_choice+1u)%BP_COUNT,bp_busy());
-            return true;
-        }
+        else if (k==BTN_SELECT) s.child=IM_BAT_POWER;
 #endif
-        if (k==BTN_MENU || k==BTN_LEFT || k==BTN_OK) {
-            s.child=IM_TOOLSET;
-            publish(s);
-        }
+        else if (k==BTN_PRM) s.child=IM_BAT_VIEW;
+        else if (k==BTN_MENU || k==BTN_LEFT || k==BTN_OK) s.child=IM_TOOLSET;
+        else return true;
+        if (s.child!=IM_TOOLSET) s.sub=initial(s.child,0);
+        publish(s);
         return true;
     }
     if (s.child==IM_TOOLSET && s.sub==2 && (k==BTN_OK || k==BTN_RIGHT)) {
@@ -353,7 +385,9 @@ static void panel(unsigned id,unsigned row,unsigned old,unsigned x,unsigned y,
 /* Each column represents one ADC burst. Empty slots break the trace. */
 static void battery_plot(const theme_t *t, battery_info_t b)
 {
-    unsigned n=b.tick<BAT_HISTORY?b.tick:BAT_HISTORY;
+    const unsigned seconds=history_seconds[history_span];
+    const unsigned dx=300/seconds;
+    unsigned n=b.tick<seconds?b.tick:seconds;
     unsigned lo=65535, hi=0;
     for (unsigned i=0;i<n;++i) {
         unsigned v=battery_history(b.tick-i);
@@ -361,20 +395,22 @@ static void battery_plot(const theme_t *t, battery_info_t b)
         if (v>hi) hi=v;
     }
     char label[32];
-    if (hi) snprintf(label,sizeof(label),"60 s   %u - %u mV",lo,hi);
-    else snprintf(label,sizeof(label),"No samples");
-    font_draw_string_box(141,126,169,label,t->text_primary,t->background,
+    if (hi) snprintf(label,sizeof label,"%u.%03u - %u.%03u V",lo/1000,lo%1000,hi/1000,hi%1000);
+    else snprintf(label,sizeof label,"Waiting for data");
+    font_draw_string_box(10,126,140,"Voltage history",t->text_secondary,t->background,
+                         &font_small,FONT_ALIGN_LEFT);
+    font_draw_string_box(150,126,160,label,t->text_primary,t->background,
                          &font_small,FONT_ALIGN_RIGHT);
     unsigned span=hi ? hi-lo+10 : 10;
     if (span<40) span=40;
     unsigned base=hi ? (hi+lo-span)/2 : 0;
     int last=-1;
-    for (unsigned i=0;i<BAT_HISTORY;++i) {
-        unsigned x=10+i*5, age=BAT_HISTORY-1-i;
+    for (unsigned i=0;i<seconds;++i) {
+        unsigned x=10+i*dx, age=seconds-1-i;
         unsigned v=age<n?battery_history(b.tick-age):0;
-        uint16_t bg=i%10?t->status_bar_bg:t->background;
+        uint16_t bg=i%(seconds/5)?t->status_bar_bg:t->background;
         if (!v || v<base || v>base+span) {
-            lcd_fill_rect(x,145,5,55,bg);
+            lcd_fill_rect(x,145,dx,55,bg);
             last=-1;
             continue;
         }
@@ -382,45 +418,59 @@ static void battery_plot(const theme_t *t, battery_info_t b)
         int a=last>=0 && last<y?last:y;
         int z=last>y?last:y;
         /* Write the final column without clearing the whole chart. */
-        lcd_fill_rect(x,145,5,a,bg);
-        lcd_fill_rect(x,145+a,5,z-a+2,t->highlight);
-        if (z<53) lcd_fill_rect(x,147+z,5,53-z,bg);
+        lcd_fill_rect(x,145,dx,a,bg);
+        lcd_fill_rect(x,145+a,dx,z-a+2,t->highlight);
+        if (z<53) lcd_fill_rect(x,147+z,dx,53-z,bg);
         last=y;
     }
 }
 
-static void battery_draw(bool fresh)
+static void battery_bar(unsigned power)
+{
+    const char *labels[]={"Graph span",NULL,NULL,"View"};
+    const char *values[]={history_span==0?"15 s":history_span==1?"30 s":"60 s",
+                          NULL,NULL,battery_details?"Sensors":"Summary"};
+#ifdef BATTERY_PROFILES
+    static const char *const names[]={"Normal","Eco","Dim + off","Busy"};
+    labels[1]="Power mode";
+    values[1]=names[power];
+#else
+    (void)power;
+#endif
+#ifdef CH1_STREAM
+    char full[14];
+    if (battery_full_mv) snprintf(full,sizeof full,"%u.%03u V",battery_full_mv/1000,battery_full_mv%1000);
+    else snprintf(full,sizeof full,"Default");
+    labels[2]="Full charge";
+    values[2]=full;
+#endif
+    softkey_draw_values(labels,values);
+}
+
+static void battery_draw(menu_state_t m,bool fresh)
 {
     static uint32_t tick;
-    battery_info_t b=battery_info();
-#ifdef BATTERY_PROFILES
     static unsigned old;
-    unsigned state=bp_active ? bp_active : bp_busy() ? BP_COUNT : BP_NORMAL;
-    if (!fresh && tick==b.tick && old==state) return;
-    old=state;
-#else
-    if (!fresh && tick==b.tick) return;
+    battery_info_t b=battery_info();
+    unsigned power=BP_NORMAL;
+#ifdef BATTERY_PROFILES
+    power=bp_active ? bp_active : bp_busy() ? BP_COUNT : BP_NORMAL;
 #endif
-    tick=b.tick;
+    bool popup=m.child!=IM_BATTERY;
+    bool refresh=fresh || power!=old || tick!=b.tick;
+    if (!refresh && (!popup || m.sub==drawn.sub)) return;
     const theme_t *t=theme_get();
-    unsigned bg=t->background, panel=t->status_bar_bg;
+    unsigned bg=t->background, strip=t->status_bar_bg;
     lcd_protect(0,0,0,0);
     if (fresh) {
-        lcd_fill_rect(0,18,320,222,bg);
+        lcd_fill_rect(0,18,320,SOFTKEY_BAR_Y-18,bg);
         font_draw_string(10,23,"Battery Diagnostics",t->highlight,bg,&font_medium);
         lcd_fill_rect(10,47,83,34,t->text_secondary);
         lcd_fill_rect(93,56,4,16,t->text_secondary);
         lcd_fill_rect(12,49,79,30,bg);
-        lcd_fill_rect(0,209,320,31,panel);
-#if defined(BATTERY_PROFILES) && defined(CH1_STREAM)
-        font_draw_string(6,218,"MENU Back  SELECT Power  > Reset",t->text_primary,panel,&font_small);
-#elif defined(BATTERY_PROFILES)
-        font_draw_string(8,218,"MENU Back   SELECT Profile",t->text_primary,panel,&font_small);
-#else
-        font_draw_string(10,218,"MENU  Back",t->text_primary,panel,&font_small);
-#endif
     }
-    static const char *const states[]={"Check pins","Complete","Charging","Idle","Checking"};
+    if (fresh || power!=old) battery_bar(power);
+    static const char *const states[]={"Pin error","Complete","Charging","Idle","Checking"};
     char str[48];
     unsigned color=b.mv && b.pct<=15?t->warning:t->success;
     if (b.mv) snprintf(str,sizeof(str),"%u%%",b.pct);
@@ -428,43 +478,48 @@ static void battery_draw(bool fresh)
     font_draw_string_box(13,51,77,str,b.mv?color:t->text_secondary,bg,&font_medium,FONT_ALIGN_CENTER);
     unsigned w=battery_fill(b.pct)*75/100;
     if (w) lcd_fill_rect(14,72,w,5,color);
-    if (w<75) lcd_fill_rect(14+w,72,75-w,5,panel);
+    if (w<75) lcd_fill_rect(14+w,72,75-w,5,strip);
     if (b.mv) snprintf(str,sizeof(str),"%u.%03u V",b.mv/1000,b.mv%1000);
     else snprintf(str,sizeof(str),"%s",b.valid<48?"ADC error":"-- V");
     font_draw_string_box(104,52,119,str,t->text_primary,bg,&font_large,FONT_ALIGN_CENTER);
     font_draw_string_box(223,56,93,states[b.state],b.state==BAT_CONFLICT?t->warning:t->highlight,
                          bg,&font_medium,FONT_ALIGN_CENTER);
-    snprintf(str,sizeof(str),"ADC %u   Ref %u   %u/64   Span %u mV",b.raw,b.ref,b.valid,b.spread);
-    font_draw_string_box(10,88,300,str,t->text_primary,bg,&font_small,FONT_ALIGN_LEFT);
-    if (b.valid>=48) snprintf(str,sizeof(str),"ADC supply ~%u.%03u V",b.supply/1000,b.supply%1000);
-    else snprintf(str,sizeof(str),"ADC supply --");
-    font_draw_string_box(10,105,165,str,t->highlight,bg,&font_small,FONT_ALIGN_LEFT);
-    snprintf(str,sizeof(str),"PC7 %s   PC14 %s",b.pins&1?"H":"L",b.pins&2?"H":"L");
-    font_draw_string_box(175,105,135,str,t->text_secondary,bg,&font_small,FONT_ALIGN_RIGHT);
-#ifdef BATTERY_PROFILES
-    static const char *const profiles[]={"Normal","Eco 20%","Deep charge","Busy"};
-    font_draw_string_box(202,25,110,profiles[state],state==BP_COUNT?t->warning:t->highlight,
-                         bg,&font_small,FONT_ALIGN_RIGHT);
-    font_draw_string_box(222,218,90,b.usb?"USB host":"No host",
-                         b.usb?t->success:t->text_secondary,panel,&font_small,FONT_ALIGN_RIGHT);
-#else
-    font_draw_string_box(218,25,92,"Estimate",t->text_secondary,bg,&font_small,FONT_ALIGN_RIGHT);
-    font_draw_string_box(130,218,180,b.usb?"USB host connected":"No USB host",
-                         b.usb?t->success:t->text_secondary,panel,&font_small,FONT_ALIGN_RIGHT);
-#endif
+    font_draw_string_box(202,25,108,b.usb?"USB connected":"No USB host",
+                         b.usb?t->success:t->text_secondary,bg,&font_small,FONT_ALIGN_RIGHT);
+    /* Freeze the plot under the choice panel. The live voltage stays visible. */
+    if (!popup || fresh) {
+        if (battery_details) {
+            snprintf(str,sizeof str,"ADC %u   Ref %u   %u/64   Span %u mV",b.raw,b.ref,b.valid,b.spread);
+            font_draw_string_box(10,88,300,str,t->text_primary,bg,&font_small,FONT_ALIGN_LEFT);
+            if (b.valid>=48) snprintf(str,sizeof str,"ADC supply ~%u.%03u V",b.supply/1000,b.supply%1000);
+            else snprintf(str,sizeof str,"ADC supply --");
+            font_draw_string_box(10,105,165,str,t->highlight,bg,&font_small,FONT_ALIGN_LEFT);
+            snprintf(str,sizeof str,"PC7 %s   PC14 %s",b.pins&1?"H":"L",b.pins&2?"H":"L");
+            font_draw_string_box(175,105,135,str,t->text_secondary,bg,&font_small,FONT_ALIGN_RIGHT);
+        } else {
 #ifdef CH1_STREAM
-    battery_runtime_t run=battery_runtime();
-    if (run.state==RUN_ESTIMATE)
-        snprintf(str,sizeof str,"Run ~%uh %02um",run.minutes/60,run.minutes%60);
-    else if (run.state==RUN_LEARNING)
-        snprintf(str,sizeof str,"Run  %u/60 s",run.samples*30+run.window_seconds);
-    else snprintf(str,sizeof str,"%s",run.state==RUN_UNSTEADY?"Run  Unsteady":"Run  --");
-    font_draw_string_box(10,126,131,str,run.minutes?t->highlight:t->text_secondary,
-                         bg,&font_small,FONT_ALIGN_LEFT);
+            battery_runtime_t run=battery_runtime();
+            if (run.state==RUN_ESTIMATE)
+                snprintf(str,sizeof str,"~%u h %02u min",run.minutes/60,run.minutes%60);
+            else if (run.state==RUN_LEARNING)
+                snprintf(str,sizeof str,"Learning  %u/60 s",run.samples*30+run.window_seconds);
+            else snprintf(str,sizeof str,"%s",run.state==RUN_UNSTEADY?"Unsteady":b.usb?"Paused on USB":"Unavailable");
+            font_draw_string_box(10,94,105,"Time left",t->text_secondary,bg,&font_medium,FONT_ALIGN_LEFT);
+            font_draw_string_box(115,94,195,str,run.minutes?t->highlight:t->text_primary,
+                                 bg,&font_medium,FONT_ALIGN_RIGHT);
 #else
-    font_draw_string(10,126,"History",t->text_secondary,bg,&font_small);
+            font_draw_string(10,94,"Battery voltage",t->text_secondary,bg,&font_medium);
 #endif
-    battery_plot(t,b);
+        }
+        battery_plot(t,b);
+    }
+    if (popup) {
+        unsigned h=(panels[m.child].count+1)*RH+3;
+        unsigned x=m.child==IM_BAT_SPAN?8:m.child==IM_BAT_POWER?80:160;
+        panel(m.child,m.sub,drawn.sub,x,SOFTKEY_BAR_Y-h-3,h,fresh || old!=power,0);
+    }
+    tick=b.tick;
+    old=power;
     lcd_protect(0,18,320,222);
 }
 
@@ -515,10 +570,10 @@ bool menu_draw(void)
     unsigned mask=scope_mask_state();
     bool fresh=m.root!=drawn.root || m.child!=drawn.child ||
                theme_id!=theme_get_id() || mask!=mask_state;
-    if (m.child==IM_BATTERY) {
+    if (menu_is_battery(m.child)) {
 #ifdef CH1_STREAM
-        if (m.sub>BM_DIAG) battery_mark_draw(m.sub,drawn.sub,fresh);
-        else battery_draw(fresh || drawn.sub!=m.sub);
+        if (m.child==IM_BATTERY && m.sub>BM_DIAG) battery_mark_draw(m.sub,drawn.sub,fresh);
+        else battery_draw(m,fresh || (m.child==IM_BATTERY && drawn.sub!=m.sub));
 #else
         battery_draw(fresh);
 #endif

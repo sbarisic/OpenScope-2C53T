@@ -1,18 +1,30 @@
 # Battery monitor on the 2C53T
 
-Open **MENU → Toolset → Battery Diagnostics**. In the resident instrument build, press **SELECT** to cycle profiles. MENU, LEFT or OK returns to Toolset and restores Normal. Profiles are temporary. Each visit starts in Normal.
+Open **MENU → Toolset → Battery Diagnostics**. Each softkey opens a menu.
+Use the arrows to highlight a choice, **OK** to apply it and **MENU** to cancel.
+The checkmark stays on the current value while you browse.
+
+| Key | Menu | Choices |
+|---|---|---|
+| MOVE | Graph span | Last 15, 30 or 60 seconds. Changing the span keeps the one-second samples. |
+| SELECT | Power mode | Normal, Eco or Off after 10 s. Only the screen goes dark. |
+| TRIGGER | Full charge | [Set or clear the gauge reference](#manual-full-reference). Opens on Cancel. |
+| PRM | View | Summary shows time left. Sensor data shows ADC readings, reference, spread, supply estimate and charger pins. |
+
+From the main diagnostics screen, MENU, LEFT or OK returns to Toolset and restores Normal.
+The power mode is temporary. Graph span and view stay in RAM until the app restarts.
 
 | Profile | Backlight | Scope acquisition |
 |---|---|---|
 | Normal | Full | Follows the instrument's existing RUN/STOP state |
 | Eco | 20% PWM duty | Paused with the slow converter clock |
-| Deep charge | 10% duty, dark after 10 seconds | Paused with the converter clock outputs held static |
+| Off after 10 s (Dim + off) | 10% duty, dark after 10 seconds | Paused with the converter clock outputs held static |
 
-When dark, tap SELECT once to wake the display without changing profile. A second tap returns to Normal. Both reduced-power profiles skip hidden instrument rendering and use Cortex-M4 interrupt sleep when idle. They keep USB, buttons, DMM processing, battery history and low-voltage protection running. Deep charge leaves the FPGA configured and its PLL running. The MCU clock stays at its normal rate while awake.
+When dark, tap SELECT once to wake the display without changing profile. Press SELECT again, choose Normal and press OK to restore full brightness. Both reduced-power profiles skip hidden instrument rendering and use Cortex-M4 interrupt sleep when idle. They keep USB, buttons, DMM processing, battery history and low-voltage protection running. The timed screen-off mode leaves the FPGA configured and its PLL running. The MCU clock stays at its normal rate while awake.
 
-**Busy** means that another operation needs priority, for example GEN output, meter logging or a recent USB waveform request. Requesting a waveform during Eco or Deep charge releases the pause and returns NOT_READY on that request. Retry after capture resumes. Active clients prevent selecting a lower-power profile. Leaving a profile restores the selected timebase without forcing a stopped scope to run.
+**Busy** means that another operation needs priority, for example GEN output, meter logging or a recent USB waveform request. Requesting a waveform during Eco or timed screen-off releases the pause and returns NOT_READY on that request. Retry after capture resumes. Active clients prevent selecting a lower-power profile. Leaving a profile restores the selected timebase without forcing a stopped scope to run.
 
-The USB `battery` command reports the effective `profile` and the acquisition task's `parked` acknowledgement (0 Normal, 1 Eco, 2 Deep charge), backlight `duty`, FPGA transition `faults`, idle sleep entries, frame generation and busy status. The FPGA acknowledges the converter mode through register 0x0E. Neither the sleep counter nor the charge indicator measures battery current.
+The USB `battery` command reports the effective `profile` and the acquisition task's `parked` acknowledgement (0 Normal, 1 Eco, 2 timed screen-off), backlight `duty`, FPGA transition `faults`, idle sleep entries, frame generation and busy status. The FPGA acknowledges the converter mode through register 0x0E. Neither the sleep counter nor the charge indicator measures battery current.
 
 A USB host connection and charger activity are independent indicators. USB means the USB device stack reports a configured connection. It cannot detect a power-only cable.
 
@@ -24,12 +36,11 @@ The streaming instrument tracks battery discharge in the background.
 The meter, generator and settings headers show the percentage and estimated
 time remaining together, for example **63% 1h30min**. The oscilloscope keeps
 its compact percentage beside the trigger readout.
-Open **Toolset → Battery Diagnostics** to see the estimate above the
-60-second graph. **Run 35/60 s** shows progress toward the first estimate.
-**Run ~3h 05m** gives a projection at the recent load, rounded to five
-minutes. **Unsteady** means there is no consistent downward trend.
-**Run --** means there is no usable discharge history or the device is
-connected to USB, charging, or close to shutdown.
+In **Battery Diagnostics → View → Summary**, **Learning 35/60 s** shows
+progress toward the first estimate. **Time left ~3 h 05 min** gives a projection
+at the recent load, rounded to five minutes. **Unsteady** means there is no
+consistent downward trend. **Paused on USB** indicates an active USB host.
+Charging or a low battery can also make the estimate unavailable.
 
 ### Capacity and consumption
 
@@ -64,14 +75,14 @@ The USB `battery` command reports `runtime_min`, `last_runtime_min`,
 `trend_samples`, `last_estimated_mA` and `last_usable_mAh`. Connecting USB
 clears the active trend but preserves the last result until a new trend
 starts or the device restarts. Zero minutes means unavailable. The charge
-and current figures are model estimates. Reset charged affects only the gauge.
+and current figures are model estimates. The full-charge reference affects only the gauge.
 
 ### Temporary research history
 
 The instrument shell command `battery history` returns the last 60 complete
 one-minute battery averages in RAM, oldest first, followed by `minutes=N`.
 The CSV columns are the ending battery update tick modulo 65536, profile
-(0 Normal, 1 Eco, 2 Deep charge), a new-run flag and mean mV. Each minute
+(0 Normal, 1 Eco, 2 timed screen-off), a new-run flag and mean mV. Each minute
 uses 60 valid one-second trimmed means. A host connection, charging,
 profile change, missed update, invalid sample or low voltage discards the
 partial minute. Completed minutes survive these events. A voltage jump
@@ -85,7 +96,7 @@ and its command while retaining runtime estimation and the 60-second graph.
 
 ## Manual full reference
 
-**Settings → Reset charged** or **RIGHT** in Battery Diagnostics opens the gauge settings. Confirming **Set current voltage to 100%** stores the filtered reading at the time of the press. The accepted reference range is 3740–4500 mV. These bounds validate a display preference, and do not specify cell charging limits. USB connection and power profile can shift the reading. Use comparable conditions when marking and reading the gauge.
+**Settings → Battery gauge** or **TRIGGER** in Battery Diagnostics opens the gauge settings. RIGHT remains a shortcut. Confirming **Set current voltage to 100%** stores the filtered reading at the time of the press. The accepted reference range is 3740–4500 mV. These bounds validate a display preference, and do not specify cell charging limits. USB connection and power profile can shift the reading. Use comparable conditions when marking and reading the gauge.
 
 Without a valid saved mark, the display rounds the generic cell capacity.
 A saved mark selects the [Normal-mode discharge fit](../validation/battery/README.md#marked-gauge-replay)
@@ -109,7 +120,7 @@ With the meter in DC voltage and GEN off, collect 12 consecutive battery ticks p
 |---|---:|---|---:|
 | Normal | 3.848 V | Idle | +4394 |
 | Eco | 3.917 V | Idle | 0 |
-| Deep charge | 3.941 V | Charging | 0 |
+| Off after 10 s (Dim + off) | 3.941 V | Charging | 0 |
 | Normal | 3.848 V | Idle | +4398 |
 
 PC7 first went low at the end of Eco. The three-reading filter reported Charging during Deep charge and Idle again after returning to Normal. All windows had 64 valid pairs. The reversible voltage step can reflect load or sensing changes. It cannot establish net charging, energy saved or a rapid change in state of charge. Measure bidirectional current at the cell independently for those claims.

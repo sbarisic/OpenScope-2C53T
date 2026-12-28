@@ -30,7 +30,7 @@ static setting_row_t root_setting(unsigned i)
 #endif
 #ifdef CH1_STREAM
     case SET_INTERLOCK: return SET_LINK("Voltage interlock",">");
-    case SET_CHARGED: return SET_LINK("Reset charged",">");
+    case SET_CHARGED: return SET_LINK("Battery gauge",">");
     case SET_STREAM: return SET_LINK("USB Streaming",">");
 #ifdef CAN_LISTEN
     case SET_CAN: return SET_LINK("CAN Monitor",">");

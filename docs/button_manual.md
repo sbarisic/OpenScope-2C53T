@@ -61,11 +61,24 @@ The two decimal places show small changes as you adjust. The 4% band is a
 visual adjustment aid. It cannot certify bandwidth, voltage accuracy or
 probe safety. No calibration tables are written.
 
+### Battery Diagnostics controls
+
+| Key | Menu |
+|---|---|
+| MOVE | **Graph span** shows the last 15, 30 or 60 seconds. |
+| SELECT | **Power mode** offers Normal, Eco and Off after 10 s. The last choice dims the display and then turns off the backlight. Tap SELECT once to wake it. |
+| TRIGGER | **Full charge** opens the battery gauge settings. |
+| PRM | **View** switches between Summary and Sensor data. |
+
+Use the arrows and OK to select a value. MENU cancels a choice. On the main
+diagnostics screen, MENU returns to Toolset and restores Normal power.
+See [power modes and USB behavior](design/battery.md).
+
 ### Estimated battery runtime
 
 Open **MENU → Toolset → Battery Diagnostics**. The instrument collects
-readings in the background on battery power. After at least 10 minutes,
-**Run ~3h 05m** means about three hours and five minutes remain if the
+readings in the background on battery power. After at least 60 seconds,
+**Time left ~3 h 05 min** means about three hours and five minutes remain if the
 recent consumption continues. The gauge uses a provisional discharge
 curve. The instrument estimates consumption from the change in capacity,
 so early readings can shift as the voltage settles. **Unsteady** means
@@ -76,11 +89,11 @@ Restarting or switching applications clears this temporary RAM log.
 
 ### Set the battery gauge to 100%
 
-When you consider the battery full, open **Settings → Reset charged**.
-You can also press **RIGHT** in **Toolset → Battery Diagnostics** to
+When you consider the battery full, open **Settings → Battery gauge**.
+You can also press **TRIGGER** in **Toolset → Battery Diagnostics** to
 keep your current power profile. Let the displayed voltage settle.
 The menu starts on **Cancel**. Press **DOWN → OK** to save the filtered
-voltage as your 100% reference. **Restore default scale** removes it.
+voltage as your 100% reference. **Use default scale** removes it.
 
 The gauge can read above 100% if the voltage later rises. For example,
 a 3.941 V reference makes 4.021 V read 110%. The fill bar stops at full.
@@ -572,7 +585,7 @@ before downgrading.
   -----------------------------
   Component tester        >
   Bode plot               >
-  Reset charged           >
+  Battery gauge           >
   USB Streaming           >
   CAN Monitor             >
   Pulse Flight            >

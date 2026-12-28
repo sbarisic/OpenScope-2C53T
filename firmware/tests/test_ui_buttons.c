@@ -161,7 +161,13 @@ static void test_mark(int emit)
     assert(battery_mark_key(BM_SET,BTN_OK)==BM_FAILED && battery_full_mv==3941);
     assert(battery_mark_key(BM_CLEAR,BTN_OK)==BM_SAVED && !battery_full_mv);
     assert(font_string_width("255%",&font_small)<=33);
-    assert(font_string_width("MENU Back  SELECT Power  > Reset",&font_small)<=216);
+    assert(menu_is_battery(IM_BATTERY) && menu_is_battery(IM_BAT_POWER));
+    assert(menu_is_battery(IM_BAT_SPAN) && menu_is_battery(IM_BAT_VIEW));
+    assert(!menu_is_battery(IM_TOOLSET) && !menu_is_battery(IM_CLOSED));
+    const char *labels[]={"Graph span","Power mode","Full charge","View"};
+    const char *values[]={"60 s","Dim + off","4.500 V","Summary","Sensors","Default"};
+    for (unsigned i=0;i<4;i++) assert(font_string_width(labels[i],&font_small)<=SOFTKEY_CELL_W-5);
+    for (unsigned i=0;i<6;i++) assert(font_string_width(values[i],&font_medium)<=SOFTKEY_CELL_W-5);
 }
 
 #ifdef RESIDENT

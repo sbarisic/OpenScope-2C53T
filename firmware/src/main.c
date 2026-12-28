@@ -891,7 +891,7 @@ void vApplicationIdleHook(void)
 static bool battery_display(void)
 {
     if (!bp_choice && !bp_active) return false;
-    bool leave=menu_current().child!=IM_BATTERY || ui_modal_active || bp_busy();
+    bool leave=!menu_is_battery(menu_current().child) || ui_modal_active || bp_busy();
     if (leave) bp_choice=BP_NORMAL;
     unsigned profile=bp_target(bp_choice,leave);
     if (bp_active && !profile) {
