@@ -1,6 +1,7 @@
 """Compile original procedural road materials into GPU2 texture words."""
 import argparse
 import hashlib
+import math
 import json
 from pathlib import Path
 from random import Random
@@ -92,6 +93,15 @@ def compile_pack(mesa, folder):
     words = []
     for page in range(4):
         pixels = list(tile(page, mesa))
+        if mesa==2:
+            rng=Random(87+page)
+            for i in range(1024):
+                x,y=i%32,i//32
+                n=rng.randrange(5)
+                if page==0:
+                    pixels[i]=max(1,7+n-4*(x in (5,8,21,24))-2*(x in (4,7,20,23))-(y==14))
+                elif page>=2:
+                    pixels[i]=min(15,3+n+(y//8%2)*2+4*(n==4 and (x+y)%3==0))
         if folder:
             from PIL import Image
             with Image.open(folder / f"{mesa}-{page}.png") as im:
@@ -105,6 +115,20 @@ def compile_pack(mesa, folder):
               "804432 ffb65c", "be663a fff7a0", "7c352f e98149", "944139 ffbe65"] if mesa else
              ["0b0a24 2f3260", "100f29 424880", "171632 585585", "272044 8e72ad",
               "100c24 423473", "21174a 735ad8", "08072c 4262b5", "130a31 f88db5"])
+    if mesa==2:
+        tones=["151820 565353","222127 706b65","303234 898179","575961 a39e90",
+               "2a451d 9cad47","426120 ccca54","26442c 628542","394735 afa776"]
+    # Aggregate the near asphalt in linear brightness space. Page one stores
+    # a 16x16 and an 8x8 tile in separate quadrants with local wrap.
+    base=[(w>>b)&15 for w in words[:256] for b in (0,4,8,12)]
+    reduced=[0]*1024
+    for side,offset in ((16,0),(8,16)):
+        n=32//side
+        for y in range(side):
+            for x in range(side):
+                t=sum(base[(n*y+j)*32+n*x+i] for i in range(n) for j in range(n))
+                reduced[y*32+offset+x]=(t+n*n//2)//(n*n)
+    words[256:512]=[sum(reduced[j+k]<<(k*4) for k in range(4)) for j in range(0,1024,4)]
     for i, t in enumerate(tones):
         row = ramp(*t.split())
         if not mesa and i < 4:
@@ -124,7 +148,29 @@ def skyline(mesa):
             for i in range(w):
                 art[j][(x+i)%512] = t
 
-    if not mesa:
+    if mesa==2:
+        colors="000000 f8f5e1 e4ede9 b5d8db 8bb4b9 6c9ba0 597c88 7da061 607f4a 405d44 243f32 203628 43632b 6c8833 b6b449 9ba73c"
+        for x in range(512):
+            a=math.tau*x/512
+            sky=int(13+4*math.sin(5*a)+2*math.cos(17*a))
+            if math.sin(7*a)+math.cos(3*a)>.1:
+                box(x,sky,1,int(5+3*math.sin(5*a)),2)
+                box(x,sky,1,3,1)
+            top=int(26+5*math.sin(4*a)+3*math.cos(9*a)+rng.random()*2)
+            box(x,top,1,34,4)
+            box(x,top+3,1,34,5)
+            hill=int(36+6*math.sin(3*a)+math.cos(18*a))
+            box(x,hill,1,32,7)
+            box(x,hill+3,1,32,8)
+            box(x,50,1,6,14)
+        for i in range(200):
+            x=rng.randrange(512)
+            y=rng.randrange(35,47)
+            for j in range(y,51):
+                w=1+(j-y)//4
+                box(x-w,j,w*2,1,10+i%2)
+                box(x-w,j,w,1,9 if j<y+3 else 12)
+    elif not mesa:
         for edge in (False, True):
             x = 0
             while x < 512:
@@ -201,6 +247,82 @@ def mesh(path):
     return vertices, faces
 
 
+def body(model, face):
+    """64x32 original touring-car decals. Zero is keyed transparency."""
+    accent, trim, paint = [
+        ("dc1727","1f2332","f4f2ee"), ("11ccae","162341","2d56c4"),
+        ("ff981d","15192b","fff5d4")][model]
+    black, white, silver = "0e1119","fafcff","b2bccc"
+    digit = ["111101101101111","010110010010111","111001111100111",
+             "111001111001111","101101111001001","111100111001111",
+             "111100111101111","111001010010010","111101111101111","111101111001111"]
+    def number(x,y):
+        if 0<=x<14 and 0<=y<10:
+            d=("27","51","83")[model][x//8]
+            return x%8<6 and digit[int(d)][y//2*3+x%8//2]=="1"
+        return False
+    rng=Random(601+face)
+    for y in range(32):
+        for x in range(64):
+            c=paint
+            h=abs(x-31.5)
+            if face==0:  # roof, boot and bonnet
+                if h>29 or 18<h<21: c=accent
+                if 23<h<28 and 6<y<24: c=trim
+                if 19<y<27 and 9<h<17 and y%2: c=black
+                if number(x-25,y-9): c=trim
+                if h<11 and 21<=y<24: c=accent
+            elif face==1:  # flank
+                u=x+y*1.35
+                if 36<u<65 or y>22: c=accent
+                if 35<u<38 or 55<u<63 or y>=28: c=trim
+                if 43<u<45 or 65<u<66 or y==27: c=white
+                if x in (21,43) or y==3: c="494455"
+                if 23<x<41 and 5<y<21: c=white if 24<x<40 and 6<y<20 else trim
+                if number(x-25,y-8): c=black
+                if 22<=y<25 and x%7<4: c=white
+                if y==1 and x in range(23,28): c=silver
+                if any(((x-i)/7)**2+((y-28)/15)**2<1 for i in [12,52]): c=black
+            elif face in (2,3):  # nose and tail
+                if y>13: c=accent
+                if y>26 or h>30: c=trim
+                if 3<=y<13 and h<29:
+                    c=black
+                    if 13<h<28 and 4<=y<11:
+                        c=("ffca39" if h>25 else "b50910" if y>8 else "fa3036") if face==3 else (
+                            "ffba23" if h>25 else white if y<8 and int(h)%6 else silver)
+                    if face==2 and h<11 and y%2: c="444453"
+                    if h<3 and 5<y<10: c=accent
+                if face==3:
+                    if h<9 and 13<y<22: c=white if 15<y<20 else black
+                    if y==17 and h<7 and x%3: c=black
+                    if 22<h<28 and 26<y<31: c=silver if y==27 else black
+                elif 17<y<26 and (h<14 or 17<h<26):
+                    c="3c3b43" if y%3==0 else black
+                if y==25 and h<24: c=trim
+            elif face==4:  # dark wraparound glazing
+                c="26344a" if y<24 else "131924"
+                if h>27 or y<2 or y>29: c=black
+                if 22<h<25 or 7<h<13 and y>18: c="445162"
+                if y==3 and h<24: c=silver
+            elif face==5:
+                dx,dy=(x-31.5)*.5,y-15.5
+                d=math.hypot(dx,dy)
+                if d>=15.8:
+                    yield 0
+                    continue
+                c=black if d>13 else "3e3d45" if d>11 else silver if d>10 else trim
+                if d<10 and (d<3 or math.cos(8*math.atan2(dy,dx))>.4): c=white
+                if d<1.6: c=black
+            else:  # cylindrical reflection strip, moving with heading
+                c=("b2d8e6" if y<10 else "6c96af" if y<14+4*math.sin(x*.31)
+                   else "325458" if y<20 else "162337")
+                if 12<x<25 and 6<y<9: c=white
+                if x%19<2 and 12<y<23: c="182130"
+            scale=1.0 if face>=4 else .97+.09*math.cos((y-3)*.2)+rng.random()*.04
+            yield max(1,rgb(bytes(min(255,int(k*scale)) for k in bytes.fromhex(c)).hex()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -212,8 +334,8 @@ def main():
     def record(name,data,**meta):
         manifest[name] = dict(sha256=hashlib.sha256(data).hexdigest(), bytes=len(data), **meta)
     lines = ["// Generated by scripts/gpu_art.py. Four packed tiles and eight RGB565 ramps.",
-             "static const uint16_t road_art[2][1152]={"]
-    for course in range(2):
+             "static const uint16_t road_art[3][1152]={"]
+    for course in range(3):
         data = compile_pack(course, args.tiles)
         if args.mips:
             pixels = [(w>>shift)&15 for w in data[:1024] for shift in range(0,16,4)]
@@ -233,11 +355,30 @@ def main():
             lines.append("        "+",".join(f"0x{x:04x}" for x in data[i:i+12])+",")
         lines.append("    },")
     lines.append("};")
-    lines.append("static const uint16_t panorama[2][7184]={")
-    for course in range(2):
+    lines.append("static const uint16_t panorama[3][7184]={")
+    for course in range(3):
         data = skyline(course)
         assert len(data) == 7184
         record(f"sky{course}",struct.pack("<7184H",*data),width=512,height=56,colors=16)
+        lines.append("    {")
+        for i in range(0,len(data),16):
+            lines.append("        "+",".join(f"0x{x:04x}" for x in data[i:i+16])+",")
+        lines.append("    },")
+    lines.append("};")
+    lines.append("static const uint16_t verge[3][256]={")
+    for course in range(3):
+        data=compile_pack(course,args.tiles)[768:1024]
+        data=[(w>>8)|(w&255)<<8 for w in reversed(data)]
+        record(f"verge{course}",struct.pack("<256H",*data),width=32,height=32)
+        lines.append("    {")
+        for i in range(0,256,16):
+            lines.append("        "+",".join(f"0x{x:04x}" for x in data[i:i+16])+",")
+        lines.append("    },")
+    lines.append("};")
+    lines.append("static const uint16_t paintwork[15][2048]={")
+    for idx in range(15):
+        data=list(body(idx//4,idx%4) if idx<12 else body(0,idx-8))
+        record(f"paint{idx}",struct.pack("<2048H",*data),width=64,height=32)
         lines.append("    {")
         for i in range(0,len(data),16):
             lines.append("        "+",".join(f"0x{x:04x}" for x in data[i:i+16])+",")
@@ -252,9 +393,10 @@ def main():
            b''.join(bytes(f) for f in faces), triangles=len(faces),
            bounds=[[min(x),max(x)] for x in zip(*points)],max_row_words=4*len(faces))
     # One station per 20 metres. The warm and cool courses have different bends.
-    lines.append("static const int8_t signs[2][74]={")
+    lines.append("static const int8_t signs[3][74]={")
     for course,bends in enumerate(([120,-360,700,-900,1120,-1260],
-                                   [-80,260,-500,620,-840,1080,-1240])):
+                                   [-80,260,-500,620,-840,1080,-1240],
+                                   [120,-300,480,-640,840,-1020,1160,-1300])):
         stations = [0]*74
         for bend in bends:
             j=abs(bend)//20
@@ -263,6 +405,23 @@ def main():
         record(f"sectors{course}", struct.pack("<74b",*stations),length_m=20)
         lines.append("    {"+",".join(map(str,stations))+"},")
     lines.append("};")
+    from gpu_routes import bake
+    bake(lines)
+    lines += ['#ifdef GPU_RALLY','static const uint16_t rally_art[3][1152]={']
+    for course, tones in enumerate((
+        '392721 996a49 502e20 bb8651 603e26 cd9967 765036 e4bc84 1c321e 748e36 335328 aab24b 364128 8f9237 47331e 938050',
+        '1a1b25 56545c 262332 746976 313141 888289 535565 9e938c 74402d d79056 954724 fcc77e 68362a e58046 804131 ffaa53',
+        '414964 b7c9ea 627094 dae3ff 818fb8 eefaff 96abd1 ffffff 515e8e afbdec 68769a dfebff 626794 eeeeff 65638c d2dcec')):
+        pack=compile_pack(1 if course==1 else 2,args.tiles)[:1024]
+        colors=tones.split()
+        for i in range(0,16,2):
+            pack.extend(ramp(colors[i],colors[i+1]))
+        lines.append('{'+','.join(map(str,pack))+'},')
+    lines.append('};')
+    winter=skyline(2)
+    winter[:16]=[rgb(c) for c in "000000 f8c2bf d996af 977fac e3d6e8 a59bc4 5c5280 807daa 58578a 454372 34325c 282748 343961 8083ae 917dae 8384a8".split()]
+    lines.append('static const uint16_t winter_sky[]={'+','.join(map(str,winter))+'};')
+    lines.append('#endif')
     text = "\n".join(lines)+"\n"
     meta = args.out.with_suffix('.json')
     info = json.dumps(manifest,sort_keys=True,indent=2)+"\n"

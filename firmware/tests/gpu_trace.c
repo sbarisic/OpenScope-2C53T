@@ -12,9 +12,9 @@ int main(int argc,char **argv)
     unsigned frame=argc>1?atoi(argv[1]):0;
     static race r;
     static island v;
-    if (argc>2 && (argv[2][0]=='r' || argv[2][0]=='m')) {
+    if (argc>2 && (argv[2][0]=='r' || argv[2][0]=='m' || argv[2][0]=='p')) {
         race_init(&r);
-        r.course=argv[2][0]=='m';
+        r.course=argv[2][0]=='p'?2:argv[2][0]=='m';
         race_tick(&r,0,PAUSE);
         for (unsigned i=0;i<frame;i++) race_tick(&r,race_pilot(&r),0);
         race_scene(&s,&r,frame);

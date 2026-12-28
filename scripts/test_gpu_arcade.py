@@ -46,6 +46,16 @@ def check_startup():
             refused(arc.app, None)
 
 
+    with patch.object(arc, "connect") as conn, patch.object(arc.time, "sleep"), patch.object(arc, "app") as identity:
+        good = (121032, 0x114734b8)
+        identity.side_effect = [OSError("stale handle"), good]
+        arc.verify_trial("fixture", good)
+        assert conn.call_count == 2
+        identity.side_effect = [(120000, 1), good]
+        refused(arc.verify_trial, "fixture", good)
+        assert conn.call_count == 3
+
+
 def run(backup=None):
     check_startup()
     folder = arc.FW / "build/arcade"

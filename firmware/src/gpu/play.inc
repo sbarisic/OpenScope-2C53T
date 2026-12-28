@@ -4,7 +4,7 @@ static unsigned fault,limit,seconds,words,mask;
 static bool active,remote,full_race,island_valid,launcher_visible,show=true;
 race game;
 static ghost_bank session_laps;
-static unsigned action,physics_at,lap_record[2],last_course,last_detail;
+static unsigned action,physics_at,lap_record[COURSES],last_course,last_detail;
 static unsigned pressed_at,peak_input_ms,input_frames;
 static bool event_pending,show_fps;
 static frame_rate fps;
@@ -25,6 +25,11 @@ static unsigned keys_to_game(unsigned held)
         ((held&KEY(BTN_LEFT))?LEFT:0)|((held&KEY(BTN_RIGHT))?RIGHT:0)|
         ((held&KEY(BTN_OK))?PAUSE:0)|((held&KEY(BTN_AUTO))?RESET_CAR:0)|
         ((held&KEY(BTN_CH1))?STRAFE_L:0)|((held&KEY(BTN_CH2))?STRAFE_R:0)|
+        #ifdef GPU_RALLY
+        ((held&KEY(BTN_PRM)) && run.path==RACE?HANDBRAKE:0)|
+        ((held&KEY(BTN_MOVE)) && run.path==RACE?CAM:0)|
+        ((held&KEY(BTN_SELECT)) && run.path==RACE?NOTES:0)|
+#endif
         ((held&KEY(BTN_MOVE))?DIG:0)|((held&KEY(BTN_SELECT))?PLACE:0)|
         ((held&KEY(BTN_TRIGGER))?NEW_ISLAND:0);
 }
@@ -33,10 +38,18 @@ static unsigned keys_to_game(unsigned held)
 // the first tick affected by the new state. Signed subtraction handles
 // tick wrap and ignores stale events from just before launching a game.
 static unsigned swallowed;
+#ifdef GPU_RALLY
+static unsigned solver_peak,solver_ticks,solver_backlog;
+static uint64_t solver_cycles;
+#endif
 static void advance_to(unsigned now)
 {
     bool land=run.path==ISLAND || run.path==ISLAND_FAST || run.path==ISLAND_CHECK;
     if (!land && !is_race(run.path)) return;
+#ifdef GPU_RALLY
+    int due=(int32_t)(now-physics_at)/10;
+    if(!land && due>(int)solver_backlog) solver_backlog=due;
+#endif
     while ((int32_t)(now-physics_at)>=10) {
         physics_at+=10;
         if (synthetic && (int32_t)(physics_at-release_at)>=0) {synthetic=0;swallowed&=mask;}
@@ -53,7 +66,20 @@ static void advance_to(unsigned now)
                 else if (sound<BEACON && v->blocks!=stock) sound=v->blocks>stock?CHISEL:BUILD;
                 else if (sound==NONE && v->vy>0 && vy<=0) sound=HOP;
             }
-        } else race_tick(&game,interactive?held:race_pilot(&game),action);
+        } else {
+            unsigned controls=interactive?held:race_pilot(&game);
+#ifdef GPU_RALLY
+            unsigned begin=DWT->CYCCNT;
+#endif
+            race_tick(&game,controls,action);
+#ifdef GPU_RALLY
+            if(game.mode==RACING && !game.replay) {
+                unsigned dt=DWT->CYCCNT-begin;
+                solver_ticks++;solver_cycles+=dt;
+                if(dt>solver_peak)solver_peak=dt;
+            }
+#endif
+        }
         action=0;
     }
 }
@@ -87,7 +113,7 @@ static void play_tick(void)
         return;
     }
     if (run.path!=RACE && run.path!=RACE_CHECK) return;
-    if ((interactive || production) && !muted && (game.mode==RACING || game.mode==COUNTDOWN)) {
+    if ((interactive || production) && !muted && !game.replay && (game.mode==RACING || game.mode==COUNTDOWN)) {
         if (!audible) engine_reset();
         engine_fill(&game);
         if (!audible) {arcade_pwm_start();audible=true;}
@@ -133,6 +159,9 @@ static void start(unsigned path,unsigned br,unsigned pat,unsigned sec,unsigned n
     cancel_update();
     launcher_visible=false;
     full_race=production=false;
+#ifdef GPU_RALLY
+    solver_cycles=solver_ticks=solver_peak=solver_backlog=0;
+#endif
     memset(&run,0,sizeof run);
     run.hz=HZ;
     run.budget.level=2;
@@ -164,10 +193,13 @@ static void start(unsigned path,unsigned br,unsigned pat,unsigned sec,unsigned n
         race_init(&game);
         if (interactive) {
             game.ghosts=&session_laps;
+#ifdef GPU_RALLY
+            game.sound_off=muted;
+#endif
             game.course=last_course;
             game.detail=last_detail;
             game.record=lap_record[last_course];
-            game.other_record=lap_record[last_course^1];
+            memcpy(game.records,lap_record,sizeof lap_record);
         } else if (usb) race_preset(&game,pat);
         action=0;
         physics_at=xTaskGetTickCount();

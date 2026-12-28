@@ -14,7 +14,7 @@ static void prepare_next(void)
 #ifdef GPU_INDEX_TEST
     if (next_tagged && g->scene.materials)
         for (unsigned i=0;i<g->lines[next_slot].used;i+=4)
-            if (g->lines[next_slot].data[i]==0x7000) {
+            if ((g->lines[next_slot].data[i]&0xfeff)==0x7000) {
                 memcpy(palettes[next_palette].rgb+128,g->scene.materials+1024,256);
                 break;
             }
@@ -25,7 +25,7 @@ static void prepare_next(void)
 
 // Immutable packs may be reused only after a fully acknowledged frame.
 // Drop the binding on entry so every error forces a complete re-upload.
-static const uint16_t *resident_pack;
+static const uint16_t *resident_pack,*resident_verge;
 static bool present(void)
 {
     struct graphics *g=&storage.gfx;
@@ -48,15 +48,18 @@ static bool present(void)
     bool compare=run.path==CUBE_CHECK || run.path==RACE_CHECK || run.path==ISLAND_CHECK;
     unsigned previous=0;
     unsigned uploads=upload_count(&g->scene);
-    if (!compare && run.frames && resident_pack && resident_pack==g->scene.materials)
-        uploads=0;
+    unsigned first_chunk=0;
+    if (!compare && run.frames && resident_pack && resident_pack==g->scene.materials) {
+        uploads=resident_verge==g->scene.verge?0:4;
+        first_chunk=12;
+    }
     resident_pack=NULL;
     if (uploads) {
         unsigned begin=DWT->CYCCNT;
         run.uploads+=uploads;
         for (unsigned i=0;i<uploads;i++) {
             packet *p=g->lines;
-            texture_packet(&g->scene,p,i);
+            texture_packet(&g->scene,p,first_chunk+i);
             uint16_t cmd[]={0x4704,254-uploads+i,0,p->check},reply[4];
             GPIOB->clr=CS;
             if (!spi_words(cmd,reply,4,false)) return false;
@@ -174,7 +177,8 @@ static bool present(void)
     if (draining && !panel_finish(PANEL)) return false;
     if (land) while (world()->next_column<VIEW_W) profile_column();
     run.packets+=submitted+uploads;
-    resident_pack=g->scene.materials;
+    resident_pack=g->scene.skipped?NULL:g->scene.materials;
+    resident_verge=g->scene.verge;
     if (g->scene.active_peak>run.active_peak) run.active_peak=g->scene.active_peak;
     if (g->scene.num>run.scene_peak) run.scene_peak=g->scene.num;
     run.retries+=g->scene.retries;

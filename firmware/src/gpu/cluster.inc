@@ -49,7 +49,7 @@ static void selector(scene *s,packet *p,int y)
     unsigned accent=r->course?0xff46:0x4fff;
     if (y<24 || y>=204) bar(s,p,0,320,65535,0x0845);
     if (y==24 || y==203) bar(s,p,0,320,65535,accent);
-    caption(s,p,12,7,2,y,r->course?"RED MESA":"NIGHT RUN",accent);
+    caption(s,p,12,7,2,y,r->course==2?"PINE PARK":r->course?"RED MESA":"NIGHT RUN",accent);
     caption(s,p,184,7,2,y,r->trial?"TIME TRIAL":"ARCADE RACE",0xfffa);
     if (y>=26 && y<43) bar(s,p,0,320,65535,0x10a8);
     caption(s,p,12,30,2,y,"SELECT",0x96b9);

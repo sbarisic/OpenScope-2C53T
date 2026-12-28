@@ -88,11 +88,23 @@ static void launcher(void)
             lcd_fill_rect(x,37,2,84,fill);
             lcd_fill_rect(x+146,37,2,84,fill);
             lcd_fill_rect(x,121,148,30,fill);
-            lcd_draw_string(x+(i?30:38),128,i?"BEACON ISLE":"NIGHT RUN",i==focus?bg:white,fill);
+            lcd_draw_string(x+(i?30:38),128,i?"BEACON ISLE":
+#ifdef GPU_RALLY
+                "RIDGE RUN"
+#else
+                "NIGHT RUN"
+#endif
+                ,i==focus?bg:white,fill);
         }
         // Fixed-width labels overwrite the old instructions directly.
         lcd_draw_string(12,162,focus?"Arrows move  OK jump  CH1/2 strafe":"Up throttle  Down brake  L/R steer",white,bg);
-        lcd_draw_string(12,181,focus?"MOVE dig  SELECT build  AUTO pause    ":"OK start/pause  AUTO recover  PRM mute",dim,bg);
+        lcd_draw_string(12,181,focus?"MOVE dig  SELECT build  AUTO pause    ":
+#ifdef GPU_RALLY
+            "OK start/pause  AUTO reset  PRM slide "
+#else
+            "OK start/pause  AUTO recover  PRM mute"
+#endif
+            ,dim,bg);
     }
     unsigned message=low?1:((fault<<8)|run.error)<<1;
     if (fresh || old_message!=message || focus!=old_focus) {

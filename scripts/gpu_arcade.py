@@ -150,6 +150,22 @@ def connect(uid):
     return p
 
 
+def verify_trial(serial, expected):
+    # During re-enumeration Windows can briefly reopen the old manager
+    # port but reject the first WriteFile. Retry only read-only queries.
+    for attempt in range(3):
+        try:
+            with connect(serial) as port:
+                actual = app(port)
+            break
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(2)
+    require(actual == expected, f"Arcade differs after trial, possible rollback {actual}")
+    print("Arcade verified", actual[0], f"{actual[1]:08x}")
+
+
 def install(args):
     image = args.image.read_bytes()
     check(image)
@@ -169,10 +185,7 @@ def install(args):
     # Windows may still expose the stale manager port during re-enumeration.
     # Give the trial image time to start. Never retry a write on a lost ACK.
     time.sleep(9)
-    with connect(args.serial) as port:
-        actual = app(port)
-        require(actual == expected, f"Arcade differs after trial, possible rollback {actual}")
-        print("Arcade verified", actual[0], f"{actual[1]:08x}")
+    verify_trial(args.serial, expected)
 
 
 def main():

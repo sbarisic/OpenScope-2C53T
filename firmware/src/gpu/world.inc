@@ -34,8 +34,8 @@ static void railing(scene *s,rail_joint front,rail_joint back,int side,int n)
     float y=front.y-side*front.w*curvature(r,n-6)*3.f;
     float v=back.y-side*back.w*curvature(r,n)*3.f;
     unsigned depth=front.z;
-    unsigned body=r->course?0x8248:0x20ee;
-    unsigned edge=r->course?0xff2e:side==1?0x3eff:0xfa76;
+    unsigned body=r->course==2?0x4248:r->course?0x8248:0x20ee;
+    unsigned edge=r->course==2?0xc617:r->course?0xff2e:side==1?0x3eff:0xfa76;
     for (int i=0;i<2;i++) {
         float h=i?2.45f:1.9f;
         float bottom=i?1.9f:.5f;

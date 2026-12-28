@@ -31,12 +31,14 @@ struct scene {
     uint16_t sky[HEIGHT],atlas[TEX_WORDS];
     bool indexed,cheap;
     unsigned retries,active_peak;
+    const uint16_t *verge; // optional replacement for page 3
     const uint16_t *materials; // immutable packed 4 pages then 8 ramps
     unsigned layer_clears_from; // opaque depth-zero coverage on every following row
 };
 void bar(scene *s,packet *p,int l,int r,unsigned depth,unsigned color);
 void show_low_battery(scene *s,packet *p,int row);
 void show_rate(scene *s,packet *p,int x,int row,unsigned tenths,unsigned quality);
+unsigned glyph(char ch);
 void caption(scene *s,packet *p,int x,int y,int scale,int row,const char *label,unsigned color);
 void scene_begin(scene *s,uint16_t clear);
 void viewport(scene *s,int l,int t,int r,int b);

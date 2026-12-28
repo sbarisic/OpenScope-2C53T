@@ -62,7 +62,8 @@ def test(port, delay=time.sleep):
                 raise RuntimeError('island stopped')
         else:
             stats = metrics(port, 'race', 'RACE')
-            if 'detail' in stats:
+            rally = 'rally' in query(port,'?').split()
+            if 'detail' in stats and not rally:
                 for i in range(1,4):
                     if query(port, 'pad 16 80') != 'OK':
                         raise RuntimeError('detail toggle')
@@ -74,9 +75,17 @@ def test(port, delay=time.sleep):
                 raise RuntimeError('course selection')
             delay(.2)
             later = metrics(port, 'race', 'RACE')
-            if later['mode'] or later['course'] != 1-stats['course']:
+            if later['mode'] or later['course'] != (stats['course']+1)%(3 if 'gpu21' in query(port,'?').split() else 2):
                 raise RuntimeError('course selection did not take effect')
-            if 'trial' in later:
+            if rally:
+                for key, field, expected in ((8, 'manual', 1), (8, 'manual', 0),
+                                             (32, 'kind', 1), (32, 'kind', 2), (32, 'kind', 0)):
+                    if query(port, f'pad {key} 80') != 'OK':
+                        raise RuntimeError('rally selection')
+                    delay(.2)
+                    if metrics(port, 'rally', 'RALLY')[field] != expected:
+                        raise RuntimeError(field)
+            elif 'trial' in later:
                 for selected in (1, 0):
                     if query(port, 'pad 32 80') != 'OK':
                         raise RuntimeError('trial toggle')
@@ -98,6 +107,31 @@ def test(port, delay=time.sleep):
                     delay(.22)
                     if metrics(port, 'race', 'RACE')['mode'] != expected:
                         raise RuntimeError('countdown, skip, pause or resume')
+                if rally:
+                    for key, field, expected in ((8, 'cam', 1), (8, 'cam', 2), (8, 'cam', 0),
+                                                 (16, 'notes', 0), (16, 'notes', 1),
+                                                 (128, 'penalty', 5000)):
+                        if query(port, f'pad {key} 80') != 'OK':
+                            raise RuntimeError('rally drive')
+                        delay(.2)
+                        if metrics(port,'rally','RALLY')[field] != expected:
+                            raise RuntimeError(field)
+                if 'gpu21' in query(port,'?').split():
+                    # Record enough history for the camera action to complete
+                    # well before automatic return. Replay freezes game ticks.
+                    delay(1.0)
+                    for key, replay, angle in ((2,1,0),(4,1,1),(2,0,1)):
+                        if query(port, f'pad {key} 80') != 'OK':
+                            raise RuntimeError('camera refused')
+                        delay(.2)
+                        cam = metrics(port, 'vehicle', 'CAR')
+                        tick = metrics(port, 'race', 'RACE')['t']
+                        if not cam['samples'] or (cam['replay'],cam['angle']) != (replay,angle):
+                            raise RuntimeError(cam)
+                        if not angle:
+                            frozen = tick
+                        elif (tick == frozen) != bool(replay):
+                            raise RuntimeError('unexpected simulation time during replay')
         inputs = metrics(port, 'input', 'PAD')
         if inputs['held'] or inputs['remote'] or inputs['losses']:
             raise RuntimeError(inputs)

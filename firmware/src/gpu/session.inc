@@ -50,7 +50,7 @@ static void command(char *s)
 #endif
     if (!active && !rx.staged && !fault && parameters(s,"snap",2,a) &&
         (a[0]==CUBE_CHECK || a[0]==ISLAND_CHECK || a[0]==RACE_CHECK) &&
-        a[1]<(a[0]==RACE_CHECK?16u:8u) && !battery_is_critical()) {
+        a[1]<(a[0]==RACE_CHECK?24u:8u) && !battery_is_critical()) {
         start(a[0],1,a[1],0,76800,true);
         if (!active) {answer("ERR\n");return;}
         snapshot=answer("RGB565 320 240\n");
@@ -75,15 +75,30 @@ static void command(char *s)
         answer(reply);
         return;
     }
+#ifdef GPU_RALLY
+    if (!strcmp(s,"physics")) {
+        snprintf(reply,sizeof reply,"SOLVER ticks=%u avg_cycles=%u max_cycles=%u backlog=%u\n",
+            solver_ticks,solver_ticks?(unsigned)(solver_cycles/solver_ticks):0,solver_peak,solver_backlog);
+        answer(reply);return;
+    }
+    if (!strcmp(s,"rally")) {
+        const vehicle_state *v=&game.car;
+        snprintf(reply,sizeof reply,"RALLY kind=%u m=%d gear=%d rpm=%u speed=%d yaw=%d cam=%u notes=%u manual=%u abs=%u tc=%u dmg=%u penalty=%u gates=%u ms=%u jumps=%u\n",
+            game.kind,(int)game.cars->s,v->gear,(unsigned)v->rpm,(int)(v->u*100),(int)(v->rate*1000),
+            game.camera,game.guide,game.manual,game.abs_on,game.tc,v->damage,game.penalty,
+            game.gate,game.finish_ms,v->landings);
+        answer(reply);return;
+    }
+#endif
     if (!strcmp(s,"vehicle")) {
-        snprintf(reply,sizeof reply,"CAR model=%u preview=%u finish=%u\n",
-                 game.model,game.showcase,game.finish_view);
+        snprintf(reply,sizeof reply,"CAR model=%u preview=%u finish=%u replay=%u angle=%u samples=%u\n",
+                 game.model,game.showcase,game.finish_view,game.replay,game.angle,game.filmed);
         answer(reply);return;
     }
     if (!strcmp(s,"race")) {
         snprintf(reply,sizeof reply,"RACE mode=%u t=%u lap=%u pos=%u contacts=%u walls=%u passes=%u best=%u course=%u trial=%u ghost=%u detail=%u\n",
                  game.mode,game.elapsed,game.lap,game.position,game.contacts,game.wall_hits,game.passes,game.record,
-                 game.course,game.trial,session_laps.best[game.course].at[MARKS-1],game.detail);
+                 game.course,game.trial,(unsigned)session_laps.best[game.course].at[MARKS-1],game.detail);
         answer(reply);
         return;
     }
@@ -152,7 +167,10 @@ static void command(char *s)
     }
     if (rx.staged && strcmp(s,"?") && strcmp(s,"status")) { cancel_update(); answer("ERR\n"); return; }
     if (!strcmp(s,"?")) {
-        snprintf(reply,sizeof reply,"GPU1 %uMHz cpu dma1 dma2 ram direct lines baseline compare cube serial racecheck race islandcheck island islandfast profile mesa race192 race120 trial pilot gpu2"
+        snprintf(reply,sizeof reply,"GPU1 %uMHz cpu dma1 dma2 ram direct lines baseline compare cube serial racecheck race islandcheck island islandfast profile mesa race192 race120 trial pilot gpu2 gpu21 park replay"
+#ifdef GPU_RALLY
+                 " rally"
+#endif
 #ifdef GPU_INDEX_TEST
                  " idx"
 #endif
@@ -173,23 +191,39 @@ static void command(char *s)
             used+=snprintf(reply+used,sizeof reply-used,"%u ",(unsigned)run.durations[(first+i)%SAMPLES]);
         strcpy(reply+used,"\n");
         answer(reply);
-    } else if (!active && !fault && !rx.staged && parameters(s,"drive",1,a) && a[0]<4 &&
+    } else if (!active && !fault && !rx.staged && parameters(s,"drive",1,a) &&
+#ifdef GPU_RALLY
+               a[0]<9 &&
+#else
+               a[0]<6 &&
+#endif
                !mask && !synthetic && battery_read_mv()>=3500 && !battery_is_critical()) {
         // Exercise the real frame pipeline. A separate volatile lap bank
         // prevents synthetic laps from replacing the driver's records.
         static ghost_bank test_laps;
-        start(RACE,0,8*(a[0]&1),100,76800,true);
+        #ifdef GPU_RALLY
+        start(RACE,0,8*(a[0]>=6?0:a[0]>=4?2:a[0]&1),240,76800,true);
+#else
+        start(RACE,0,8*(a[0]>=4?2:a[0]&1),100,76800,true);
+#endif
         if (active) {
             full_race=production=true;
-            limit=10000;
+            limit=16000;
 #ifdef GPU_INDEX_TEST
             index_enabled=true;
 #endif
-            if (a[0]>=2) {
+            #ifdef GPU_RALLY
+            memset(&test_laps,0,sizeof test_laps);
+            game.ghosts=&test_laps;
+            game.model=a[0]==2?1:a[0]==3 || a[0]==5?2:0;
+            if(a[0]>=6) {game.kind=2;game.camera=a[0]-6;}
+#else
+            if (a[0]==2 || a[0]==3 || a[0]==5) {
                 memset(&test_laps,0,sizeof test_laps);
                 game.ghosts=&test_laps;
                 race_tick(&game,0,TRIAL);
             }
+#endif
             race_tick(&game,0,PAUSE);
         }
         answer(active?"OK\n":"ERR\n");
@@ -197,7 +231,8 @@ static void command(char *s)
                !mask && !synthetic && battery_read_mv()>=3500 && !battery_is_critical()) {
         // One silent race from countdown to the first results frame.
         // At either clock this stays below the 4096-interval ring limit.
-        start(RACE,HZ==240000000u,8*a[0],96,76800,true);
+        start(RACE,HZ==240000000u,8*a[0],240,76800,true);
+        limit=16000;
         if (active) {
             full_race=true;
 #ifdef GPU_INDEX_TEST
@@ -209,7 +244,7 @@ static void command(char *s)
         }
         answer(active?"OK\n":"ERR\n");
     } else if (!active && !fault && parameters(s,"run",5,a)
-                && a[0]<PATHS && a[1]<=4 && a[2]<(is_race(a[0])?16u:8u) && a[3]<=35 && a[4]
+                && a[0]<PATHS && a[1]<=4 && a[2]<(is_race(a[0])?24u:8u) && a[3]<=35 && a[4]
                 && (a[4]==76800 || (!a[3] && a[0]<=DIRECT)) && !battery_is_critical()) {
         start(a[0],a[1],a[2],a[3],a[4],true);
         answer(active?"OK\n":"ERR\n");
@@ -260,10 +295,16 @@ static void keypress(unsigned key)
         if (full_race || (key&(KEY(BTN_MENU)|KEY(BTN_POWER)))) run.aborted=1;
         if (interactive) {
             action|=keys_to_game(key);
+            #ifndef GPU_RALLY
             if ((key&KEY(BTN_SELECT)) && run.path==RACE)
                 game.detail=last_detail=(game.detail+1)%3;
+            #endif
             if (key&KEY(BTN_SAVE)) show_fps=!show_fps;
             if (key&KEY(BTN_PRM)) {
+                #ifdef GPU_RALLY
+                if (run.path==RACE && game.mode!=PAUSED) return;
+                game.sound_off=!muted;
+#endif
                 muted=!muted;
                 if (muted) quiet();
             }
@@ -335,7 +376,7 @@ static void session_step(unsigned now)
         bool *warning=racing?&game.battery_warning:&world()->battery_warning;
         changed|=(*warning!=low_power);
         *warning=low_power;
-        bool still=racing ? (game.mode==READY && !game.showcase) || game.mode==PAUSED || (game.mode==FINISHED && !game.finish_view) :
+        bool still=racing ? !game.replay && ((game.mode==READY && !game.showcase) || game.mode==PAUSED || (game.mode==FINISHED && !game.finish_view)) :
                             world()->paused || world()->done;
         if (panel_idle(&static_frames,still,changed,racing?1:2)) {
             // Keep the scanner, power manager and console responsive.
@@ -389,8 +430,8 @@ static void session_step(unsigned now)
         if (interactive) {
             if (run.path==RACE) {
                 last_course=game.course;
+                memcpy(lap_record,game.records,sizeof lap_record);
                 lap_record[last_course]=game.record;
-                lap_record[last_course^1]=game.other_record;
             }
             quiet();
             interactive=false;

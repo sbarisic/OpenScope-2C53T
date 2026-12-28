@@ -18,7 +18,8 @@ void texture_packet(const scene *s,packet *p,unsigned chunk)
     memset(p,0,sizeof *p);
     if (s->materials && chunk<GPU_UPLOADS) {
         for (unsigned i=chunk*64;i<(chunk+1)*64;i++)
-            emit(p,i<1024?0x1000:0x3100,i<1024?i:i-1024,s->materials[i],0);
+            emit(p,i<1024?0x1000:0x3100,i<1024?i:i-1024,
+                 s->verge && i>=768 && i<1024?s->verge[i-768]:s->materials[i],0);
         p->check=wire_crc(p,p->used);
         return;
     }

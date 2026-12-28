@@ -23,7 +23,7 @@ int main(int argc,char **argv)
         race_init(&r);
         r.model=i%3;
         r.mode=pick(6)==0?PAUSED:RACING;
-        r.course=pick(2);
+        r.course=pick(COURSES);
         r.quality=pick(3);
         r.rate=i%2?386:0;
         r.steer=pick(101)*.02f-1;

@@ -45,11 +45,11 @@ int main(int argc,char **argv)
     (void)argv;
     race_init(&r);
     r.ghosts=&session;
-    r.record=r.other_record=99;
+    r.record=99;for (unsigned i=0;i<COURSES;i++) r.records[i]=99;
     race_tick(&r,0,TRIAL);
     assert(r.trial && r.mode==READY);
     picture(argc>1?"trialmenu.raw":NULL);
-    for (unsigned course=0;course<2;course++) {
+    for (unsigned course=0;course<COURSES;course++) {
         assert(r.course==course && !session.best[course].at[MARKS-1]);
         drive();
         ghost_lap best=session.best[course];
@@ -77,7 +77,7 @@ int main(int argc,char **argv)
         // Complete the race and switch without polluting arcade records.
         for (unsigned i=0;i<8000 && r.mode!=FINISHED;i++) race_tick(&r,race_pilot(&r),0);
         assert(r.mode==FINISHED && r.record==99);
-        race_tick(&r,0,LEFT);
+        race_tick(&r,0,RIGHT);
         assert(r.trial && r.mode==READY && r.ghosts==&session);
     }
     race_tick(&r,0,TRIAL);

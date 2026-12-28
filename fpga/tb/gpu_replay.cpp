@@ -61,7 +61,7 @@ static void exchange(Vgpu_test& dut,const packet& line,unsigned tag,unsigned& pr
     if (last_row<240 && index_build(&line,&palette[slot])) {
         flags=0x8000;
         for (unsigned i=0;i<line.used;i+=4)
-            if (line.data[i]==0x7000) {
+            if ((line.data[i]&0xfeff)==0x7000) {
                 material=true;
                 std::memcpy(palette[slot].rgb+128,tex+TEX_PALETTE,256);
             }
@@ -155,10 +155,10 @@ static int capture(const char *file)
     dut.si=0;
     dut.eval();
     unsigned packets=0;
-    for (;frames<32;frames++) {
+    for (;frames<40;frames++) {
         uint32_t indexed;
         if (std::fread(expected,sizeof expected,1,f)!=1 ||
-            std::fread(&indexed,sizeof indexed,1,f)!=1 || indexed!=(frames<16?18u:frames>=24?4u:0u)) return 2;
+            std::fread(&indexed,sizeof indexed,1,f)!=1 || indexed!=(frames<24?18u:frames>=32?4u:0u)) return 2;
         unsigned prior=0;
         for (int y=-(int)indexed;y<=HEIGHT;y++) {
             packet p={};

@@ -11,7 +11,7 @@ int main(void)
     race r;
     packet line;
     unsigned skipped=0,peak=0,frames=0;
-    for (unsigned course=0;course<2;course++)
+    for (unsigned course=0;course<COURSES;course++)
     for (unsigned step=0;step<TRACK;step++) for (int lane=-1;lane<=1;lane++) {
         race_init(&r);
         r.course=course;

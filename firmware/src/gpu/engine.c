@@ -98,7 +98,11 @@ void engine_fill(const race *r)
     unsigned end=atomic_load_explicit(&rd,memory_order_acquire)+TARGET;
     if (end-head>TARGET) return;
     unsigned velocity=(unsigned)(r->cars[0].v*10);
+#ifdef GPU_RALLY
+    unsigned rate=(48+(unsigned)r->car.rpm/26)*65536/8000;
+#else
     unsigned rate=(92+velocity/3+(velocity%144))*65536/8000;
+#endif
     if (!engine_step) engine_step=rate;
     while (head!=end) {
         int value=128;
@@ -119,8 +123,16 @@ void engine_fill(const race *r)
             int echo=tail[delay_pos];
             tail[delay_pos]=value-128;
             if (++delay_pos==192) delay_pos=0;
+#ifdef GPU_RALLY
+            value=128+(value-128)*(7+(int)(r->car.gas*3))/14;
+            if(r->car.shift) value=128+(value-128)/2+echo/5;
+            if(r->cue) value+=triangle_wave(head*(r->cue>9?8720:11350))/4;
+            if(r->car.wheel[0].surface!=1 && !r->car.air)
+                value+=((int)(noise>>25)-64)*(int)velocity/3300;
+#else
             if (!r->course && r->cars[0].s-r->cars[0].checkpoint/4*TRACK>570 &&
                 r->cars[0].s-r->cars[0].checkpoint/4*TRACK<810) value+=echo/3;
+#endif
             if (r->impact || r->skid) {
                 noise=noise*1664525u+1013904223u;
                 int grit=(int)(noise>>24)-128;
@@ -130,6 +142,9 @@ void engine_fill(const race *r)
                     value+=triangle_wave(tire)/3+grit/11;
                 }
             }
+#ifdef GPU_RALLY
+            value=128+(value-128)*3/4;
+#endif
         }
         if (value<0 || value>255) {value=value<0?0:255;limit++;}
         pcm[head++&(SIZE-1)]=(uint8_t)value;

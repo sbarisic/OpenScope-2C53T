@@ -288,7 +288,7 @@ bool gpu_v2_probe(void)
     GPIOB->clr=CS;
     bool ok=spi_words(cmd,reply,4,false);
     GPIOB->scr=CS;
-    return ok && reply[1]==0x4751 && reply[2]==0x0204;
+    return ok && reply[1]==0x4751 && reply[2]==0x0214;
 }
 #endif
 #include "present.inc"

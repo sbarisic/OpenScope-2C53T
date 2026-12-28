@@ -2,32 +2,20 @@
 
 The `gamedev` branch runs a dedicated gaming guest on the AT32F403A and a custom scanline processor in the Gowin FPGA. It keeps both processors busy while sending a 320 × 240 RGB565 image to the ST7789V. The games run without a PC. Use USB for measurements, development updates and frame capture.
 
-| Night Run | Beacon Isle |
+| Ridge Run | Beacon Isle |
 | --- | --- |
-| ![Night Run with the player in third place approaching a left bend](gpu2/bend.png) | ![Beacon Isle with two of five gems collected](gem.png) |
-| Race three opponents over three laps. Brake for the tight bend after the tunnel. | Collect the five gold beacons. Dig out blocks and use them to build steps. |
+| ![Gravel stage using the chase camera](rally/pine.png) | ![Beacon Isle with two of five gems collected](gem.png) |
+| Start in practice or compete against the clock on three rally stages. | Collect the five gold beacons. Dig out blocks and use them to build steps. |
 
-These frames came from the FPGA via the SPI receive buffer on one 2C53T. The capture command checks each row against the software reference before sending it over USB. A capture reproduces the pixel data, without measuring the physical panel's scanout or tearing.
+These frames came from the FPGA via the SPI receive buffer on one 2C53T. Capture checks each row against the software reference before sending it over USB. This verifies pixels but cannot measure physical panel tearing.
 
 ## Preview the current build
 
-The [GPU 2.0 racer](gpu-2-results.md) has three selectable car bodies with shared wheel and suspension geometry. In a turn you can see the side panels, wheels and rear wing change perspective. Night Run has illuminated towers and Red Mesa has layered rock formations. The asphalt follows the banked road sections. The two panoramic backdrops are generated offline. Both courses have checkpoint gantries. Beacon Isle shades the ground around tall blocks, updates shadows after edits and draws sunlight on the ocean.
+Ridge Run replaces the three circuit races in the managed Arcade package. The old circuits are still available as development fixtures. See [Ridge Run results](rally-results.md) and [the previous GPU 2.1 racer](gpu-2.1-results.md).
 
-The racing frames and first island below are handheld captures. The alternate islands, launcher and cube illustrate the reference renderer. The translucent Time Trial ghost keeps its simpler silhouette. See [GPU 2.0 measurements](gpu-2-results.md) for frame timing and test conditions.
-
-| Checkpoint at dusk | Canyon bend |
+| Copper Pass | Frost Valley |
 | --- | --- |
-| ![Night Run with a rival passing under the checkpoint](gpu2/night.png) | ![Car turning past sandstone on Red Mesa](gpu2/canyon.png) |
-
-| Racing | Beacon Isle |
-| --- | --- |
-| ![Projected coupe in the illuminated tunnel](gpu2/tunnel.png) | ![Gold beacon on the first island](island.png) |
-| ![Red Mesa course with cacti and three rivals](gpu2/mesa.png) | ![Snowy second island](snow.png) |
-| ![Choose a car on the grid](gpu2/grid.png) | ![Volcanic third island at sunset](sunset.png) |
-
-| Launcher | GPU demo |
-| --- | --- |
-| ![Game selector with SPI speed and battery](launcher.png) | ![Textured cube with vertex shading and translucent panels](shaded.png) |
+| ![A tight tarmac hairpin](rally/copper.png) | ![Icy road at dusk](rally/frost.png) |
 
 On Windows with Visual Studio 2022 and the C++ desktop tools, run the following from the repository root. The first command performs a headless replay. The second opens the interactive preview. Neither accesses USB.
 
@@ -38,21 +26,23 @@ scripts\gpu_preview.cmd
 
 The Windows preview starts muted. Press **M** to play the same procedural engine, tyre and island effects through the PC. Switch away from the window to silence playback. The headless check only evaluates samples in memory.
 
-Press **1** for Night Run, **2** for Beacon Isle or **3** for the GPU demo. Press Left or Right before the countdown to choose the city or desert circuit. Press T to toggle Time Trial. Use the arrow keys to move. Space or Enter acts as OK, R as AUTO, A/D as strafe, Q/E as dig and build, and N as a new island. Esc exits. Press **P** to toggle the pilot or take over by pressing a driving control. During a race, compare full rows (F1), four rows out of five (F2), or half the rows (F3). The preview runs the firmware simulation, command encoder and pixel interpreter at 320 by 240. It does not emulate MCU or SPI timing.
+Press **1** for Ridge Run, **2** for Beacon Isle or **3** for the GPU demo. Press **P** to toggle the pilot. Use arrows to drive, Space or Enter for OK and Esc to exit. Press T to select the event, H for handbrake, C for MOVE, V for SELECT, A and D for CH1 and CH2, and R for recovery. In Beacon Isle, A and D strafe, Q digs, E builds and N generates an island.
 
-## Reading the next turn
+F1–F3 compare native, four-fifths and half rows in the preview. F4–F9 reset to six practice points at 0, 95, 205, 272, 385 and 535 metres. The preview runs the game code and pixel interpreter on the PC. Measure frame rate and SPI timing on the handheld.
 
-![Twin arrows point left with a bend ahead](advice.png) ![Red braking cue on a sharp right](braking.png)
+## Driving Ridge Run
 
-Press **MOVE** in a race or **Q** in the preview to swap the speed bar for a turn guide. The arrows point into the next bend. The distance is in metres and the suggested speed is in km/h. The red cue estimates when to brake from your speed and the shape of the road. It leaves steering and braking to you. You can also switch the guide on the pause screen.
+Press CH1 at the launcher. **TRIGGER** cycles through Time Trial, Rally and Practice. Use LEFT or RIGHT for a stage in Time Trial and UP or DOWN for a car. MOVE switches between automatic and manual gears. The Kite drives all four wheels, the Finch drives the front wheels and the Lynx drives the rear wheels.
 
-## Time Trial
+* **Practice** covers the first 600 m of Pine Ridge. Try braking in a straight line, then turn into the hairpin and tap PRM to loosen the rear. Steer against the slide and release the handbrake before accelerating.
+* **Time Trial** runs one stage. The first run sets the benchmark. A green split means ahead, red means behind. Each stage remembers a best time for each car and one coarse ghost for the last record-setting car. Timing data lasts until reboot.
+* **Rally** runs all three stages in order. Damage carries forward. Press UP between stages to use one of two service actions, repairing up to 40 damage points per action. OK advances and TRIGGER abandons the event.
 
-![Time Trial selected on the Night Run starting grid](trialmenu.png) ![The driver's car trails a translucent lap ghost by 0.17 seconds](ghost.png)
+Wait for the three counts or press OK again to skip them. Accelerating too early adds three seconds. Hold DOWN after stopping to reverse in automatic. In manual, shift below first at rest and use UP for power. Press CH2 near rest to shift back to first.
 
-At the starting grid, press **TRIGGER** to switch from the four-car race to a solo three-lap run. The first completed lap sets a target. A translucent cyan car follows your best lap when it's ahead and in view. A red positive split means you're behind. A green negative split means you're ahead. Press SAVE to switch between the split and frame rate.
+The large note shows direction, severity and metres to the call. A 1 is tight, a 6 is fast and HP means hairpin. The smaller note previews the next feature. A short tone draws attention to a call. SELECT toggles notes. Cross each 100 m gate in order. Return to a missed gate or use AUTO to recover near the previous one.
 
-Each course keeps its own best ghost until power-off or restart. The two replays and current lap use 6,676 bytes of RAM. Every two metres the game records the time and lateral position. A lap longer than 655.35 seconds still counts toward the finish but cannot replace the ghost. Arcade lap records stay separate.
+Pause with OK. UP toggles ABS, DOWN toggles traction control, RIGHT changes steering between speed-sensitive and direct, MOVE changes transmission, SELECT toggles the ghost and PRM toggles sound. TRIGGER returns to selection. CH1 opens the last 15 seconds of replay. CH2 swaps trackside and chase views. CH1 or OK returns to the previous screen. In automatic you can also enter replay while driving.
 
 ## Building on Beacon Isle
 
@@ -62,35 +52,31 @@ Press **AUTO** to pause, **OK** to switch between Scout and Build cameras, then 
 
 ## Playing
 
-Both games show **LOW BAT** in the upper left when a filtered reading reaches 3.50 V or the raw low-voltage counter starts. It replaces the leftmost readout until charging starts or the reading reaches 3.60 V. The existing battery driver still controls when a game must stop and when the unit shuts down.
+Both games show **LOW BAT** at the top when a filtered reading reaches 3.50 V or the raw low-voltage counter starts. It stays visible until charging starts or the reading reaches 3.60 V. The existing battery driver still controls when a game must stop and when the unit shuts down.
 
 LEFT and RIGHT select a game. OK launches it. CH1 and CH2 are direct shortcuts. MENU leaves a game. POWER exits from the launcher. SELECT opens the display tests. PRM on the launcher cycles through SPI speeds. The star marks the experimental 60 MHz setting.
 
-| Control | Night Run | Beacon Isle |
+| Control | Ridge Run | Beacon Isle |
 | --- | --- | --- |
 | UP / DOWN | Select car on the grid, throttle / brake on the road | Forward / reverse |
-| LEFT / RIGHT | Choose a course at the start or finish, steer during play | Turn |
+| LEFT / RIGHT | Choose a stage in Time Trial, steer during play | Turn |
 | OK | Start, skip countdown, pause, resume or retry | Jump, change camera while paused or replay after finishing |
 | AUTO | Return to the road | Pause or resume |
-| CH1 / CH2 | | Strafe |
-| MOVE / SELECT | Turn guide / cycle scene detail | Dig / place ahead |
-| TRIGGER | Switch between Arcade Race and Time Trial at the grid or results | Generate a new island |
-| PRM | Mute or unmute | Mute or unmute |
-| SAVE | Toggle transfer rate and quality | Toggle transfer rate and quality |
+| CH1 / CH2 | Manual downshift / upshift, replay in Pause or Results | Strafe |
+| MOVE / SELECT | Cycle driving camera / toggle notes | Dig / place ahead |
+| TRIGGER | Choose event at the start | Generate a new island |
+| PRM | Handbrake, or mute while paused | Mute or unmute |
+| SAVE | Toggle FPS | Toggle FPS |
 
-Night Run and Red Mesa have separate session records. Each island has its own layout, starting terrain and five collectible beacons. The small cyan number next to the timer identifies the island modulo 1,000. The arrow shows the direction you face on the map. Finish an island and press OK to retry for a better time. TRIGGER generates a new island and clears the previous best.
+Each island has its own layout, starting terrain and five collectible beacons. The small cyan number next to the timer identifies the island modulo 1,000. The arrow shows the direction you face on the map. Finish an island and press OK to retry for a better time. TRIGGER generates a new island and clears the previous best.
 
-Racing uses engine, tyre and impact effects. Beacon Isle plays short cues when you jump, dig, place a block, collect a beacon or finish an island. The mute setting follows you between games. Automated benchmarks stay silent.
-
-Press SELECT to cycle through Native, 4/5 Rows and Half Rows. The grid and pause screen show the current choice. The setting persists until restart. Only the scenery changes during racing. The HUD and menus always use all rows.
-
-The optional rate display averages completed frames over at least half a second. Each of the three illuminated bars represents a quality step. The display replaces the race position or island timer until you press SAVE again.
+Racing uses engine, tyre and impact effects. Beacon Isle plays short cues when you jump, dig, place a block, collect a beacon or finish an island. The mute setting follows you between games. The full `drive` benchmarks exercise the racing audio. Scene tests stay silent.
 
 Both games start at **60 MHz SPI** with the core at 240 MHz. This exceeds the SPI rating. Use PRM at the launcher to select 30 MHz (240 MHz core) or 48 MHz (192 MHz core) if you see artifacts or instability. An error on return from a game selects 30 MHz. The launcher returns to the 240 MHz core on exit from play. All game state is volatile. Rebooting loses the session best and island edits.
 
 ## Building
 
-GPU 2.0 uses the [dedicated Arcade updater](arcade-updater.md). The 120 KiB standalone build is too small. Use the managed package for ongoing updates. First-time provisioning also requires a manager and separate recovery checks. See [assets and rebuild steps](../../assets/racer/README.md).
+GPU 2.1 uses the [dedicated Arcade updater](arcade-updater.md). The 120 KiB standalone build is too small. Use the managed package for ongoing updates. First-time provisioning also requires a manager and separate recovery checks. See [assets and rebuild steps](../../assets/racer/README.md).
 
 Use the repository's [FPGA toolchain](../../fpga/README.md), the stock-shaped configuration template, the board SDK and ARM GCC. The hardware builds used GCC 13 on Linux. Run from the repository root.
 
@@ -100,7 +86,7 @@ bash fpga/build_gpu.sh
 make -C firmware -f gpu.mk -j8 MANAGED=1 build/arcade/arcade.arc3
 ```
 
-The test script checks the upload parser, sound buffer, geometry, controls, race, island and 8,880 crowded scenes across both courses and 3,000 close formations. It then runs SPI tests and compares two cube frames, both courses and one island scene in Icarus Verilog. Add `REPLAY=1` for full reference replays at five display rates. Set `STRESS_POSES=100000` with `SANITIZE=1` to extend both the racing and island memory checks. The build simulates the transport and span core before place and route. The generated header contains a compressed nonzero byte stream followed by its bitmap in one member. The FPGA build checks the firmware loader against every bit of the final SSPI file. The MCU checks the CRC of the complete expanded wire image before shifting it into volatile FPGA configuration memory.
+The test script checks the rally physics, timing, packet bounds and replays, alongside the update, audio and island tests. The legacy circuit fixtures exercise 13,320 crowded scenes and 3,000 close formations. It then runs SPI tests and compares two cube frames, all three courses and one island scene in Icarus Verilog. Add `REPLAY=1` for full circuit replays at five display rates. For the rally use the Windows preview verification command above. Set `STRESS_POSES=100000` with `SANITIZE=1` to extend both the racing and island memory checks. The build simulates the transport and span core before place and route. The generated header contains a compressed nonzero byte stream followed by its bitmap in one member. The FPGA build checks the firmware loader against every bit of the final SSPI file. The MCU checks the CRC of the complete expanded wire image before shifting it into volatile FPGA configuration memory.
 
 ### Check the compiled renderer
 
@@ -173,10 +159,10 @@ Use a fresh filename for each capture. A `.png` suffix saves a viewable image. O
 
 Run `python scripts/test_gpu_host.py` to test the console helpers with a fake device. For the bit-level SPI simulation, use `bash scripts/gpu_replay.sh` with Verilator. Pass `1` for every simulation tick. The full test can take tens of minutes.
 
-Run `gpu_controls.py` from the fresh launcher with both games idle and the default 60 MHz profile selected. It launches each game, moves on the island, checks the camera and block inventory with sound muted, switches the race course and time trial, stops each game and checks the clock and running image after each return.
+Run `gpu_controls.py` from the fresh launcher with both games idle and the default 60 MHz profile selected. It launches each game, moves on the island, checks the camera and block inventory with sound muted, switches the race course, time trial and replay cameras, stops each game and checks the clock and running image after each return.
 
-On a matching guest at the idle 240 MHz launcher, `python scripts/gpu_games.py SERIAL NEW_FOLDER` checks RAM and representative frames, then measures fourteen silent scenes. This test temporarily selects the 192 MHz core and 48 MHz SPI and switches back on success. Use `--speed 60` for the default game clock or `--speed 30` for the slower setting. Both keep the core at 240 MHz. On a failure the script stops at the failing stage. Check status and the clock before continuing. Device commands never retry an update.
+On a matching guest at the idle 240 MHz launcher, `python scripts/gpu_games.py SERIAL NEW_FOLDER` checks RAM and representative frames, then measures eighteen silent scenes on GPU 2.1, including both replay views. GPU 2.0 runs the original fourteen scenes. This test temporarily selects the 192 MHz core and 48 MHz SPI and switches back on success. Use `--speed 60` for the default game clock or `--speed 30` for the slower setting. Both keep the core at 240 MHz. On a failure the script stops at the failing stage. Check status and the clock before continuing. Device commands never retry an update.
 
-To measure a full three-lap race, run `python scripts/gpu_pilot.py SERIAL night night.json --speed 30` from the launcher. Choose `mesa` for the other track or `--speed 48` for the 192 MHz core profile. Use a fresh filename and leave the controls untouched. The test records progress, finish statistics and frame intervals. Keep the USB session open until the clock and image checks finish.
+Run `python scripts/gpu_drive.py SERIAL runs.jsonl 0 1 4 6 7 8` from the idle launcher for all stages followed by practice in each camera. Use a fresh filename and keep USB connected. The [protocol](protocol.md) lists alternate car runs. For a silent test use `python scripts/gpu_pilot.py SERIAL pine pine.json --speed 30` or choose `copper`.
 
 Each `--br` step halves SPI from HCLK/4. Zero selects 60 MHz at boot and 48 MHz on the temporary 192 MHz profile. Read the [protocol and results](benchmark.md) for what the counters mean and what remains untested.

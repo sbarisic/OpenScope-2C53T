@@ -166,13 +166,13 @@ static void race_cases(void)
     assert(r.mode==FINISHED && r.position==1 && r.passes && r.contacts && r.record);
     unsigned best=r.record;
     race_tick(&r,0,RIGHT);
-    assert(r.mode==READY && r.course==1 && !r.record && r.other_record==best);
+    assert(r.mode==READY && r.course==1 && !r.record && r.records[0]==best);
     race_tick(&r,0,PAUSE);
     for (int i=0;i<12000 && r.mode!=FINISHED;i++) race_tick(&r,race_pilot(&r),0);
     assert(r.mode==FINISHED && r.position==1 && r.record && r.record!=best);
     unsigned mesa=r.record;
     race_tick(&r,0,LEFT);
-    assert(r.mode==READY && !r.course && r.record==best && r.other_record==mesa);
+    assert(r.mode==READY && !r.course && r.record==best && r.records[1]==mesa);
     race_tick(&r,0,PAUSE);
     assert(r.mode==COUNTDOWN && r.record==best && !r.elapsed);
 }
@@ -222,6 +222,44 @@ static void world_cases(void)
     }
 }
 
+static void replay_cases(void)
+{
+    race r;
+    for (unsigned c=0;c<COURSES;c++) {
+        race_init(&r);r.course=c;r.model=c;
+        race_tick(&r,0,128);
+        assert(!r.replay);
+        race_tick(&r,0,PAUSE);
+        for (int i=0;i<2550;i++) race_tick(&r,race_pilot(&r),0);
+        assert(r.filmed==300);
+        if (c==1) race_tick(&r,0,PAUSE);
+        unsigned elapsed=r.elapsed,mode=r.mode;
+        car live[4];
+        memcpy(live,r.cars,sizeof live);
+        race_tick(&r,0,128);
+        assert(r.replay);
+        unsigned steps=0;
+        while (r.replay) {
+            assert(r.elapsed==elapsed && r.mode==mode && !memcmp(live,r.cars,sizeof live));
+            if (!(steps%7)) {
+                race_scene(&s,&r,steps);
+                for (int y=0;y<240;y++) {
+                    encode_line(&s,&p,y);
+                    assert(!s.skipped && reference(&p,rgb,atlas));
+                    s.composite(&s,rgb,y);
+                }
+            }
+            race_tick(&r,GO,steps%64==0?256:0);
+            assert(++steps<1500);
+        }
+        assert(steps==1495 && !memcmp(live,r.cars,sizeof live));
+        race_tick(&r,0,128);
+        race_tick(&r,0,PAUSE);
+        assert(!r.replay && r.mode==mode && r.elapsed==elapsed);
+    }
+    puts("PASS 15-second tape wrap, both angles, manual exit, auto return, frozen physics");
+}
+
 int main(void)
 {
     governor q={.level=2};
@@ -236,6 +274,7 @@ int main(void)
     materials();
     pixels();
     race_cases();
+    replay_cases();
     world_cases();
     puts("PASS raster, race and island cases");
 }

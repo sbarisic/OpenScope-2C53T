@@ -27,12 +27,21 @@ def png(pixels):
 
 
 def capture(port, name, preset):
-    if name not in ('compare', 'racecheck', 'islandcheck') or preset not in range(16 if name=='racecheck' else 8):
+    if name not in ('compare', 'racecheck', 'islandcheck') or preset not in range(24 if name=='racecheck' else 8):
         raise ValueError('invalid capture path or preset')
     path = PATHS.index(name)
+    if preset >= 16 and 'park' not in query(port,'?').split():
+        raise ValueError('unsupported course')
     if preset >= 8 and 'mesa' not in query(port,'?').split():
         raise ValueError('unsupported course')
     current = status(port)
+    # A previous USB snapshot can outlast the freshness window of
+    # the battery monitor. Wait for a new sample without repeating snap.
+    for _ in range(20):
+        if current['busy'] or current['fault'] or current['mv']:
+            break
+        time.sleep(.25)
+        current = status(port)
     if current['busy'] or current['fault'] or current['mv'] < 3500:
         raise RuntimeError(current)
     if query(port, f'snap {path} {preset}') != 'RGB565 320 240':
@@ -54,7 +63,7 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('serial')
     p.add_argument('path', choices=['racecheck', 'compare', 'islandcheck'])
-    p.add_argument('preset', type=int, choices=range(16))
+    p.add_argument('preset', type=int, choices=range(24))
     p.add_argument('output', type=Path, help='new .png file or raw little-endian RGB565 output')
     a = p.parse_args()
     if a.output.exists():

@@ -4,7 +4,7 @@
 #include "graphics.h"
 #include "presets.h"
 
-enum { CASES=32 };
+enum { CASES=40 };
 struct output {
     unsigned ticks, progress, peak, commands;
     uint16_t pixels[HEIGHT][WIDTH];
@@ -25,22 +25,22 @@ unsigned fixture(struct graphics *g,unsigned id,struct output *out)
     packet *p=g->lines;
     // The row overlay borrows this state until the final encode_line.
     race r;
-    if (id<16) {
+    if (id<24) {
         race_init(&r);
         race_preset(&r,id);
         r.guide=id&1;
         race_scene(s,&r,r.elapsed);
         out->ticks=r.elapsed;
         out->progress=r.lap*100+r.position;
-    } else if (id<24) {
+    } else if (id<32) {
         island *v=&g->voxel;
         voxel_begin(v,1);
-        island_preset(v,id-16);
+        island_preset(v,id-24);
         voxel_scene(s,v);
         out->ticks=v->ticks;
         out->progress=v->found;
     } else {
-        unsigned tick=(id-24)*29;
+        unsigned tick=(id-32)*29;
         demo(s,tick);
         out->ticks=tick;
         out->progress=0;

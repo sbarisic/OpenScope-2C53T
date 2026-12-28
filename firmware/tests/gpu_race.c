@@ -11,12 +11,17 @@ int main(int argc,char **argv)
     static uint16_t rgb[320],atlas[TEX_WORDS];
     unsigned dropped=0,peak=0;
     race_init(&r);
-    if (argc>2) r.course=1;
+    if (argc>2) r.course=argv[2][0]=='p'?2:argv[2][0]=='m'?1:0;
     int target=argc>1?atoi(argv[1]):-1;
     for (int tick=0;tick<20000;tick++) {
         if (tick) race_tick(&r,race_pilot(&r),tick==1?PAUSE:0);
         if (target>=0 && tick!=target) continue;
         if (target<0 && tick%40 && r.mode!=FINISHED) continue;
+        if (argc>3 && tick==target) {
+            race_tick(&r,0,128);
+            r.playhead=(unsigned)atoi(argv[3]);
+            if (argc>4) r.angle=1;
+        }
         race_scene(&s,&r,tick);
         if (target>=0) for (unsigned j=0;j<upload_count(&s);j++) {
             texture_packet(&s,&p,j);assert(reference(&p,rgb,atlas));

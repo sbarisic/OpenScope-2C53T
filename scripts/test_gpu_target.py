@@ -15,7 +15,7 @@ OUTPUT = 0x30000000
 IMAGE = 16 + 320*240*2
 WIRE = IMAGE + 4
 SIZE = (WIRE + 259*321*2 + 3) & ~3
-CASES = 32
+CASES = 40
 
 
 def machine(folder,name):
@@ -116,7 +116,7 @@ def run(folder, count_columns=False):
         wanted = struct.unpack_from('<4I',pc)
         assert result==wanted and result[2]<=316,(i,result,wanted)
         indexed, = struct.unpack_from('<I',arm,IMAGE)
-        assert indexed==(18 if i<16 else 4 if i>=24 else 0)
+        assert indexed==(18 if i<24 else 4 if i>=32 else 0)
         first = WIRE+((18-indexed)*642)
         last = WIRE+259*642
         assert arm[first:last]==pc[first:last], ('packet mismatch',i)

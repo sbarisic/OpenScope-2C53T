@@ -10,13 +10,31 @@ from gpu_controls import metrics
 from gpu_games import check_console
 
 
+def percentiles(result, bins):
+    count = result["frames"]
+    # Return the exclusive upper edge of the percentile's 100 us bin.
+    def percentile(fraction):
+        rank = math.ceil(fraction*count)
+        for i, size in enumerate(bins):
+            rank -= size
+            if rank <= 0:
+                return (i+1)/10 if i < 511 else result['worst']*1000/result['hz']
+    return dict(p50_ms=percentile(.5), p95_ms=percentile(.95), p99_ms=percentile(.99))
+
+
 def drive(port, mode):
     check_console(port, 240)
-    if 'gpu2' not in query(port, '?').split() or metrics(port, 'audio', 'AUDIO')['muted']:
+    features = query(port, '?').split()
+    rally = 'rally' in features
+    if mode >= 6 and not rally:
+        raise ValueError('Practice requires the rally guest')
+    if mode >= 4 and 'park' not in features:
+        raise ValueError('Pine Park requires GPU 2.1')
+    if 'gpu2' not in features or metrics(port, 'audio', 'AUDIO')['muted']:
         raise RuntimeError("requires GPU2 with sound enabled")
     if query(port, f'drive {mode}') != 'OK':
         raise RuntimeError("start refused")
-    for _ in range(105):
+    for _ in range(250 if rally else 105):
         time.sleep(1)
         result = status(port)
         if not result['busy']:
@@ -27,6 +45,10 @@ def drive(port, mode):
     if any(result[key] for key in ('err','fault','abort','br')):
         raise RuntimeError(result)
     count = result['frames']
+    if rally:
+        result["rally"] = metrics(port, "rally", "RALLY")
+        result["physics"] = metrics(port, "physics", "SOLVER")
+        result["usb"] = metrics(port, "usb", "CDC")
     lap = metrics(port, 'race', 'RACE')
     sound = metrics(port, 'audio', 'AUDIO')
     idx = list(map(int, query(port, 'index').split()[1:]))
@@ -35,20 +57,20 @@ def drive(port, mode):
     bins = []
     for i in range(0,512,32):
         bins.extend(map(int, query(port, f'hist {i}').split()))
-    if (lap['mode'] != 4 or lap['course'] != mode % 2 or lap['trial'] != mode // 2 or
+    course = 0 if mode >= 6 else 2 if mode >= 4 else mode % 2
+    if rally:
+        stage = result['rally']
+        length = 600 if mode >= 6 else (2400, 3000, 2600)[course]
+        if (stage['gates'] * 100 != length or stage['m'] != length or not stage['ms'] or
+                stage['cam'] != max(0, mode-6) or any(result['usb'].values())):
+            raise RuntimeError(result)
+    if (lap['mode'] != 4 or lap['course'] != course or lap['trial'] != int(not rally and mode in (2,3,5)) or
+            gpu['uploads'] < 18 or (gpu['uploads']-18) % 4 or
             not sound['samples'] or sound['dry'] or sound['clips'] or idx[0] != 1 or
-            rows['packets'] != 241*count + 18 or len(bins) != 512 or sum(bins) != count):
+            rows['packets'] != 241*count + gpu["uploads"] or len(bins) != 512 or sum(bins) != count):
         raise RuntimeError((lap,sound,gpu,idx,rows))
     rows['wire_per_frame'] -= idx[1]*320/count
-    # Return the exclusive upper edge of the percentile's 100 us bin.
-    def percentile(fraction):
-        rank = math.ceil(fraction*count)
-        for i, size in enumerate(bins):
-            rank -= size
-            if rank <= 0:
-                return (i+1)/10 if i < 511 else result['worst']*1000/result['hz']
-    result.update(fps=count*result['hz']/result['cycles'], p50_ms=percentile(.5),
-                  p95_ms=percentile(.95), p99_ms=percentile(.99), max_ms=result['worst']*1000/result['hz'],
+    result.update(fps=count*result['hz']/result['cycles'], **percentiles(result, bins), max_ms=result['worst']*1000/result['hz'],
                   gpu=gpu, profile=rows, index=idx, audio=sound, finish=lap, histogram=bins)
     check_console(port, 240)
     return result
@@ -58,8 +80,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial')
     parser.add_argument('output', type=Path)
-    parser.add_argument('modes', type=int, nargs='+', choices=range(4),
-                        help="0 night, 1 mesa, 2 night time trial, 3 mesa time trial")
+    parser.add_argument('modes', type=int, nargs='+', choices=range(9),
+                        help="Rally 0/1/4 stages, 2/3/5 alternate cars, 6/7/8 practice cameras")
     args = parser.parse_args()
     with connect(args.serial, 4) as port, args.output.open('x') as out:
         for mode in args.modes:

@@ -19,7 +19,7 @@ void viewport(scene *s,int l,int t,int r,int b)
 
 void scene_begin(scene *s,uint16_t clear)
 {
-    s->indexed=s->cheap=false; s->materials=NULL; s->retries=s->active_peak=0;
+    s->indexed=s->cheap=false; s->materials=s->verge=NULL; s->retries=s->active_peak=0;
     s->layer_clears_from=HEIGHT;
     s->layer=NULL;s->composite=NULL;
     viewport(s,0,0,WIDTH,HEIGHT);
@@ -287,8 +287,8 @@ void material_bar(scene *s,packet *p,int l,int r,unsigned depth,unsigned page,
     if (l<0) { u-=l*du;light-=l*step;l=0; }
     if (l>=r) return;
     int end=light+(r-l-1)*step;
-    if (!s->materials || page>3 || (unsigned)light>=2048 || (unsigned)end>=2048 ||
-        !emit(p,0x7000,page,light,step) || !emit(p,0x4000,u,du,v) ||
+    if (!s->materials || (page>3 && (page<64 || page>=256 || (page&12)==12)) || (unsigned)light>=2048 || (unsigned)end>=2048 ||
+        !emit(p,page>3?0x7100:0x7000,page,light,step) || !emit(p,0x4000,u,du,v) ||
         !span(p,l,r,depth,0,GPU_INDEXED,0)) s->skipped++;
 }
 
@@ -360,7 +360,7 @@ retry:
 bool reference(const packet *p,uint16_t *dst,uint16_t *tex)
 {
     uint16_t dr=0,dg=0,db=0;
-    unsigned page=0,light=0; int step=0;
+    unsigned page=0,light=0,filter=0; int step=0;
     uint16_t depth[320]={0},origin=0,du=256,v0=0,dv=0,dz=0;
     for (unsigned j=0;j<320;j+=4) {
         unsigned a=p->data[j],b=p->data[j+1],z=p->data[j+2],c=p->data[j+3];
@@ -369,7 +369,9 @@ bool reference(const packet *p,uint16_t *dst,uint16_t *tex)
         if (a==0x4000) {origin=b;du=z;v0=c;continue;}
         if (a==0x5000) {dr=b;dg=z;db=c;continue;}
         if (a==0x6000) {dv=b;dz=z;continue;}
-        if (a==0x7000 && b<4 && z<2048) {page=b;light=z;step=(int16_t)c;continue;}
+        if (((a==0x7000 && b<4) || (a==0x7100 && b<256 && (b&12)!=12)) && z<2048) {
+            page=b&3;filter=b>>2;light=z;step=(int16_t)c;continue;
+        }
         if (a==0x3100 && b<128) {tex[TEX_PALETTE+b]=z;continue;}
         if (a==0x1000 && b<1024) {tex[64+b]=z;continue;}
         if (a==0x3000 && b<16) {tex[TEX_PALETTE+b]=z;continue;}
@@ -384,12 +386,19 @@ bool reference(const packet *p,uint16_t *dst,uint16_t *tex)
             }
             unsigned bit=(tex[(b>>9)&63]>>(u>>8&15))&1;
             if (a&GPU_INDEXED) {
-                unsigned k=((v>>8)&31)*32+((u>>8)&31);
+                unsigned tx=(u>>8)&31,ty=(v>>8)&31;
+                if (filter&3) {
+                    tx=(tx>>(filter&3))+((filter&4)<<2);
+                    ty=(ty>>(filter&3))+((filter&8)<<1);
+                }
+                unsigned k=ty*32+tx;
                 unsigned index=tex[64+page*256+k/4]>>(4*(k%4))&15;
                 bit=index!=0;
                 unsigned intensity=light+step*(x-(a&511));
                 if (intensity>=2048) return false;
-                c=tex[TEX_PALETTE+16*(intensity>>8)+index];
+                unsigned ramp=intensity>>8,odd=(filter>>5)&1;
+                if ((filter&16) && ramp<7 && ((intensity>>6)&3)>2*((x&1)^odd)+odd) ramp++;
+                c=tex[TEX_PALETTE+16*ramp+index];
             }
             if ((z && z<depth[x]) || ((a&GPU_MASK)&&!bit)) continue;
             unsigned src=(a&GPU_TEXTURE)&&!(a&GPU_INDEXED)&&!bit?((c&0xf7de)>>1):c;
@@ -489,7 +498,7 @@ void show_rate(scene *s,packet *p,int x,int row,unsigned tenths,unsigned quality
 }
 
 // 4x5 glyphs packed row-major. Draw each word as a mask over the scene.
-static unsigned glyph(char ch)
+unsigned glyph(char ch)
 {
     static const unsigned alphabet[]={
         0x699f9,0xe9e9e,0x78887,0xe999e,0xf8e8f,0xf8e88,0x78b97,0x99f99,0xe444e,

@@ -4,6 +4,9 @@
 #include <string.h>
 
 static float clamp(float x,float low,float high) {return x<low?low:x>high?high:x;}
+#ifdef GPU_RALLY
+#include "rally.inc"
+#else
 static float loop(float s)
 {
     while (s>=TRACK) s-=TRACK;
@@ -24,8 +27,13 @@ static float curvature(const race *r,float s)
         {602,774,.008f,35},{825,1038,-.012f,48},{1074,1210,.017f,37},
         {1220,1408,-.009f,60}
     };
-    for (unsigned i=0;i<(r->course?7u:6u);i++) {
-        const float *z=r->course?mesa[i]:zones[i];
+    static const float park[][4]={
+        {102,247,.014f,34},{288,432,-.011f,42},{475,612,.017f,32},
+        {630,756,-.012f,34},{810,955,.009f,40},{1000,1130,-.017f,35},
+        {1150,1230,.012f,27},{1280,1408,-.012f,40}
+    };
+    for (unsigned i=0;i<6+r->course;i++) {
+        const float *z=r->course==2?park[i]:r->course?mesa[i]:zones[i];
         if (s>=z[0] && s<z[1])
             return z[2]*clamp(fminf(s-z[0],z[1]-s)/z[3],0,1);
     }
@@ -35,8 +43,9 @@ static float curvature(const race *r,float s)
 static float ground(const race *r,float s)
 {
     float a=s*(6.283185307f/TRACK);
-    if (r->course) return -5.9f*gpu_sin(a*2)+1.15f*gpu_sin(a*8);
-    return 3.8f*gpu_sin(a*3)+1.4f*gpu_sin(a*6);
+    if (r->course==2) return fmaf(2.45f,gpu_sin(a*3),-.73f*gpu_sin(a*7));
+    if (r->course) return fmaf(-5.9f,gpu_sin(a*2),1.15f*gpu_sin(a*8));
+    return fmaf(3.8f,gpu_sin(a*3),1.4f*gpu_sin(a*6));
 }
 
 void race_init(race *r)
@@ -74,8 +83,24 @@ unsigned race_pilot(const race *r)
 
 #include "ghost.inc"
 
+// Single active race. 15 s circular camera tape sampled every 50 ms.
+// No physics, input replay or ghost writes during playback.
+enum { TAPE=300 };
+typedef struct { float s; int8_t x,steer; uint8_t speed,brake; } camera_sample;
+static camera_sample tape[TAPE];
+static unsigned head;
+
 void race_tick(race *r,unsigned keys,unsigned pressed)
 {
+    if (r->replay) {
+        if (pressed&256) r->angle^=1;
+        if ((pressed&(128|PAUSE)) || ++r->playhead>=5*(r->filmed-1)) r->replay=false;
+        return;
+    }
+    if ((pressed&128) && r->filmed>1) {
+        r->replay=true;r->playhead=0;r->angle=0;
+        return;
+    }
     if (pressed&GUIDE) r->guide=!r->guide;
     if (r->mode==READY || r->mode==FINISHED) {
         if (r->mode==READY && (pressed&(GO|BRAKE))) {
@@ -90,8 +115,10 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
         }
         if ((pressed&(LEFT|RIGHT|PAUSE)) || ((pressed&TRIAL) && r->ghosts)) {
             bool change=!(pressed&(PAUSE|TRIAL));
-            unsigned track=r->course^change;
-            unsigned record=r->record,other=r->other_record;
+            unsigned track=change?(r->course+(pressed&LEFT?COURSES-1:1))%COURSES:r->course;
+            unsigned records[COURSES];
+            memcpy(records,r->records,sizeof records);
+            records[r->course]=r->record;
             ghost_bank *bank=r->ghosts;
             bool trial=r->trial,guide=r->guide;
             unsigned detail=r->detail,model=r->model;
@@ -102,8 +129,8 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
             r->guide=guide;
             if (trial) begin_lap(r);
             r->course=track;
-            r->record=change?other:record;
-            r->other_record=change?record:other;
+            memcpy(r->records,records,sizeof records);
+            r->record=records[track];
             if (pressed&PAUSE) {r->mode=COUNTDOWN;r->countdown=300;}
         }
         return;
@@ -193,6 +220,12 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
         else if (level && z<limits[level-1]*.925f) level--;
         r->lod[j]=level;
     }
+    if (r->elapsed%5==1) {
+        tape[head]=(camera_sample){p->s,(int8_t)(p->x*16),(int8_t)(r->steer*120),
+                                   (uint8_t)(p->v*4),r->braking};
+        head=(head+1)%TAPE;
+        if (r->filmed<TAPE) r->filmed++;
+    }
     unsigned pos=1;
     if (r->trial) record_mark(r);
     for (int i=1;i<count;i++) pos+=r->cars[i].s>p->s;
@@ -215,3 +248,4 @@ void race_tick(race *r,unsigned keys,unsigned pressed)
 }
 
 #include "track.inc"
+#endif

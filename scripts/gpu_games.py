@@ -27,6 +27,37 @@ SCENES = (
 )
 
 
+# Keep the original table stable for historical GPU 2.0 reports.
+SCENES21 = SCENES[:-2] + (
+    ("Pine Park grid", "race", 16),
+    ("Pine Park bends", "race", 19),
+    ("approach replay", "race", 21),
+    ("departure replay", "race", 22),
+) + SCENES[-2:]
+
+
+# Station-based starts let ARM fixtures and the handheld share an exact
+# point on the road, independently of the pilot or compiler float flags.
+RALLY_SCENES = (
+    ("Pine countdown", "race", 1),
+    ("Pine turn", "race", 2),
+    ("Pine crest", "race", 3),
+    ("Pine switchback", "race", 4),
+    ("Pine bridge", "race", 5),
+    ("Pine mud", "race", 6),
+    ("Copper braking", "race", 10),
+    ("Copper hairpin", "race", 11),
+    ("Bridge 4/5", "race192", 5),
+    ("Bridge 1/2", "race120", 5),
+    ("Pass 4/5", "race192", 11),
+    ("Pass 1/2", "race120", 11),
+    ("Frost grid", "race", 16),
+    ("Frost ice", "race", 19),
+    ("Trackside replay", "race", 21),
+    ("Chase replay", "race", 22),
+) + SCENES[-2:]
+
+
 def check_console(port, mhz):
     banner = query(port, '?').split()
     if banner[:2] != ['GPU1', f'{mhz}MHz'] or not {'mesa', 'profile', 'islandfast', 'race192', 'race120'} <= set(banner):
@@ -47,8 +78,10 @@ def run(port, folder, speed, seconds, busy):
     size, crc, _ = info(port)
     mhz, br = (192, 0) if speed == 48 else (240, int(speed == 30))
     folder.mkdir(exist_ok=False)
+    features = query(port, '?').split()
+    scenes = RALLY_SCENES if 'rally' in features else SCENES21 if 'gpu21' in features else SCENES
     metadata = dict(bytes=size, crc32=f'{crc:08x}', spi_mhz=speed, seconds=seconds,
-                    queries=busy, scenes=SCENES)
+                    queries=busy, scenes=scenes)
     (folder/'run.json').write_text(json.dumps(metadata, indent=2))
     if mhz == 192:
         if query(port, 'pll 192') != 'OK':
@@ -68,13 +101,19 @@ def run(port, folder, speed, seconds, busy):
     for check, preset in [('compare', 0), ('racecheck', 2), ('racecheck', 10), ('islandcheck', 2)]:
         measure(check, preset, 0)
     rows = []
-    for name, path, pat in SCENES:
+    for name, path, pat in scenes:
         r = measure(path, pat, seconds)
         p = r['profile']
         packets = p['packets']/r['frames']
         expected = {'race192': 204, 'race120': 147}.get(path, 241)
         if path.startswith('race') and 'gpu2' in query(port,'?').split():
-            expected = (expected*r['frames']+18)/r['frames']
+            uploads = 18
+            if 'gpu21' in query(port,'?').split():
+                fields = dict(x.split('=') for x in query(port,'stats2').split()[1:])
+                uploads = int(fields['uploads'])
+                if uploads < 18 or (uploads-18)%4:
+                    raise RuntimeError('invalid texture page replacement count')
+            expected = (expected*r['frames']+uploads)/r['frames']
         if not (121 <= packets < 241 if path == 'islandfast' else packets == expected):
             raise RuntimeError('unexpected packet count')
         rows.append(dict(scene=name, fps=r['fps'], p50_ms=r['p50_ms'], p99_ms=r['p99_ms'],

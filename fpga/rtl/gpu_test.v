@@ -76,7 +76,7 @@ module gpu_test(input wire sclk, csn, si, output wire so);
 `endif
         if(phase==14) case(field)
             0: tx<=16'h4751;
-            1: tx<=raster||ack?{result,report_complete,previous}:capability?16'h0204:16'h0001;
+            1: tx<=raster||ack?{result,report_complete,previous}:capability?16'h0214:16'h0001;
             2: tx<={raster||ack?5'h13:5'h00,pat,y};
 `ifdef GPU_INDEX_TEST
             default: tx<=read_ids ? {pixel[7:0],8'd0} : raster ? pixel : valid ? prepared : 16'hdead;

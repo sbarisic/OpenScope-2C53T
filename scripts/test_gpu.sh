@@ -10,6 +10,8 @@ python3 scripts/gpu_art.py --mips --out "$O/gpu_road_art.inc" --check
 bash scripts/test_gpu_config.sh
 C=(-std=c11 -O2 -Wall -Wextra -Werror -I"$G" -I"$O")
 python3 scripts/gpu_font.py firmware/src/fonts/can_font.h "$O/gpu_font_data.h"
+gcc "${C[@]}" -DGPU_RALLY firmware/tests/gpu_rally.c "$G"/raster.c -lm -o "$O/rally"
+"$O/rally" "$O/handling.csv"
 gcc "${C[@]}" firmware/tests/gpu_phase.c -lm -o "$O/phase"
 "$O/phase"
 gcc "${C[@]}" -I"$O" firmware/tests/gpu_font.c -o "$O/font"
@@ -70,7 +72,7 @@ B=${FPGA_TOOLCHAIN:-$PWD/.toolchain}/oss-cad-suite/bin
 for test in test span trace; do
     "$B/iverilog" -g2012 -DSIM_BEHAV -s tb -o out/gpu/sim-"$test" rtl/gpu*.v tb/tb_gpu_"$test".v
     if [ "$test" = trace ]; then
-        for n in "0 cube" "42 cube" "605 race" "605 mesa" "550 voxel"; do
+        for n in "0 cube" "42 cube" "605 race" "605 mesa" "1300 park" "550 voxel"; do
             read -r tick scene <<< "$n"
             out/gpu/trace "$tick" "$scene" >out/gpu/trace.hex
             "$B/vvp" -n out/gpu/sim-trace

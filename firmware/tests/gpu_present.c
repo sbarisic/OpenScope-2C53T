@@ -52,13 +52,13 @@ static unsigned route(unsigned path,unsigned quality)
 static void race_sweep(void)
 {
     unsigned seed=111;
-    for (unsigned i=0;i<600;i++) {
+    for (unsigned i=0;i<900;i++) {
         race_init(&game);
         seed=seed*1664525u+1013904223u;
         game.cars[0].s=seed%TRACK;
         game.cars[0].x=(int)(seed%11)-5;
         for (int j=1;j<4;j++) game.cars[j].s+=game.cars[0].s;
-        game.course=i&1;
+        game.course=i<600?(i&1):2;
         game.mode=i%9<5?i%9:RACING;
         game.steer=game.cars[0].x*.19f;
         game.elapsed=i*13;
@@ -92,7 +92,7 @@ static void race_sweep(void)
             }
         }
     }
-    puts("PASS 600 race poses at three row densities, native instrumentation and simulated DMA");
+    puts("PASS 900 race poses at three row densities, native instrumentation and simulated DMA");
 }
 
 // Exercise the real readback path, including the texture preamble,
@@ -104,20 +104,20 @@ static void capture_sweep(void)
     snapshot=true;
     for (unsigned id=0;id<CASES;id++) {
         memset(&run,0,sizeof run);
-        if (id<16) {
+        if (id<24) {
             run.path=RACE_CHECK;
             run.pattern=id;
             race_init(&game);
             race_preset(&game,id);
             game.guide=id&1;
-        } else if (id<24) {
+        } else if (id<32) {
             run.path=ISLAND_CHECK;
-            run.pattern=id-16;
+            run.pattern=id-24;
             voxel_begin(world(),1);
             island_preset(world(),run.pattern);
         } else {
             run.path=CUBE_CHECK;
-            run.pattern=id-24;
+            run.pattern=id-32;
         }
         rows=0;
         assert(!fixture(&model,id,&want));
@@ -129,7 +129,7 @@ static void capture_sweep(void)
         assert(present() && rows==240 && !memcmp(pixels,want.pixels,sizeof pixels));
     }
     snapshot=false;
-    puts("PASS all 32 readbacks, 7680 USB rows match reference fixtures");
+    puts("PASS all 40 readbacks, 9600 USB rows match reference fixtures");
 }
 
 // Reject a corrupt response after any packet, including the final palette
@@ -141,6 +141,11 @@ static void resource_sweep(void)
     assert(present() && run.uploads==GPU_UPLOADS);
     run.frames++;
     assert(present() && run.uploads==GPU_UPLOADS);
+    game.cars[0].s=161;
+    assert(present() && run.uploads==GPU_UPLOADS+4 && resident_verge);
+    assert(present() && run.uploads==GPU_UPLOADS+4);
+    game.cars[0].s=321;
+    assert(present() && run.uploads==GPU_UPLOADS+8 && !resident_verge);
     for (unsigned i=0;i<GPU_UPLOADS;i++) {
         game.course^=1;
         inject_row=i+1==GPU_UPLOADS?0:255-GPU_UPLOADS+i;

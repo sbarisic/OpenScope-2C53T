@@ -110,25 +110,36 @@ static void check_audio(void)
 static int verify(void)
 {
     check_audio();
-    race finish[2]={0};
+    race finish[COURSES]={0};
     island ending={0};
     for (int hz=20;hz<=60;hz+=10) {
-        for (unsigned course=0;course<2;course++) {
+        for (unsigned course=0;course<COURSES;course++) {
             reset(1);
             track.course=course;
-            while (steps<15000 && track.mode!=FINISHED) {
+            while (steps<25000 && track.mode!=FINISHED) {
                 unsigned next=(frame_id+1)*100/hz;
                 while (steps<next && track.mode!=FINISHED)
                     pilot();
                 render();
             }
-            if (track.mode!=FINISHED || track.cars[0].checkpoint!=12 || track.position!=1) return 1;
+            if (track.mode!=FINISHED || track.cars[0].checkpoint!=
+#ifdef GPU_RALLY
+                (course==2?26u:course==1?30u:24u)
+#else
+                12
+#endif
+                || track.position!=1) return 1;
             if (engine_underruns() || engine_clips() || !engine_samples()) return 1;
             if (hz==20) finish[course]=track;
             else if (finish[course].elapsed!=track.elapsed || finish[course].record!=track.record ||
                      finish[course].contacts!=track.contacts || finish[course].passes!=track.passes) return 1;
             printf("%s %d Hz, %u frames, %.2f s, %u contacts, peak %u\n",
-                   course?"Red Mesa":"Night Run",hz,frame_id,track.elapsed*.01,track.contacts,peak);
+                   #ifdef GPU_RALLY
+                     course==2?"Frost Valley":course?"Copper Pass":"Pine Ridge",
+#else
+                     course==2?"Pine Park":course?"Red Mesa":"Night Run",
+#endif
+                     hz,frame_id,track.elapsed*.01,track.contacts,peak);
         }
         reset(2);
         while (steps<3000 && !field.done) {
@@ -177,6 +188,11 @@ static unsigned button(WPARAM key)
     case 'Q':return DIG;
     case 'E':return PLACE;
     case 'N':return NEW_ISLAND;
+    #ifdef GPU_RALLY
+    case 'H':return HANDBRAKE;
+    case 'C':return CAM;
+    case 'V':return NOTES;
+#endif
     case 'T':return mode==1?TRIAL:0;
     default:return 0;
     }
@@ -187,6 +203,13 @@ static LRESULT CALLBACK window(HWND win,UINT msg,WPARAM key,LPARAM flags)
     switch (msg) {
     case WM_KEYDOWN:
         if (flags&(1L<<30)) return 0;
+#ifdef GPU_RALLY
+        if(mode==1 && key>=VK_F4 && key<=VK_F9) {
+            static const unsigned anchors[]={0,95,205,272,385,535};
+            reset(1);track.kind=2;rally_inspect(&track,anchors[key-VK_F4]);
+            automatic=false;return 0;
+        }
+#endif
         if (key==VK_ESCAPE) {DestroyWindow(win);return 0;}
         if (key=='M') {
             if (effects) close_audio();

@@ -13,7 +13,9 @@ LCD <- XMC <- DMA1 CH1 <-----+---- previous RGB565 row <----+
 
 ## GPU 2.0
 
-ARC3 trial boot probes `4707` for `0204` before accepting the game package. The USB banner retains the GPU1 prefix and advertises `gpu2` and `idx`. Racing uses an immutable pack per course. A cold pack upload sends 18 full transactions, each with 64 four-word updates. Tags 236 through 253 cover 1,024 packed texture words followed by 128 palette entries. Keep CS and ACK checks on every transaction. Only reuse a binding after a complete acknowledged presentation and final DMA drain. A new session, failed transfer or course change requires the upload again. Comparisons always replay the pack.
+ARC3 trial boot probes `4707` for `0214` before accepting the game package. The USB banner retains the GPU1 prefix and advertises `gpu2`, `gpu21`, `park`, `replay` and `idx`. Racing uses four resident material pages per course. Changing the verge at a sector boundary replaces only page 3 with four transactions tagged 250 through 253. A cold pack upload sends 18 full transactions, each with 64 four-word updates. Tags 236 through 253 cover 1,024 packed texture words followed by 128 palette entries. Keep CS and ACK checks on every transaction. Only reuse a binding after a complete acknowledged presentation and final DMA drain. A new session, failed transfer or course change requires the upload again. Comparisons always replay the pack.
+
+GPU 2.1 adds `7100 flags light delta`. Bits 1–0 select a page. Bits 3–2 shift the wrapped coordinates right by 0, 1 or 2 bits for 32, 16 or 8 texels. The value 3 is reserved. Bits 4 and 5 offset U and V by 16 texels for the smaller tiles. Bit 6 enables ordered dithering between adjacent light ramps and bit 7 supplies row parity. Banked road sections use three spans with perspective-correct endpoints. The close car is a separate RGB565 pass on the MCU after row expansion. Raw raster comparisons exclude this pass. USB snapshots include it.
 
 Send `7000 page light delta` before the UV state and indexed span. Each 32 × 32 page consumes 256 words. U and V wrap at 32 texels. Light is unsigned Q3.8, with signed steps of 1/256 per pixel. The encoder adjusts both U and light when clipping and rejects endpoints outside 0 through 2047. The source index selects one of 16 entries in the current light ramp. In a material row the token is `0x80 | (ramp << 4) | texel`, while flat spans retain their tuple index. A monochrome half-bright span cannot share the same upper palette with a material. Use RGB565 for incompatible combinations, color interpolation and blends.
 
@@ -53,6 +55,7 @@ For the original single-tile path, upload the indexed tile in four packets tagge
 | `2000` | Mask row 0 to 63 | Sixteen bits, first in low bit | Zero |
 | `3000` | Palette slot 0 to 15 | RGB565 | Zero |
 | `3100` | Palette slot 0 to 127 | RGB565 | Zero |
+| `7100` | Page and filter flags | Initial Q3.8 light | Signed light step |
 | `7000` | Material page 0 to 3 | Initial Q3.8 light | Signed light step |
 | `4000` | U origin | U step | V origin |
 | `5000` | R step | G step | B step |
@@ -78,12 +81,14 @@ Use a single USB client. The parser accepts at most 63 printable characters and 
 | `status`, `clock` | Counters, supply estimate, clock and tick information |
 | `profile` | Payload words, row peak, primitive count, scene setup, encoding and overlapped column times in microseconds, packet count and quality transitions |
 | `times OFFSET` | After stopping, up to 24 durations in core cycles. Offset zero is the oldest of the last 4,096 frames. |
-| `race`, `island` | Game progress and session counters. For the race, `trial` selects solo mode and `ghost` is the course record in 10 ms ticks, or zero when absent. The island reports pause and build camera state as `paused` and `builder`. |
-| `vehicle` | Selected body and preview and finish timers in simulation ticks |
-| `drive 0` through `drive 3` | Indexed three-lap benchmark with sound. Night Run and Red Mesa, then their time trials. Uses a separate RAM ghost bank. |
+| `race`, `island` | Progress and session counters. In a rally build `t` counts 10 ms ticks, `best` and `ghost` use ms and `trial` indicates championship. The legacy lap and position fields remain at 1. |
+| `vehicle` | Body, preview timer, replay flag, camera angle and samples in the tape |
+| `rally` | Event kind, metres, gear, RPM, longitudinal cm/s, yaw rate in milliradians/s, camera, notes, assists, damage, penalties and finish in ms, gates and landings |
+| `physics` | Driving ticks, average and peak core cycles spent in race_tick, peak ticks due at dispatch |
+| `drive 0` through `drive 8` | With the rally capability, 0/1/4 benchmark the three stages with AWD, 2 tests FWD on gravel, 3/5 test RWD on tarmac/snow. Modes 6/7/8 test chase, bonnet and bumper in practice. Uses a separate RAM ghost bank and includes sound. Older circuit guests support 0–5 only. |
 | `stats2` | Maximum primitives and active list, cheap row retries, uploads, deadlines missed, minimum full-second frame count, quality changes and worst-frame details |
 | `hist OFFSET` | While stopped, read up to 32 of 512 frame-duration bins spaced 100 µs apart. The last includes all durations ≥51.1 ms. |
-| `pilot 0`, `pilot 1` | Run one silent three-lap race on Night Run or Red Mesa. Requires idle controls and at least 3.50 V. The test stops at results or times out after 96 seconds. |
+| `pilot 0`, `pilot 1` | Run one silent stage on Pine Ridge or Copper Pass. Requires idle controls and at least 3.50 V. Stops at results or after 240 seconds. |
 | `input` | Local and injected masks, input frames, largest observed press-to-transfer interval and scan losses |
 | `usb` | Recovered OUT completions, stalled IN transfers and forced re-enumerations |
 | `audio` | Mixer state, consumed samples, underruns and clipping |

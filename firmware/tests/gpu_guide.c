@@ -42,7 +42,7 @@ int main(int argc,char **argv)
     race_tick(&r,0,GUIDE);
     assert(!r.guide && r.mode==PAUSED);
     unsigned alerts=0;
-    for (unsigned course=0;course<2;course++) {
+    for (unsigned course=0;course<COURSES;course++) {
         race_init(&r);
         r.course=course;
         race manual=r;
@@ -60,5 +60,5 @@ int main(int argc,char **argv)
         assert(r.mode==FINISHED && r.guide);
     }
     assert(alerts);
-    printf("PASS turn guide, both races unchanged, %u braking ticks\n",alerts);
+    printf("PASS turn guide, all three races unchanged, %u braking ticks\n",alerts);
 }

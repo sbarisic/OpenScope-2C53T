@@ -1,0 +1,99 @@
+{
+  "bytes": 259020,
+  "crc32": "660bd5d1",
+  "spi_mhz": 60,
+  "seconds": 4,
+  "queries": false,
+  "scenes": [
+    [
+      "start grid",
+      "race",
+      1
+    ],
+    [
+      "contacts",
+      "race",
+      2
+    ],
+    [
+      "approach to tunnel",
+      "race",
+      3
+    ],
+    [
+      "inside tunnel",
+      "race",
+      5
+    ],
+    [
+      "last lap",
+      "race",
+      6
+    ],
+    [
+      "results",
+      "race",
+      7
+    ],
+    [
+      "desert grid",
+      "race",
+      10
+    ],
+    [
+      "desert bends",
+      "race",
+      11
+    ],
+    [
+      "tunnel 4/5",
+      "race192",
+      5
+    ],
+    [
+      "tunnel 1/2",
+      "race120",
+      5
+    ],
+    [
+      "desert 4/5",
+      "race192",
+      11
+    ],
+    [
+      "desert 1/2",
+      "race120",
+      11
+    ],
+    [
+      "Pine Park grid",
+      "race",
+      16
+    ],
+    [
+      "Pine Park bends",
+      "race",
+      19
+    ],
+    [
+      "approach replay",
+      "race",
+      21
+    ],
+    [
+      "departure replay",
+      "race",
+      22
+    ],
+    [
+      "island",
+      "island",
+      0
+    ],
+    [
+      "compact island",
+      "islandfast",
+      0
+    ]
+  ]
+}

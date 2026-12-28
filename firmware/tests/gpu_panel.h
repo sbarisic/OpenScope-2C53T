@@ -112,7 +112,7 @@ static bool spi_words(uint16_t *src,volatile uint16_t *dst,unsigned n,bool work)
     if (store_ids) {
         assert(index_build(input,&last_palette));
         memset(present_ids,0,sizeof present_ids);
-        for (unsigned i=0;i<input->used;i+=4) if (src[i]==0x7000) {
+        for (unsigned i=0;i<input->used;i+=4) if ((src[i]&0xfeff)==0x7000) {
             memcpy(last_palette.rgb+128,atlas+TEX_PALETTE,256);
             memset(present_ids+128,1,128);
         }

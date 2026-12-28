@@ -18,6 +18,7 @@ T=firmware/tests/gpu_target.c
 P=${CROSS_COMPILE:-arm-none-eabi-}
 python3 scripts/gpu_art.py --out "$O/gpu_road_art.inc" --check
 C=(-std=c11 -O2 -Wall -Wextra -Werror -I"$G" -I"$O")
+if [[ ${MANAGED:-0} == 1 ]]; then C+=(-DGPU_RALLY); fi
 # Match the guest compiler's fused multiply-add rounding. Without FMA,
 # a texture coordinate can differ by one fixed-point unit on the cube.
 if ! gcc -march=native -dM -E - </dev/null | grep -E '^#define (__FMA__|__ARM_FEATURE_FMA) ' >/dev/null; then

@@ -47,13 +47,15 @@ def profile(port, frames):
 
 
 def trial(port, path, br, pat, seconds=0, words=76800, busy=False, abort=False):
-    if (path not in PATHS or br not in range(5) or pat not in range(16 if path in ("race", "racecheck", "race192", "race120") else 8)
+    if (path not in PATHS or br not in range(5) or pat not in range(24 if path in ("race", "racecheck", "race192", "race120") else 8)
             or seconds not in range(36) or not 1 <= words <= 76800
             or (words != 76800 and (seconds or PATHS.index(path) > PATHS.index('direct')))):
         raise ValueError('invalid trial parameters')
     state = status(port)
     if state['busy'] or state['fault'] or state['mv'] < 3500:
         raise RuntimeError(state)
+    if pat >= 16 and 'park' not in query(port,'?').split():
+        raise ValueError('unsupported course')
     if pat >= 8 and 'mesa' not in query(port,'?').split():
         raise ValueError('unsupported course')
     if path in ('islandfast','race192','race120') and path not in query(port,'?').split():
@@ -139,7 +141,7 @@ if __name__ == '__main__':
     p.add_argument('serial')
     p.add_argument('action', choices=PATHS+['status', 'stop'])
     p.add_argument('--br', type=int, choices=range(5), default=4)
-    p.add_argument('--pat', type=int, choices=range(16), default=6)
+    p.add_argument('--pat', type=int, choices=range(24), default=6)
     p.add_argument('--seconds', type=int, default=0, choices=range(36))
     p.add_argument('--words', type=int, default=76800)
     p.add_argument('--busy', action='store_true')

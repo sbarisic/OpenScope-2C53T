@@ -22,6 +22,8 @@ module gpu_span(
     // The light coordinate uses unsigned Q3.8, with signed increments.
     // The encoder bounds both endpoints before submitting the span.
     reg [1:0] page0,page;
+    // 2.1: page-local mip coordinates, quadrant offset and ordered light.
+    reg [5:0] filter0,filter_mode;
     reg [10:0] light0,light,dlight0,dlight;
     reg [2:0] ramp;
     reg material0,material;
@@ -48,6 +50,10 @@ module gpu_span(
     reg [15:0] ink,z,origin,stride,u,delta;
     reg [5:0] texrow;
     reg [3:0] flags;
+    wire [4:0] tx_u=filter_mode[0] ? {filter_mode[2],u[12:9]} :
+                    filter_mode[1] ? {filter_mode[2],1'b0,u[12:10]} : u[12:8];
+    wire [4:0] tx_v=filter_mode[0] ? {filter_mode[3],vt[12:9]} :
+                    filter_mode[1] ? {filter_mode[3],1'b0,vt[12:10]} : vt[12:8];
     wire issue=strobe && enabled && pos[1:0]==3;
     reg active,commit,bit_on;
 `ifdef GPU_INDEX_TEST
@@ -74,9 +80,10 @@ module gpu_span(
         z0<=depth[x];
         c0<=surface[x];
         pattern<=atlas[texrow];
-        packed_pixel<=texels[{page,vt[12:8],u[12:10]}];
-        lane<=u[9:8];
-        ramp<=light[10:8];
+        packed_pixel<=texels[{page,tx_v,tx_u[4:2]}];
+        lane<=tx_u[1:0];
+        ramp<=light[10:8]+{2'b0,filter_mode[4] && light[10:8]!=7 &&
+                           light[7:6]>{x[0]^filter_mode[5],filter_mode[5]}};
         if(issue && a==16'h1000 && b<1024) texels[b[9:0]]<=c;
         if(issue && ((a==16'h3000 && b<16) || (a==16'h3100 && b<128))) palette[b[6:0]]<=c;
         sample_rgb<=palette[{ramp,index}];
@@ -112,7 +119,7 @@ module gpu_span(
         if(!enabled) begin
             checksum<=0;
             errors<=0;
-            origin<=0;page0<=0;light0<=0;dlight0<=0;material0<=0;
+            origin<=0;page0<=0;filter0<=0;light0<=0;dlight0<=0;material0<=0;
             stride<=256;v0<=0;dv0<=0;dz0<=0;dr0<=0;dg0<=0;db0<=0;
         end
         if(enabled) checksum<=next_crc;
@@ -128,9 +135,10 @@ module gpu_span(
                 end else if(a==16'h4000) begin origin<=b;stride<=c;v0<=data;end
                 else if(a==16'h5000) begin dr0<=b;dg0<=c;db0<=data;end
                 else if(a==16'h6000) begin dv0<=b; dz0<=c;end
-                else if(a==16'h7000) begin
+                else if(a==16'h7000 || a==16'h7100) begin
+                    filter0<=a[8]?b[7:2]:0;
                     page0<=b[1:0];light0<=c[10:0];dlight0<=data[10:0];material0<=1;
-                    if(b>=4 || c>=2048) errors[1]<=1;
+                    if((a[8]?(b>=256 || b[3:2]==3):b>=4) || c>=2048) errors[1]<=1;
                 end
                 else if(a==16'h3100) begin if(b>=128) errors[1]<=1;end
                 else if(a==16'h1000) begin if(b>=1024) errors[1]<=1;end
@@ -154,7 +162,7 @@ module gpu_span(
             red<={data[15:11],11'h400};
             green<={data[10:5],10'h200};
             blue<={data[4:0],11'h400};
-            page<=page0;light<=light0;dlight<=dlight0;material<=material0;
+            filter_mode<=filter0;page<=page0;light<=light0;dlight<=dlight0;material<=material0;
             indexed<=a[10];vt<=v0;dv<=dv0;dz<=a[9]?dz0:0;
             texture_bits<=pattern; flags<=a[14:11]; u<=origin;delta<=stride;
         end

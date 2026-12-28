@@ -52,14 +52,14 @@ def acceptance(executable):
                     folder = Path(output)/str(speed)
                     with redirect_stdout(io.StringIO()):
                         scenes = gpu_games.run(port, folder, speed, 4, busy)
-                    assert len(scenes) == 14 and all(scene['fps'] == 40 for scene in scenes)
+                    assert len(scenes) == 18 and all(scene['fps'] == 40 for scene in scenes)
                     assert json.loads((folder/'scenes.json').read_text()) == scenes
                     records = [json.loads(row) for row in (folder/'trials.jsonl').read_text().splitlines()]
                     assert [row['path'] for row in records[:5]] == [
                         'ram', 'compare', 'racecheck', 'racecheck', 'islandcheck']
                     assert records[-1]['path'] == 'ram'
                     assert [(r['path'], r['pat']) for r in records[5:-1]] == [
-                        (path, preset) for _, path, preset in gpu_games.SCENES]
+                        (path, preset) for _, path, preset in gpu_games.SCENES21]
                     for row in records[5:-1]:
                         assert row['frames'] == 160 and row['sclk_khz'] == speed*1000
                         assert (row['queries'] > 0) == busy
@@ -68,7 +68,7 @@ def acceptance(executable):
             process.stdin.close()
         if process.wait(timeout=5):
             raise RuntimeError('render harness failed')
-    print('PASS 14 scenes at all three SPI rates through command, render and DMA handlers')
+    print('PASS 18 scenes at all three SPI rates through command, render and DMA handlers')
 
 
 if __name__ == '__main__':
