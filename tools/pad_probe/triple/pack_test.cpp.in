@@ -1,0 +1,29 @@
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <random>
+#include "pack.h"
+
+int main(){
+    std::mt19937 rng(31);
+    uint32_t src[4096], dst[3073];
+    uint16_t table[32768];
+    initTable(table);
+    for(int method=0;method<2;method++)
+    for(int n: {1,2,3,4,5,6,7,4095,4096}){
+        for(int pass=0;pass<40;pass++){
+            for(auto &x:src)x=rng();
+            memset(dst,0xaa,sizeof(dst));
+            if(method)packFast(src,dst,n,table);else pack3(src,dst,n);
+            for(int i=0;i<8*n;i++){
+                unsigned k=i*3;
+                unsigned pair=((unsigned char*)dst)[k/8] |
+                    (((unsigned char*)dst)[k/8+1]<<8);
+                unsigned expected=(((unsigned char*)src)[i/2]>>((i&1)?0:4))&7;
+                assert(((pair>>(k%8))&7)==expected);
+            }
+            assert(((unsigned char*)dst)[(n*3+3)&~3]==0xaa);
+        }
+    }
+    puts("PASS all tails and random DMA buffers");
+}
