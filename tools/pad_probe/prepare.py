@@ -53,6 +53,13 @@ if rate or master or triple:
 if rate or triple:
     with open("clocks.sdc", "a") as out:
         print("\ncreate_clock -period 11.0 [get_ports link_clk]",file=out)
+if os.getenv("WIRELESS") == "1":
+    rtl = Path("rtl/sdr_top.v")
+    s = rtl.read_text().split("    reg [6:0] div=0;")[0]
+    s = replace(s,"input wire sclk,", "input wire link_clk, output wire link_d2,link_d1,link_d0, input wire sclk,")
+    s = replace(s,"    assign ior1a=!adc_q;", "    reg clkoutd=0; always #4 clkoutd=~clkoutd;\n    assign ior1a=!adc_q;")
+    s = replace(s,"8'hd1","8'he7")
+    s += Path(__file__).with_name("wireless").joinpath("radio.vh").read_text()
 rtl.write_text(s)
 with open("cap3.cst", "a") as out:
     for bit, loc in enumerate((44, 45, 47, 48)):
